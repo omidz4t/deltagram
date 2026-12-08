@@ -410,6 +410,9 @@ void ApiWrap::checkFilterInvite(
 }
 
 void ApiWrap::savePinnedOrder(Data::Folder *folder) {
+	if (Delta::UsesCoreBackend(_session)) {
+		return;
+	}
 	const auto &order = _session->data().pinnedChatsOrder(folder);
 	const auto input = [](Dialogs::Key key) {
 		if (const auto history = key.history()) {
@@ -502,7 +505,9 @@ void ApiWrap::toggleHistoryArchived(
 					return;
 				}
 				if (archived) {
-					history->setFolder(_session->data().folder(archiveId));
+					const auto folder = _session->data().folder(archiveId);
+					folder->chatsList()->setLoaded();
+					history->setFolder(folder);
 				} else {
 					history->clearFolder();
 				}
@@ -945,6 +950,14 @@ void ApiWrap::requestContacts() {
 }
 
 void ApiWrap::requestDialogs(Data::Folder *folder) {
+	if (Delta::UsesCoreBackend(_session)) {
+		if (folder) {
+			folder->chatsList()->setLoaded();
+		} else {
+			_session->data().chatsList()->setLoaded();
+		}
+		return;
+	}
 	if (folder && !_foldersLoadState.contains(folder)) {
 		_foldersLoadState.emplace(folder, DialogsLoadState());
 	}

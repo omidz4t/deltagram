@@ -3,6 +3,8 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 */
 #include "delta/welcome.h"
 
+#include "ui/ui_utility.h"
+
 #include "delta/account_inventory.h"
 #include "delta/core_accounts_path.h"
 #include "delta/startup_state.h"
@@ -24,11 +26,15 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "ui/controls/userpic_button.h"
 #include "ui/layers/generic_box.h"
 #include "ui/painter.h"
+#include "ui/vertical_list.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/fields/password_input.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
+#include "ui/wrap/slide_wrap.h"
+#include "ui/wrap/vertical_layout.h"
+#include "styles/style_boxes.h"
 #include "styles/style_intro.h"
 #include "styles/style_layers.h"
 #include "styles/style_settings.h"
@@ -47,7 +53,13 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <QKeyEvent>
 #include <QLinearGradient>
 #include <QTimer>
+#include <QUuid>
+#include <QFileDialog>
 
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#include <cerrno>
 #include <memory>
 
 namespace {
@@ -98,6 +110,94 @@ const auto kRelaysUrl = u"https://chatmail.at/relays"_q;
 using Delta::AskChoice;
 using Delta::AskText;
 
+[[nodiscard]] QStringList CandidateDeltaChatDesktopAccountDirs() {
+	QStringList result;
+	const auto addUnique = [&](const QString &path) {
+		if (!path.isEmpty() && !result.contains(path)) {
+			result.push_back(path);
+		}
+	};
+	const auto configRoot = QStandardPaths::writableLocation(
+		QStandardPaths::GenericConfigLocation);
+	if (!configRoot.isEmpty()) {
+		addUnique(configRoot + u"/DeltaChat/accounts"_q);
+	}
+	const auto home = QDir::homePath();
+	addUnique(home + u"/.config/DeltaChat/accounts"_q);
+	addUnique(home + u"/.var/app/chat.delta.desktop/config/DeltaChat/accounts"_q);
+	addUnique(home + u"/snap/deltachat-desktop/current/.config/DeltaChat/accounts"_q);
+	return result;
+}
+
+[[nodiscard]] QString NormalizeDeltaChatAccountsDir(const QString &picked) {
+	if (picked.isEmpty()) {
+		return QString();
+	}
+	if (QFileInfo::exists(picked + u"/accounts.toml"_q)) {
+		return picked;
+	}
+	if (QFileInfo::exists(picked + u"/accounts/accounts.toml"_q)) {
+		return picked + u"/accounts"_q;
+	}
+	// Also allow an accounts dir that directly holds <id>/dc.db subdirs.
+	QDir dir(picked);
+	for (const auto &sub : dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+		if (QFileInfo::exists(sub.absoluteFilePath() + u"/dc.db"_q)) {
+			return picked;
+		}
+	}
+	if (QDir(picked + u"/accounts"_q).exists()) {
+		QDir sub(picked + u"/accounts"_q);
+		for (const auto &entry : sub.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+			if (QFileInfo::exists(entry.absoluteFilePath() + u"/dc.db"_q)) {
+				return picked + u"/accounts"_q;
+			}
+		}
+	}
+	return QString();
+}
+
+[[nodiscard]] QStringList FindSourceAccountDbs(const QString &accountsDir) {
+	QStringList dbs;
+	QDir dir(accountsDir);
+	for (const auto &entry : dir.entryInfoList(
+			QDir::Dirs | QDir::NoDotAndDotDot,
+			QDir::Name)) {
+		const auto db = entry.absoluteFilePath() + u"/dc.db"_q;
+		if (QFileInfo::exists(db)) {
+			dbs.push_back(db);
+		}
+	}
+	return dbs;
+}
+
+[[nodiscard]] bool CopyDirectoryRecursive(const QString &src, const QString &dst) {
+	QDir srcDir(src);
+	if (!srcDir.exists()) {
+		return true;
+	}
+	if (!QDir().mkpath(dst)) {
+		return false;
+	}
+	for (const auto &entry : srcDir.entryInfoList(
+			QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot)) {
+		const auto target = dst + '/' + entry.fileName();
+		if (entry.isDir()) {
+			if (!CopyDirectoryRecursive(entry.absoluteFilePath(), target)) {
+				return false;
+			}
+		} else {
+			if (QFileInfo::exists(target)) {
+				QFile::remove(target);
+			}
+			if (!QFile::copy(entry.absoluteFilePath(), target)) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
 } // namespace
 
 DeltaOnboarding::DeltaOnboarding(
@@ -127,6 +227,9 @@ DeltaOnboarding::DeltaOnboarding(
 
 void DeltaOnboarding::setFinishedCallback(Fn<void()> callback) {
 	_finished = std::move(callback);
+	if (_back) {
+		applyPage();
+	}
 }
 
 void DeltaOnboarding::closeLive() {
@@ -150,7 +253,7 @@ void DeltaOnboarding::createControls() {
 
 	_privacy.create(this, u"Privacy Policy"_q, st::introLink);
 	_privacy->setClickedCallback([=] {
-		UrlClickHandler::Open(kPrivacyUrl);
+		File::OpenUrl(kPrivacyUrl);
 	});
 
 	_back.create(this, st::introBackButton);
@@ -229,25 +332,18 @@ void DeltaOnboarding::startBackend() {
 	const auto program = qEnvironmentVariable("DELTA_TEL_RPC");
 	const auto accounts = ResolveAccountsPath();
 	QDir().mkpath(accounts);
-	if (program.isEmpty()) {
-		_startup.failDiscovery(u"DELTA_TEL_RPC is not set."_q);
-		syncStartupUi(_startup.error);
-		return;
-	}
 	_rpc = new DeltaRpc(this);
 	_setupTable = Delta::ProfileSetupTableFor(_rpc);
 	_rpc->start(program, accounts);
-	QTimer::singleShot(400, this, [=] {
-		bootstrap();
-		pumpEvents();
-	});
+	bootstrap();
+	pumpEvents();
 }
 
 void DeltaOnboarding::setInnerFocus() {
 	if (_page == Page::Profile) {
 		_name->setFocusFast();
 	} else {
-		_next->setFocus(Qt::OtherFocusReason);
+		setFocus(Qt::OtherFocusReason);
 	}
 }
 
@@ -257,7 +353,13 @@ void DeltaOnboarding::applyPage() {
 	_next->setVisible(true);
 	_alternative->setVisible(welcome);
 	_privacy->setVisible(!welcome);
-	_back->setVisible(!welcome || _anyConfigured);
+	_back->setVisible(!welcome || _anyConfigured || bool(_finished));
+	_back->setIconColorOverride(welcome
+		? std::make_optional(QColor(255, 255, 255))
+		: std::nullopt);
+	_back->setRippleColorOverride(welcome
+		? &st::activeButtonBgRipple
+		: nullptr);
 	_back->raise();
 	_menuButton->setVisible(!welcome);
 	_photo->setVisible(!welcome);
@@ -273,7 +375,7 @@ void DeltaOnboarding::updateTexts() {
 	if (welcome) {
 		title = _anyConfigured
 			? u"Add Profile"_q
-			: u"Welcome to Delta Chat"_q;
+			: u"Welcome to Deltagram"_q;
 		description = u"Secure Decentralized Chat"_q;
 	} else {
 		title = _teamProfile
@@ -339,36 +441,36 @@ void DeltaOnboarding::updateControlsGeometry() {
 		_alternative->moveToLeft(
 			(width() - _alternative->width()) / 2,
 			_next->y() + _next->height() + _alternative->height());
-		if (_anyConfigured) {
+		if (_anyConfigured || _finished) {
 			_back->moveToLeft(0, 0);
 		}
 	} else {
 		const auto left = contentLeft() + st::buttonRadius;
 		const auto photoRight = contentLeft() + st::introNextButton.width;
 		const auto photoLeft = photoRight - _photo->width();
-		_photo->moveToLeft(
-			photoLeft,
-			top + st::introPhotoTop);
 		const auto titleWidth = std::max(
 			st::introSettingsSkip,
-			photoLeft - left - st::introSettingsSkip);
+			photoLeft - left - 16);
 		_title->resizeToNaturalWidth(titleWidth);
 		_title->moveToLeft(left, top + st::introTitleTop);
-		// introDescription.minWidth will not wrap below 300px.
-		_description->resizeToWidth(st::introDescription.minWidth);
-		const auto belowHeader = std::max(
-			_title->y() + _title->height(),
-			_photo->y() + _photo->height()) + st::introPhoneTop;
+		_description->resizeToWidth(titleWidth);
 		_description->moveToLeft(
 			left,
-			std::max(top + st::introDescriptionTop, belowHeader));
+			_title->y() + _title->height() + 8);
+		const auto textBottom = _description->y() + _description->height();
+		const auto textCenterY = (_title->y() + textBottom) / 2;
+		const auto photoTop = std::max(
+			top + st::introTitleTop,
+			textCenterY - _photo->height() / 2);
+		_photo->moveToLeft(photoLeft, photoTop);
+		const auto headerBottom = std::max(
+			textBottom,
+			_photo->y() + _photo->height());
 		_name->moveToLeft(
 			contentLeft(),
 			std::max(
 				top + st::introStepFieldTop,
-				_description->y()
-					+ _description->height()
-					+ st::introPhoneTop));
+				headerBottom + 20));
 		statusTop = std::max(
 			statusTop,
 			_name->y() + _name->height() + st::introPhoneTop);
@@ -392,6 +494,20 @@ void DeltaOnboarding::updateControlsGeometry() {
 void DeltaOnboarding::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	p.fillRect(e->rect(), st::windowBg);
+	if (_pageTransition.animating()
+		&& !_transitionFrom.isNull()
+		&& !_transitionTo.isNull()) {
+		const auto progress = _pageTransition.value(1.);
+		const auto dir = _transitionForward ? 1 : -1;
+		const auto slide = std::min(width() / 3, 180);
+		const auto fromX = -dir * int(std::round(slide * progress));
+		const auto toX = dir * int(std::round(slide * (1. - progress)));
+		p.setOpacity(std::clamp(1. - progress * 1.25, 0., 1.));
+		p.drawPixmap(QPoint(fromX, 0), _transitionFrom);
+		p.setOpacity(std::clamp(progress, 0., 1.));
+		p.drawPixmap(QPoint(toX, 0), _transitionTo);
+		return;
+	}
 	if (_page == Page::Welcome) {
 		paintCover(p);
 	}
@@ -454,6 +570,9 @@ void DeltaOnboarding::paintCover(QPainter &p) {
 }
 
 void DeltaOnboarding::resizeEvent(QResizeEvent *e) {
+	if (_pageTransition.animating()) {
+		finishPageTransition();
+	}
 	updateControlsGeometry();
 }
 
@@ -497,39 +616,63 @@ void DeltaOnboarding::openShell(int accountId) {
 	_handedOver = true;
 	updateSetupLock();
 	const auto startIo = [=] {
+		struct OpenState {
+			bool ioDone = false;
+			bool configDone = false;
+			bool failed = false;
+			QString name;
+		};
+		const auto state = std::make_shared<OpenState>();
+		const auto maybeFinish = [=] {
+			if (state->failed || !state->ioDone || !state->configDone) {
+				return;
+			}
+			Delta::ProfileSetupNoteOpened(_setupTable, accountId);
+			const auto otherOwns = Delta::Active()
+				&& (!_account->sessionExists()
+					|| !Delta::OwnsSession(&_account->session()));
+			const auto startCheck = Main::EvaluateCoreSessionStart({
+				_account->backend(),
+				_account->sessionExists(),
+				otherOwns,
+			});
+			if (startCheck != Main::CoreSessionStartResult::Allowed) {
+				failOpen(Delta::CoreSessionStartErrorText(startCheck));
+				return;
+			}
+			const auto rpc = std::shared_ptr<DeltaRpc>(_rpc);
+			_rpc = nullptr;
+			rpc->setParent(nullptr);
+			Delta::StartSession(
+				_account,
+				rpc,
+				accountId,
+				state->name.isEmpty() ? u"Me"_q : state->name);
+		};
 		call(u"start_io"_q, {accountId}, [=](QJsonObject reply) {
+			if (state->failed) {
+				return;
+			}
 			if (HasError(reply)) {
+				state->failed = true;
 				failOpen(RpcError(reply));
 				return;
 			}
-			call(u"get_config"_q, {accountId, u"displayname"_q}, [=](QJsonObject config) {
-				if (HasError(config)) {
-					failOpen(RpcError(config));
-					return;
-				}
-				const auto name = config.value(u"result"_q).toString();
-				Delta::ProfileSetupNoteOpened(_setupTable, accountId);
-				const auto otherOwns = Delta::Active()
-					&& (!_account->sessionExists()
-						|| !Delta::OwnsSession(&_account->session()));
-				const auto startCheck = Main::EvaluateCoreSessionStart({
-					_account->backend(),
-					_account->sessionExists(),
-					otherOwns,
-				});
-				if (startCheck != Main::CoreSessionStartResult::Allowed) {
-					failOpen(Delta::CoreSessionStartErrorText(startCheck));
-					return;
-				}
-				const auto rpc = std::shared_ptr<DeltaRpc>(_rpc);
-				_rpc = nullptr;
-				rpc->setParent(nullptr);
-				Delta::StartSession(
-					_account,
-					rpc,
-					accountId,
-					name.isEmpty() ? u"Me"_q : name);
-			});
+			state->ioDone = true;
+			maybeFinish();
+		});
+		call(u"get_config"_q, {accountId, u"displayname"_q}, [=](QJsonObject config) {
+			if (state->failed) {
+				return;
+			}
+			if (HasError(config)) {
+				state->failed = true;
+				failOpen(RpcError(config));
+				return;
+			}
+			state->name = config.value(u"result"_q).toString();
+			state->configDone = true;
+			maybeFinish();
 		});
 	};
 	// WHY: Open retry must select the same known id; a failed select_account
@@ -586,14 +729,110 @@ void DeltaOnboarding::call(
 	}));
 }
 
+void DeltaOnboarding::setTransitionChildrenHidden(bool hidden) {
+	const auto setVis = [&](QWidget *w) {
+		if (w) {
+			w->setVisible(!hidden);
+		}
+	};
+	if (hidden) {
+		setVis(_title.data());
+		setVis(_description.data());
+		setVis(_status.data());
+		setVis(_next.data());
+		setVis(_alternative.data());
+		setVis(_privacy.data());
+		setVis(_back.data());
+		setVis(_menuButton.data());
+		setVis(_photo.data());
+		setVis(_name.data());
+	} else {
+		applyPage();
+	}
+}
+
+void DeltaOnboarding::finishPageTransition() {
+	if (!_pageTransition.animating()
+		&& _transitionFrom.isNull()
+		&& _transitionTo.isNull()) {
+		return;
+	}
+	_pageTransition.stop();
+	_transitionFrom = QPixmap();
+	_transitionTo = QPixmap();
+	setTransitionChildrenHidden(false);
+	if (_page == Page::Profile && _name) {
+		_name->setFocusFast();
+	}
+	update();
+}
+
+void DeltaOnboarding::animateInFrom(QPixmap fromCache) {
+	if (anim::Disabled() || fromCache.isNull() || size().isEmpty()) {
+		return;
+	}
+	finishPageTransition();
+	_transitionFrom = std::move(fromCache);
+	_transitionTo = Ui::GrabWidget(this);
+	_transitionForward = true;
+	setTransitionChildrenHidden(true);
+	_pageTransition.start(
+		[=] {
+			if (!_pageTransition.animating()) {
+				finishPageTransition();
+			} else {
+				update();
+			}
+		},
+		0.,
+		1.,
+		260,
+		anim::easeOutCubic);
+	update();
+}
+
+void DeltaOnboarding::startPageTransition(Page target, bool forward) {
+	if (_page == target) {
+		applyPage();
+		return;
+	}
+	if (anim::Disabled() || isHidden() || size().isEmpty()) {
+		_page = target;
+		applyPage();
+		if (_page == Page::Profile && _name) {
+			_name->setFocusFast();
+		}
+		return;
+	}
+	finishPageTransition();
+	_transitionFrom = Ui::GrabWidget(this);
+	_page = target;
+	applyPage();
+	_transitionTo = Ui::GrabWidget(this);
+	_transitionForward = forward;
+	setTransitionChildrenHidden(true);
+	_pageTransition.start(
+		[=] {
+			if (!_pageTransition.animating()) {
+				finishPageTransition();
+			} else {
+				update();
+			}
+		},
+		0.,
+		1.,
+		260,
+		anim::easeOutCubic);
+	update();
+}
+
 void DeltaOnboarding::showWelcome() {
 	if (setupBusy()) {
 		return;
 	}
 	_teamProfile = false;
-	_page = Page::Welcome;
 	setStatus(QString());
-	applyPage();
+	startPageTransition(Page::Welcome, false);
 }
 
 void DeltaOnboarding::showProfile() {
@@ -604,10 +843,8 @@ void DeltaOnboarding::showProfile() {
 	if (setupBusy() || !_startup.canCreate()) {
 		return;
 	}
-	_page = Page::Profile;
 	setStatus(QString());
-	applyPage();
-	_name->setFocusFast();
+	startPageTransition(Page::Profile, true);
 	ensureFreshAccount([=](QJsonObject reply) {
 		if (HasError(reply)) {
 			setStatus(RpcError(reply));
@@ -869,6 +1106,231 @@ void DeltaOnboarding::showAlternative() {
 			{ u"Restore from Backup"_q, crl::guard(this, [=] {
 				chooseBackup();
 			}) },
+			{ u"Import from Delta Chat Desktop"_q, crl::guard(this, [=] {
+				if (setupMutationBlocked()) {
+					setStatus(Delta::kProfileSetupBusy);
+					return;
+				}
+				QString detected;
+				for (const auto &candidate : CandidateDeltaChatDesktopAccountDirs()) {
+					const auto norm = NormalizeDeltaChatAccountsDir(candidate);
+					if (!norm.isEmpty() && !FindSourceAccountDbs(norm).isEmpty()) {
+						detected = norm;
+						break;
+					}
+				}
+				const auto weak = base::make_weak(this);
+				const auto startImportFromDir = std::make_shared<Fn<void(QString)>>();
+				*startImportFromDir = [=](QString accountsDir) {
+					const auto self = weak.get();
+					if (!self || self->setupMutationBlocked()) {
+						return;
+					}
+					const auto norm = NormalizeDeltaChatAccountsDir(accountsDir);
+					const auto sourceDbs = norm.isEmpty()
+						? QStringList()
+						: FindSourceAccountDbs(norm);
+					if (sourceDbs.isEmpty()) {
+						self->setStatus(u"No Delta Chat Desktop profiles found in that folder."_q);
+						return;
+					}
+					const auto count = sourceDbs.size();
+					Ui::show(Box([=](not_null<Ui::GenericBox*> box) {
+						box->setTitle(rpl::single(u"Import from Delta Chat Desktop"_q));
+						const auto msg = (count == 1)
+							? u"Found 1 profile in:\n%1\n\nDeltagram will copy your profile without modifying Delta Chat Desktop. Please make sure Delta Chat Desktop is closed first."_q.arg(norm)
+							: u"Found %1 profiles in:\n%2\n\nDeltagram will copy your profiles without modifying Delta Chat Desktop. Please make sure Delta Chat Desktop is closed first."_q.arg(count).arg(norm);
+						box->addRow(
+							object_ptr<Ui::FlatLabel>(box, msg, st::boxLabel),
+							st::boxRowPadding);
+						box->addLeftButton(rpl::single(u"Choose Folder…"_q), [=] {
+							box->closeBox();
+							const auto picked = QFileDialog::getExistingDirectory(
+								weak.get(),
+								u"Select Delta Chat Desktop Folder"_q,
+								norm);
+							if (!picked.isEmpty()) {
+								(*startImportFromDir)(picked);
+							}
+						});
+						box->addButton(rpl::single(u"Import"_q), [=] {
+							box->closeBox();
+							const auto s = weak.get();
+							if (!s || s->setupMutationBlocked()) {
+								return;
+							}
+							s->lockSetup();
+							s->setStatus(u"Copying profiles from Delta Chat Desktop…"_q);
+							const auto stagingRoot = Delta::ResolveCoreAccountsPath()
+								+ u"/.electron-import-"_q
+								+ QUuid::createUuid().toString(QUuid::WithoutBraces);
+							struct StagedAccount {
+								QString dbPath;
+								QString stickersDir;
+							};
+							crl::async([=] {
+								QString copyError;
+								int lockFd = -1;
+								const auto lockPath = norm + u"/accounts.lock"_q;
+								if (QFileInfo::exists(lockPath)) {
+									lockFd = ::open(
+										QFile::encodeName(lockPath).constData(),
+										O_RDONLY);
+									if (lockFd >= 0) {
+										if (::flock(lockFd, LOCK_EX | LOCK_NB) != 0) {
+											const auto err = errno;
+											::close(lockFd);
+											lockFd = -1;
+											copyError = (err == EWOULDBLOCK)
+												? u"Delta Chat Desktop is currently running. Please close it first and try again."_q
+												: u"Could not lock Delta Chat Desktop accounts folder."_q;
+										}
+									}
+								}
+								QVector<StagedAccount> staged;
+								if (copyError.isEmpty()) {
+									if (!QDir().mkpath(stagingRoot)) {
+										copyError = u"Could not create temporary staging folder."_q;
+									}
+								}
+								if (copyError.isEmpty()) {
+									for (auto i = 0; i < sourceDbs.size(); ++i) {
+										const auto srcDir = QFileInfo(sourceDbs[i]).absolutePath();
+										const auto dstDir = stagingRoot + '/' + QString::number(i + 1);
+										if (!QDir().mkpath(dstDir)) {
+											copyError = u"Could not prepare staging directory."_q;
+											break;
+										}
+										for (const auto &fname : { u"dc.db"_q, u"dc.db-wal"_q, u"dc.db-shm"_q }) {
+											const auto srcFile = srcDir + '/' + fname;
+											if (QFileInfo::exists(srcFile)) {
+												if (!QFile::copy(srcFile, dstDir + '/' + fname)) {
+													copyError = u"Failed to copy profile database."_q;
+													break;
+												}
+											}
+										}
+										if (!copyError.isEmpty()) {
+											break;
+										}
+										const auto blobsSrc = srcDir + u"/dc.db-blobs"_q;
+										if (QDir(blobsSrc).exists()
+											&& !CopyDirectoryRecursive(blobsSrc, dstDir + u"/dc.db-blobs"_q)) {
+											copyError = u"Failed to copy profile attachments."_q;
+											break;
+										}
+										const auto stickersSrc = srcDir + u"/stickers"_q;
+										staged.push_back(StagedAccount{
+											.dbPath = dstDir + u"/dc.db"_q,
+											.stickersDir = QDir(stickersSrc).exists()
+												? stickersSrc
+												: QString(),
+										});
+									}
+								}
+								if (lockFd >= 0) {
+									::flock(lockFd, LOCK_UN);
+									::close(lockFd);
+								}
+								crl::on_main(weak, [=] {
+									const auto self = weak.get();
+									if (!self) {
+										QDir(stagingRoot).removeRecursively();
+										return;
+									}
+									if (!copyError.isEmpty() || staged.isEmpty()) {
+										QDir(stagingRoot).removeRecursively();
+										self->unlockSetup();
+										self->setStatus(copyError.isEmpty()
+											? u"No profiles could be copied."_q
+											: copyError);
+										return;
+									}
+									const auto importedIds = std::make_shared<QVector<int>>();
+									const auto migrateNext = std::make_shared<Fn<void(int)>>();
+									*migrateNext = [=](int idx) {
+										const auto self = weak.get();
+										if (!self) {
+											QDir(stagingRoot).removeRecursively();
+											return;
+										}
+										if (idx >= staged.size()) {
+											QDir(stagingRoot).removeRecursively();
+											if (importedIds->isEmpty()) {
+												self->unlockSetup();
+												self->setStatus(u"No profiles could be imported."_q);
+												return;
+											}
+											const auto targetId = importedIds->front();
+											const auto unusedId = self->_accountId;
+											const auto finishOpen = [=] {
+												const auto self = weak.get();
+												if (!self) return;
+												self->_accountId = targetId;
+												self->_startup.markCompleted(targetId);
+												self->_anyConfigured = true;
+												self->_accountReady = true;
+												self->setCreatingProfile(false);
+												self->syncStartupUi(u"Imported from Delta Chat Desktop."_q);
+												self->openShell(targetId);
+											};
+											if (unusedId > 0 && !importedIds->contains(unusedId)) {
+												self->call(u"remove_account"_q, { unusedId }, [=](QJsonObject) {
+													finishOpen();
+												});
+											} else {
+												finishOpen();
+											}
+											return;
+										}
+										self->setStatus(u"Importing profile %1 of %2…"_q
+											.arg(idx + 1)
+											.arg(staged.size()));
+										self->call(
+											u"migrate_account"_q,
+											{ staged[idx].dbPath },
+											[=](QJsonObject reply) {
+												const auto self = weak.get();
+												if (!self) {
+													QDir(stagingRoot).removeRecursively();
+													return;
+												}
+												if (!HasError(reply)) {
+													const auto newId = reply.value(u"result"_q).toInt();
+													if (newId > 0) {
+														importedIds->push_back(newId);
+														if (!staged[idx].stickersDir.isEmpty()) {
+															const auto dstStickers = Delta::ResolveCoreAccountsPath()
+																+ '/' + QString::number(newId)
+																+ u"/stickers"_q;
+															CopyDirectoryRecursive(
+																staged[idx].stickersDir,
+																dstStickers);
+														}
+													}
+												}
+												(*migrateNext)(idx + 1);
+											});
+									};
+									(*migrateNext)(0);
+								});
+							});
+						});
+						box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+					}));
+				};
+				if (!detected.isEmpty()) {
+					(*startImportFromDir)(detected);
+				} else {
+					const auto picked = QFileDialog::getExistingDirectory(
+						this,
+						u"Select Delta Chat Desktop Folder"_q,
+						QDir::homePath());
+					if (!picked.isEmpty()) {
+						(*startImportFromDir)(picked);
+					}
+				}
+			}) },
 		});
 	});
 }
@@ -1044,7 +1506,7 @@ void DeltaOnboarding::showOtherServer() {
 	}
 	AskChoice(u"Use Other Server"_q, {
 		{ u"List Chatmail Servers"_q, [] {
-			UrlClickHandler::Open(kRelaysUrl);
+			File::OpenUrl(kRelaysUrl);
 		} },
 		{ u"Use Classic Email as Relay"_q, crl::guard(this, [=] {
 			showClassicLogin();
@@ -1114,12 +1576,19 @@ void DeltaOnboarding::showClassicLogin() {
 	const auto weak = base::make_weak(this);
 	Ui::show(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(rpl::single(u"Use Classic Email as Relay"_q));
-		const auto email = box->addRow(object_ptr<Ui::InputField>(
-			box,
-			st::defaultInputField,
-			rpl::single(u"Email Address"_q)));
-		box->addSkip(st::defaultInputField.heightMin / 4);
-		const auto passwordRow = box->addRow(object_ptr<Ui::RpWidget>(box));
+		const auto side = st::boxRowPadding.left();
+		const auto skip = st::defaultVerticalListSkip;
+		const auto fieldPad = style::margins(side, 0, side, skip * 2);
+
+		const auto email = box->addRow(
+			object_ptr<Ui::InputField>(
+				box,
+				st::defaultInputField,
+				rpl::single(u"Email Address"_q)),
+			fieldPad);
+		const auto passwordRow = box->addRow(
+			object_ptr<Ui::RpWidget>(box),
+			fieldPad);
 		passwordRow->resize(
 			passwordRow->width(),
 			st::defaultInputField.heightMin);
@@ -1131,6 +1600,56 @@ void DeltaOnboarding::showClassicLogin() {
 		) | rpl::on_next([=](int width) {
 			password->resize(width, password->height());
 		}, password->lifetime());
+
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				box,
+				u"This login is for advanced users. Do not use an address you're using in another app."_q,
+				st::boxDividerLabel),
+			style::margins(side, skip, side, skip * 2));
+
+		const auto more = box->addRow(
+			object_ptr<Ui::SettingsButton>(
+				box,
+				rpl::single(u"More Options"_q),
+				st::settingsButtonNoIcon),
+			style::margins());
+		const auto advanced = box->addRow(
+			object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+				box,
+				object_ptr<Ui::VerticalLayout>(box)),
+			style::margins());
+		advanced->hide(anim::type::instant);
+		const auto inner = advanced->entity();
+		const auto addField = [=](const QString &placeholder) {
+			return inner->add(
+				object_ptr<Ui::InputField>(
+					inner,
+					st::defaultInputField,
+					rpl::single(placeholder)),
+				fieldPad);
+		};
+		Ui::AddSkip(inner);
+		Ui::AddSubsectionTitle(inner, rpl::single(u"Inbox"_q));
+		const auto imapUser = addField(u"IMAP login"_q);
+		const auto imapServer = addField(u"IMAP server"_q);
+		const auto imapPort = addField(u"IMAP port"_q);
+		const auto imapSecurity = addField(u"IMAP security"_q);
+		Ui::AddSkip(inner);
+		Ui::AddDivider(inner);
+		Ui::AddSkip(inner);
+		Ui::AddSubsectionTitle(inner, rpl::single(u"Outbox"_q));
+		const auto smtpUser = addField(u"SMTP login"_q);
+		const auto smtpPassword = addField(u"SMTP password"_q);
+		const auto smtpServer = addField(u"SMTP server"_q);
+		const auto smtpPort = addField(u"SMTP port"_q);
+		const auto smtpSecurity = addField(u"SMTP security"_q);
+		Ui::AddSkip(inner);
+
+		more->setClickedCallback([=] {
+			advanced->toggle(!advanced->toggled(), anim::type::normal);
+		});
+
 		const auto submit = [=] {
 			const auto address = email->getLastText().trimmed();
 			if (address.isEmpty()) {
@@ -1141,7 +1660,29 @@ void DeltaOnboarding::showClassicLogin() {
 				password->showError();
 				return;
 			}
-			const auto secret = password->getLastText();
+			QJsonObject param;
+			param.insert(QStringLiteral("addr"), address);
+			param.insert(QStringLiteral("password"), password->getLastText());
+			const auto put = [&](const QString &text, const QString &key, bool port) {
+				const auto trimmed = text.trimmed();
+				if (trimmed.isEmpty()) {
+					return;
+				}
+				if (port) {
+					param.insert(key, trimmed.toInt());
+				} else {
+					param.insert(key, trimmed);
+				}
+			};
+			put(imapUser->getLastText(), u"imapUser"_q, false);
+			put(imapServer->getLastText(), u"imapServer"_q, false);
+			put(imapPort->getLastText(), u"imapPort"_q, true);
+			put(imapSecurity->getLastText(), u"imapSecurity"_q, false);
+			put(smtpUser->getLastText(), u"smtpUser"_q, false);
+			put(smtpPassword->getLastText(), u"smtpPassword"_q, false);
+			put(smtpServer->getLastText(), u"smtpServer"_q, false);
+			put(smtpPort->getLastText(), u"smtpPort"_q, true);
+			put(smtpSecurity->getLastText(), u"smtpSecurity"_q, false);
 			box->closeBox();
 			const auto strong = weak.get();
 			if (!strong || strong->setupMutationBlocked()) {
@@ -1182,9 +1723,6 @@ void DeltaOnboarding::showClassicLogin() {
 					self->setStatus(error);
 				};
 				const auto start = [=] {
-					QJsonObject param;
-					param.insert(QStringLiteral("addr"), address);
-					param.insert(QStringLiteral("password"), secret);
 					const auto self = weak.get();
 					if (self) {
 						self->setStatus(u"Contacting the mail server…"_q);

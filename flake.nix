@@ -122,6 +122,8 @@
           export ZXING_ROOT="${pkgs.zxing-cpp}"
           export DELTA_TEL_EXTRA_QT_PLUGIN_ROOTS="${pkgs.qt6.qtimageformats}/lib/qt-6/plugins:${pkgs.qt6.qtsvg}/lib/qt-6/plugins:${pkgs.qt6.qtmultimedia}/lib/qt-6/plugins"
           export QT_PLUGIN_PATH="${pkgs.qt6.qtbase}/lib/qt-6/plugins:$DELTA_TEL_EXTRA_QT_PLUGIN_ROOTS''${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
+          export LD_LIBRARY_PATH="${pkgs.webkitgtk_6_0}/lib:${pkgs.gtk4}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export WEBKIT_EXEC_PATH="${pkgs.webkitgtk_6_0}/libexec/webkitgtk-6.0"
           mkdir -p "$CCACHE_DIR" "$CMAKE_BUILD_DIR" "$CARGO_TARGET_DIR" "$CARGO_HOME"
           ccache --max-size "$CCACHE_MAXSIZE" >/dev/null
           export CMAKE_C_COMPILER_LAUNCHER=ccache

@@ -634,20 +634,26 @@ void Uploader::deliverDelta(
 		path.clear();
 	}
 	if ((path.isEmpty() || !QFileInfo::exists(path)) && !bytes.isEmpty()) {
-		auto name = file->filename.isEmpty() ? u"file.bin"_q : file->filename;
+		auto name = file->filename.isEmpty()
+			? (file->type == SendMediaType::Audio
+				? u"voice.ogg"_q
+				: file->type == SendMediaType::Photo
+				? u"image.jpg"_q
+				: u"file.bin"_q)
+			: file->filename;
 		const auto lowerName = name.toLower();
-		const auto namedImage = file->filemime.startsWith(u"image/"_q)
-			|| lowerName.endsWith(u".jpg"_q)
+		const auto namedImage = lowerName.endsWith(u".jpg"_q)
 			|| lowerName.endsWith(u".jpeg"_q)
 			|| lowerName.endsWith(u".png"_q)
 			|| lowerName.endsWith(u".webp"_q)
 			|| lowerName.endsWith(u".gif"_q);
-		const auto namedAudio = file->filemime.startsWith(u"audio/"_q)
-			|| lowerName.endsWith(u".ogg"_q)
+		const auto namedAudio = lowerName.endsWith(u".ogg"_q)
 			|| lowerName.endsWith(u".oga"_q)
 			|| lowerName.endsWith(u".opus"_q)
+			|| lowerName.endsWith(u".aac"_q)
 			|| lowerName.endsWith(u".m4a"_q)
-			|| lowerName.endsWith(u".mp3"_q);
+			|| lowerName.endsWith(u".mp3"_q)
+			|| lowerName.endsWith(u".wav"_q);
 		if (file->type == SendMediaType::Photo && !namedImage) {
 			name += u".jpg"_q;
 		} else if (file->type == SendMediaType::Audio && !namedAudio) {
@@ -655,7 +661,7 @@ void Uploader::deliverDelta(
 		}
 		const auto suffix = QFileInfo(name).suffix();
 		auto out = QTemporaryFile(QDir::temp().filePath(
-			u"delta-tel-XXXXXX"_q
+			u"deltagram-XXXXXX"_q
 				+ (suffix.isEmpty() ? QString() : u"."_q + suffix)));
 		if (!out.open()
 			|| out.write(bytes) != bytes.size()

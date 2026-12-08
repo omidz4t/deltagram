@@ -351,8 +351,6 @@ void Application::run() {
 	startEmojiImageLoader();
 	startSystemDarkModeViewer();
 	Media::Player::start(_audio.get());
-	Media::Encode::ClearStaleTempFiles();
-	Storage::ClearStaleArchiveFiles();
 
 	if (MediaControlsManager::Supported()) {
 		_mediaControlsManager = std::make_unique<MediaControlsManager>();
@@ -380,13 +378,6 @@ void Application::run() {
 		QString::fromLatin1(QT_VERSION_STR)));
 
 	DEBUG_LOG(("Application Info: starting app..."));
-
-	// Create mime database, so it won't be slow later.
-	QMimeDatabase().mimeTypeForName(u"text/plain"_q);
-
-	// Check now to avoid re-entrance later.
-	[[maybe_unused]] const auto &webviewAvailability
-		= Core::CachedWebviewAvailability();
 
 	_savedWindows = std::make_unique<Window::SavedWindows>(this);
 
@@ -452,6 +443,14 @@ void Application::run() {
 	}
 
 	_lastActivePrimaryWindow->updateIsActiveFocus();
+
+	// Defer non-critical housekeeping and MIME DB warm-up until after the
+	// first frame is visible so boot-to-first-paint stays fast.
+	InvokeQueued(this, [=] {
+		Media::Encode::ClearStaleTempFiles();
+		Storage::ClearStaleArchiveFiles();
+		QMimeDatabase().mimeTypeForName(u"text/plain"_q);
+	});
 
 	for (const auto &error : Shortcuts::Errors()) {
 		LOG(("Shortcuts Error: %1").arg(error));
@@ -615,15 +614,14 @@ void Application::processCreatedWindow(
 }
 
 void Application::startMediaView() {
-#ifdef Q_OS_MAC
-	// On macOS we create some windows async, otherwise they're
-	// added to the Dock Menu as a visible window and are removed
-	// only after first show and then hide.
+#if defined Q_OS_MAC || defined Q_OS_UNIX
+	// Create auxiliary overlay windows async after first show so they
+	// neither appear in Dock menus on macOS nor delay first-frame paint.
 	InvokeQueued(this, [=] {
 		_mediaView = std::make_unique<Media::View::OverlayWidget>();
 		_mediaView->setSystemMediaControls(_mediaControlsManager.get());
 	});
-#elif defined Q_OS_WIN // Q_OS_MAC || Q_OS_WIN
+#elif defined Q_OS_WIN // Q_OS_MAC || Q_OS_UNIX || Q_OS_WIN
 	// On Windows we needed such hack for the main window, otherwise
 	// somewhere inside the media viewer creating code its geometry
 	// was broken / lost to some invalid values.
@@ -634,20 +632,19 @@ void Application::startMediaView() {
 #else
 	_mediaView = std::make_unique<Media::View::OverlayWidget>();
 	_mediaView->setSystemMediaControls(_mediaControlsManager.get());
-#endif // Q_OS_MAC || Q_OS_WIN
+#endif // Q_OS_MAC || Q_OS_UNIX || Q_OS_WIN
 }
 
 void Application::startTray() {
-#ifdef Q_OS_MAC
-	// On macOS we create some windows async, otherwise they're
-	// added to the Dock Menu as a visible window and are removed
-	// only after first show and then hide, tray icon being "Item-0".
+#if defined Q_OS_MAC || defined Q_OS_UNIX
+	// Create the system tray icon async after first show so D-Bus
+	// StatusNotifierWatcher queries never block the first window frame.
 	InvokeQueued(this, [=] {
 		createTray();
 	});
-#else // Q_OS_MAC
+#else // Q_OS_MAC || Q_OS_UNIX
 	createTray();
-#endif // Q_OS_MAC
+#endif // Q_OS_MAC || Q_OS_UNIX
 }
 
 void Application::createTray() {
@@ -1314,7 +1311,7 @@ bool Application::openInternalUrl(const QString &url, QVariant context) {
 }
 
 QString Application::changelogLink() const {
-	return u"https://telegramdesktop.github.io/tdesktop/changelog/"_q;
+	return u"https://delta.chat"_q;
 }
 
 bool Application::openCustomUrl(

@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "info/info_wrap_widget.h"
 
+#include "delta/profile_return.h"
+
 #include "info/profile/info_profile_widget.h"
 #include "info/profile/info_profile_values.h"
 #include "info/media/info_media_widget.h"
@@ -678,6 +680,9 @@ bool WrapWidget::showBackFromStackInternal(
 			params.withWay(Window::SectionShow::Way::Backward));
 		return true;
 	}
+	if (wrap() == Wrap::Layer && Delta::PopAndRunProfileReturn()) {
+		return true;
+	}
 	return (wrap() == Wrap::Layer);
 }
 
@@ -1203,7 +1208,9 @@ const Ui::RoundRect *WrapWidget::bottomSkipRounding() const {
 
 bool WrapWidget::hasBackButton() const {
 	return !_isSeparatedWindow
-		&& (wrap() == Wrap::Narrow || hasStackHistory());
+		&& (wrap() == Wrap::Narrow
+			|| hasStackHistory()
+			|| (wrap() == Wrap::Layer && Delta::HasProfileReturn()));
 }
 
 bool WrapWidget::willHaveBackButton(

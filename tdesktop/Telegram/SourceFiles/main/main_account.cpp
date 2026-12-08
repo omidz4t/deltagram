@@ -429,6 +429,10 @@ void Account::startMtp(std::unique_ptr<MTP::Config> config) {
 
 	_mtpLifetime.destroy();
 
+	// Deltagram is Delta Chat (Chatmail Core) only: never connect to Telegram MTProto.
+	_backend = AccountBackend::Core;
+	_mtpFields.keys.clear();
+	_mtpKeysToDestroy.clear();
 	auto fields = base::take(_mtpFields);
 	fields.config = std::move(config);
 	fields.deviceModel = fields.deviceModel.isEmpty()
@@ -437,7 +441,7 @@ void Account::startMtp(std::unique_ptr<MTP::Config> config) {
 	fields.systemVersion = fields.systemVersion.isEmpty()
 		? Platform::SystemVersionPretty()
 		: fields.systemVersion;
-	fields.backend = _backend;
+	fields.backend = AccountBackend::Core;
 	_mtp = std::make_unique<MTP::Instance>(
 		MTP::Instance::Mode::Normal,
 		std::move(fields));
@@ -662,58 +666,33 @@ void Account::handleLoginCode(const QString &code) const {
 }
 
 AccountBackendBindResult Account::bindBackend(AccountBackend backend) {
-	AccountBackendBindState state;
-	state.backend = _backend;
-	state.mtpAlreadyExists = (_mtp != nullptr);
-	state.mtpAuthorizationKeysPresent = hasStoredMtpAuthorizationKeys();
-	const auto result = TryBindAccountBackend(state, backend);
-	if (result != AccountBackendBindResult::Bound) {
-		return result;
+	if (backend != AccountBackend::Core) {
+		return AccountBackendBindResult::RejectedInvalid;
 	}
-	const auto persistSucceeded = !ShouldPersistAccountBackendTag(
-			result,
-			state.backend)
-		|| _local->persistBackendTag(state.backend);
-	const auto durable = AccountBackendBindPersistOutcome(
-		result,
-		state.backend,
-		persistSucceeded);
-	if (durable != AccountBackendBindResult::Bound) {
-		return durable;
-	}
-	_backend = state.backend;
-	_mtpFields.backend = _backend;
-	return result;
+	_backend = AccountBackend::Core;
+	_mtpFields.backend = AccountBackend::Core;
+	_mtpFields.keys.clear();
+	_mtpKeysToDestroy.clear();
+	_local->persistBackendTag(AccountBackend::Core);
+	return AccountBackendBindResult::Bound;
 }
 
 AccountBackendBindResult Account::rebuildMtpForBackend(AccountBackend backend) {
-	const auto result = EvaluateAccountBackendRebuild({
-		_backend,
-		backend,
-		_mtp != nullptr,
-		sessionExists(),
-		hasStoredMtpAuthorizationKeys(),
-	});
-	if (result != AccountBackendBindResult::Bound) {
-		return result;
+	if (backend != AccountBackend::Core) {
+		return AccountBackendBindResult::RejectedInvalid;
 	}
-	const auto persistSucceeded = !ShouldPersistAccountBackendTag(
-			result,
-			backend)
-		|| _local->persistBackendTag(backend);
-	const auto durable = AccountBackendBindPersistOutcome(
-		result,
-		backend,
-		persistSucceeded);
-	if (durable != AccountBackendBindResult::Bound) {
-		return durable;
+	if (sessionExists()) {
+		return AccountBackendBindResult::RejectedLiveSession;
 	}
-	_backend = backend;
-	_mtpFields.backend = _backend;
-	if (_mtp) {
+	_backend = AccountBackend::Core;
+	_mtpFields.backend = AccountBackend::Core;
+	_mtpFields.keys.clear();
+	_mtpKeysToDestroy.clear();
+	_local->persistBackendTag(AccountBackend::Core);
+	if (_mtp && _mtp->backend() != AccountBackend::Core) {
 		rebuildLiveMtp();
 	}
-	return result;
+	return AccountBackendBindResult::Bound;
 }
 
 void Account::rebuildLiveMtp() {

@@ -8,8 +8,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/sections/settings_advanced.h"
 
 #include "delta/account_backend.h"
+#include "delta/delta_gif.h"
 #include "delta/delta_boxes.h"
 #include "delta/delta_bridge.h"
+#include "delta/delta_updater.h"
 
 #include "rpl/event_stream.h"
 
@@ -52,6 +54,7 @@ extern bool DeltaTelGlProbeAllowsEnable();
 #include "settings/sections/settings_local_storage.h"
 #include "settings/sections/settings_main.h"
 #include "settings/sections/settings_chat.h"
+#include "settings/sections/settings_relays.h"
 #include "settings/settings_experimental.h"
 #include "settings/settings_power_saving.h"
 #include "settings/sections/settings_privacy_security.h"
@@ -132,7 +135,7 @@ void BuildDataStorageSection(SectionBuilder &builder) {
 			.id = u"advanced/relays"_q,
 			.title = rpl::single(u"Relays"_q),
 			.icon = { &st::menuIconNetwork },
-			.onClick = [=] { Delta::ShowRelays(controller); },
+			.onClick = [showOther = builder.showOther()] { showOther(Settings::RelaysId()); },
 			.keywords = { u"relays"_q, u"transports"_q, u"server"_q, u"chatmail"_q },
 		});
 	}
@@ -1058,7 +1061,145 @@ void BuildSpellcheckerSection(SectionBuilder &builder) {
 #endif // !TDESKTOP_DISABLE_SPELLCHECK
 }
 
+void BuildDeltaUpdateSection(SectionBuilder &builder, bool atTop) {
+	const auto container = builder.container();
+	const auto controller = builder.controller();
+	auto &updater = Delta::Updater::Instance();
+
+	if (!atTop) {
+		builder.addDivider();
+	}
+	builder.addSkip();
+	builder.addSubsectionTitle({
+		.id = u"advanced/version"_q,
+		.title = tr::lng_settings_version_info(),
+		.keywords = { u"version"_q, u"update"_q, u"check"_q, u"github"_q },
+	});
+
+	const auto formatStatus = [](const Delta::UpdateStatus &s) -> QString {
+		using State = Delta::UpdateState;
+		switch (s.state) {
+		case State::Checking:
+			return tr::lng_settings_update_checking(tr::now);
+		case State::UpToDate:
+			return tr::lng_settings_latest_installed(tr::now);
+		case State::Downloading: {
+			if (s.totalBytes > 0) {
+				const auto mbDone = s.downloadedBytes / (1024. * 1024.);
+				const auto mbTotal = s.totalBytes / (1024. * 1024.);
+				return u"Downloading %1 — %2% (%3 / %4 MB)…"_q
+					.arg(s.latestVersion)
+					.arg(s.percent)
+					.arg(QString::number(mbDone, 'f', 1))
+					.arg(QString::number(mbTotal, 'f', 1));
+			}
+			return u"Downloading %1…"_q.arg(s.latestVersion);
+		}
+		case State::Ready:
+			return u"Update %1 is ready to install."_q.arg(s.latestVersion);
+		case State::Failed:
+			return s.error.isEmpty()
+				? tr::lng_settings_update_fail(tr::now)
+				: s.error;
+		case State::Idle:
+		default:
+			return u"Current version %1"_q.arg(s.currentVersion);
+		}
+	};
+
+	const auto toggle = builder.addButton({
+		.id = u"advanced/auto_update"_q,
+		.title = tr::lng_settings_update_automatically(),
+		.st = &st::settingsUpdateToggle,
+		.toggled = rpl::single(updater.autoUpdateEnabled()),
+		.keywords = { u"update"_q, u"automatic"_q, u"version"_q },
+	});
+
+	if (toggle) {
+		const auto label = Ui::CreateChild<Ui::FlatLabel>(
+			toggle,
+			updater.statusValue() | rpl::map(formatStatus),
+			st::settingsUpdateState);
+		rpl::combine(
+			toggle->widthValue(),
+			label->widthValue()
+		) | rpl::on_next([=] {
+			label->moveToLeft(
+				st::settingsUpdateStatePosition.x(),
+				st::settingsUpdateStatePosition.y());
+		}, label->lifetime());
+		label->setAttribute(Qt::WA_TransparentForMouseEvents);
+
+		toggle->toggledValue(
+		) | rpl::skip(1) | rpl::on_next([](bool enabled) {
+			Delta::Updater::Instance().setAutoUpdateEnabled(enabled);
+		}, toggle->lifetime());
+	}
+
+	const auto installBeta = builder.addButton({
+		.id = u"advanced/install_beta"_q,
+		.title = tr::lng_settings_install_beta(),
+		.st = &st::settingsButtonNoIcon,
+		.toggled = rpl::single(updater.includePrereleases()),
+		.keywords = { u"beta"_q, u"prerelease"_q, u"update"_q, u"version"_q },
+	});
+	if (installBeta) {
+		installBeta->toggledValue(
+		) | rpl::skip(1) | rpl::on_next([](bool include) {
+			Delta::Updater::Instance().setIncludePrereleases(include);
+		}, installBeta->lifetime());
+	}
+
+	const auto check = builder.addButton({
+		.id = u"advanced/check_update"_q,
+		.title = tr::lng_settings_check_now(),
+		.st = &st::settingsButtonNoIcon,
+		.onClick = [] {
+			Delta::Updater::Instance().checkNow(true);
+		},
+		.keywords = { u"check"_q, u"update"_q, u"version"_q },
+	});
+
+	if (check && container) {
+		const auto updateBtn = Ui::CreateChild<Ui::SettingsButton>(
+			check,
+			rpl::single(u"Restart to Update Deltagram"_q),
+			st::settingsUpdate);
+		updateBtn->hide();
+
+		check->sizeValue(
+		) | rpl::on_next([=](QSize size) {
+			updateBtn->setGeometry(0, 0, size.width(), size.height());
+		}, updateBtn->lifetime());
+
+		const auto weakController = base::make_weak(controller);
+		updateBtn->setClickedCallback([=] {
+			QString err;
+			if (!Delta::Updater::Instance().installAndRestart(&err)
+				&& !err.isEmpty()
+				&& weakController) {
+				weakController->showToast(err);
+			}
+		});
+
+		updater.statusValue(
+		) | rpl::on_next([=](const Delta::UpdateStatus &s) {
+			const auto ready = (s.state == Delta::UpdateState::Ready);
+			const auto busy = (s.state == Delta::UpdateState::Checking
+				|| s.state == Delta::UpdateState::Downloading);
+			updateBtn->setVisible(ready);
+			check->setAttribute(Qt::WA_TransparentForMouseEvents, busy);
+		}, check->lifetime());
+	}
+
+	builder.addSkip();
+}
+
 void BuildUpdateSection(SectionBuilder &builder, bool atTop) {
+	if (Delta::UsesCoreBackend(builder.session())) {
+		BuildDeltaUpdateSection(builder, atTop);
+		return;
+	}
 	if (!HasUpdate()) {
 		return;
 	}
@@ -1386,6 +1527,74 @@ private:
 
 };
 
+void BuildGifSearchSection(SectionBuilder &builder) {
+	if (!Delta::UsesCoreBackend(builder.session())) {
+		return;
+	}
+	const auto controller = builder.controller();
+
+	builder.add([controller](const WidgetContext &ctx) {
+		const auto container = ctx.container;
+		Ui::AddSubsectionTitle(container, rpl::single(u"GIF Search"_q));
+
+		const auto toggle = container->add(
+			object_ptr<Ui::SettingsButton>(
+				container,
+				rpl::single(u"Search GIFs Online"_q),
+				st::settingsButtonNoIcon));
+		const auto syncToggle = toggle->lifetime().make_state<rpl::event_stream<>>();
+		toggle->toggleOn(
+			rpl::merge(
+				rpl::single(rpl::empty),
+				Delta::GifSettingsChanged(),
+				syncToggle->events())
+			| rpl::map([] {
+				return Delta::HasKlipyApiKey() && Delta::GifSearchEnabled();
+			}));
+		toggle->toggledChanges(
+		) | rpl::on_next([=](bool checked) {
+			if (checked && !Delta::HasKlipyApiKey()) {
+				syncToggle->fire({});
+				Delta::ShowKlipyApiKeyBox(controller->uiShow(), [] {
+					if (Delta::HasKlipyApiKey()) {
+						Delta::SetGifSearchEnabled(true);
+					}
+				});
+				return;
+			}
+			Delta::SetGifSearchEnabled(checked);
+		}, toggle->lifetime());
+
+		auto keyLabel = rpl::single(rpl::empty)
+			| rpl::then(Delta::GifSettingsChanged())
+			| rpl::map([] {
+				const auto masked = Delta::MaskedKlipyApiKey();
+				return masked.isEmpty() ? u"Not set"_q : masked;
+			});
+		AddButtonWithLabel(
+			container,
+			rpl::single(u"KLIPY API Key"_q),
+			std::move(keyLabel),
+			st::settingsButtonNoIcon
+		)->addClickHandler([=] {
+			Delta::ShowKlipyApiKeyBox(controller->uiShow());
+		});
+
+		Ui::AddSkip(container);
+		Ui::AddDividerText(
+			container,
+			rpl::single(u"When enabled, GIF searches, trending requests, and previews are sent to KLIPY only while the GIF tab is open. No account ID or analytics are sent."_q));
+		Ui::AddSkip(container);
+		return SectionBuilder::WidgetToAdd{};
+	}, [] {
+		return SearchEntry{
+			.id = u"advanced/gif-search"_q,
+			.title = u"GIF Search (KLIPY API Key)"_q,
+			.keywords = { u"gif"_q, u"klipy"_q, u"api"_q, u"key"_q, u"search"_q },
+		};
+	});
+}
+
 const auto kMeta = BuildHelper({
 	.id = Advanced::Id(),
 	.parentId = MainId(),
@@ -1398,6 +1607,7 @@ const auto kMeta = BuildHelper({
 		BuildUpdateSection(builder, true);
 	}
 	BuildDataStorageSection(builder);
+	BuildGifSearchSection(builder);
 	BuildAutoDownloadSection(builder);
 	BuildWindowTitleSection(builder);
 #if !defined Q_OS_WIN && !defined Q_OS_MAC

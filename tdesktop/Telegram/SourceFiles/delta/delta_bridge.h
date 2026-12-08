@@ -32,6 +32,10 @@ class Account;
 class Session;
 } // namespace Main
 
+namespace Window {
+class SessionController;
+} // namespace Window
+
 namespace MTP {
 class Instance;
 } // namespace MTP
@@ -109,6 +113,10 @@ void ApplyMessageData(not_null<HistoryItem*> item);
 [[nodiscard]] bool CanDownloadMessage(int messageId);
 void DownloadMessage(int messageId);
 [[nodiscard]] bool OwnsSession(not_null<Main::Session*> session);
+[[nodiscard]] bool HasWebxdc(not_null<HistoryItem*> item);
+void OpenWebxdcItem(
+	not_null<Window::SessionController*> controller,
+	not_null<HistoryItem*> item);
 [[nodiscard]] bool HasFullMessage(not_null<HistoryItem*> item);
 void LoadFullMessage(
 	not_null<Main::Session*> session,
@@ -195,6 +203,26 @@ void SetChatArchived(
 	bool archived,
 	Fn<void(QString error)> done);
 
+void SetChatPinned(
+	bool self,
+	int userId,
+	bool pinned,
+	Fn<void(QString error)> done);
+
+void SendGifFile(
+	not_null<PeerData*> peer,
+	const QString &path,
+	const QString &filename,
+	Fn<void(QString error)> done);
+
+void SendStickerFile(
+	not_null<PeerData*> peer,
+	const QString &path,
+	const QString &filename,
+	Fn<void(QString error)> done);
+
+[[nodiscard]] QString CurrentAccountStickersDir();
+
 [[nodiscard]] Fn<void()> StartSecondDevice(
 	Fn<void(QString svg, QString error)> ready,
 	Fn<void(QString error)> finished);
@@ -238,6 +266,7 @@ void SendChannelInvite(int channelUserId, int recipientUserId, Fn<void(QString e
 void LoadChannelInvite(int userId, Fn<void(QString text, QString svg, QString error)> done);
 
 void ListProfiles(Fn<void(QJsonArray accounts)> done);
+[[nodiscard]] QJsonArray CachedProfiles();
 [[nodiscard]] rpl::producer<int> ProfileUnreadCountValue(int accountId);
 [[nodiscard]] int TotalProfileUnreadCount();
 [[nodiscard]] int InactiveProfileUnreadCount();

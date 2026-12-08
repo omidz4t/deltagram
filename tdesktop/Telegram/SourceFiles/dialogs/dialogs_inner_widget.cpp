@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/dialogs_inner_widget.h"
 
+#include "delta/account_backend.h"
+
 #include "dialogs/dialogs_three_state_icon.h"
 #include "dialogs/ui/chat_search_empty.h"
 #include "dialogs/ui/chat_search_in.h"
@@ -5123,7 +5125,13 @@ void InnerWidget::refreshEmpty() {
 	}
 
 	const auto data = &session().data();
-	const auto state = !_shownList->empty()
+	const auto coreMainList = Delta::UsesCoreBackend(&session())
+		&& !_filterId
+		&& !_openedFolder
+		&& !_openedForum
+		&& !_openedCommunity
+		&& !_savedSublists;
+	const auto state = (!_shownList->empty() || coreMainList)
 		? EmptyState::None
 		: _savedSublists
 		? (_savedSublists->chatsList()->loaded()

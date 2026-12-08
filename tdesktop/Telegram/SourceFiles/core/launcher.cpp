@@ -24,12 +24,87 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QStandardPaths>
 #include <QtCore/QLibraryInfo>
 
+#if defined Q_OS_LINUX && defined TDESKTOP_DISABLE_CRASH_REPORTS
+#include <csignal>
+#include <cstring>
+#include <execinfo.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif // Q_OS_LINUX && TDESKTOP_DISABLE_CRASH_REPORTS
+
 extern "C" {
 #include <libavutil/log.h>
 } // extern "C"
 
 namespace Core {
 namespace {
+
+#if defined Q_OS_LINUX && defined TDESKTOP_DISABLE_CRASH_REPORTS
+char LinuxCrashLogPath[4096] = {};
+
+void WriteCrashHeader(int fd, int signum) {
+	const char prefix[] = "\n=== Deltagram fatal signal ";
+	(void)::write(fd, prefix, sizeof(prefix) - 1);
+	char num[16];
+	auto len = 0;
+	auto value = signum < 0 ? 0 : signum;
+	if (value == 0) {
+		num[len++] = '0';
+	} else {
+		char rev[16];
+		auto rlen = 0;
+		while (value > 0 && rlen < int(sizeof(rev))) {
+			rev[rlen++] = char('0' + (value % 10));
+			value /= 10;
+		}
+		while (rlen > 0) {
+			num[len++] = rev[--rlen];
+		}
+	}
+	(void)::write(fd, num, len);
+	const char suffix[] = " ===\n";
+	(void)::write(fd, suffix, sizeof(suffix) - 1);
+}
+
+void LinuxCrashSignalHandler(int signum) {
+	void *frames[64];
+	const auto count = ::backtrace(frames, 64);
+	WriteCrashHeader(STDERR_FILENO, signum);
+	::backtrace_symbols_fd(frames, count, STDERR_FILENO);
+	if (LinuxCrashLogPath[0] != '\0') {
+		const auto fd = ::open(
+			LinuxCrashLogPath,
+			O_WRONLY | O_CREAT | O_TRUNC,
+			0600);
+		if (fd >= 0) {
+			WriteCrashHeader(fd, signum);
+			::backtrace_symbols_fd(frames, count, fd);
+			::close(fd);
+		}
+	}
+	::signal(signum, SIG_DFL);
+	::raise(signum);
+}
+
+void InstallLinuxCrashSignalHandler() {
+	// Preload libgcc_s before a signal occurs so backtrace() stays safe inside
+	// the signal handler.
+	void *warm[1];
+	(void)::backtrace(warm, 1);
+	const auto encoded = QFile::encodeName(cWorkingDir() + u"last_crash.txt"_q);
+	if (encoded.size() > 0 && encoded.size() < int(sizeof(LinuxCrashLogPath))) {
+		std::memcpy(LinuxCrashLogPath, encoded.constData(), size_t(encoded.size()));
+		LinuxCrashLogPath[encoded.size()] = '\0';
+	}
+	struct sigaction sa{};
+	sa.sa_handler = LinuxCrashSignalHandler;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = SA_RESETHAND;
+	for (const auto sig : { SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE }) {
+		::sigaction(sig, &sa, nullptr);
+	}
+}
+#endif // Q_OS_LINUX && TDESKTOP_DISABLE_CRASH_REPORTS
 
 uint64 InstallationTag = 0;
 
@@ -408,6 +483,9 @@ int Launcher::exec() {
 
 	// Must be started before Platform is started.
 	Logs::start();
+#if defined Q_OS_LINUX && defined TDESKTOP_DISABLE_CRASH_REPORTS
+	InstallLinuxCrashSignalHandler();
+#endif // Q_OS_LINUX && TDESKTOP_DISABLE_CRASH_REPORTS
 	base::options::init(cWorkingDir() + "tdata/experimental_options.json");
 
 	// Must be called after options are inited.

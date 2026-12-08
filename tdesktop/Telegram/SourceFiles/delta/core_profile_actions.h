@@ -954,6 +954,9 @@ void ShowCoreChatEncryptionInfo(
 void ShowCorePeerEncryptionInfo(
 	Window::SessionController *controller,
 	std::uint64_t userId);
+void ShowCorePeerConnectionInfo(
+	Window::SessionController *controller,
+	std::uint64_t userId);
 void ShowCoreContactNameBox(
 	Window::SessionController *controller,
 	std::uint64_t userId,

@@ -115,7 +115,12 @@ base::flat_map<uint64, uint32> QtFontsKeys;
 		return filePath;
 	}
 	const auto result = directory + '/' + QFileInfo(filePath).fileName();
-	if (QFile::exists(result)) {
+	const auto srcSize = QFileInfo(filePath).size();
+	const auto dstInfo = QFileInfo(result);
+	if (dstInfo.exists() && srcSize > 0 && dstInfo.size() == srcSize) {
+		return result;
+	}
+	if (dstInfo.exists()) {
 		QFile::remove(result);
 	}
 	if (!QFile::copy(filePath, result)) {

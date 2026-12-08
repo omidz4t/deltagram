@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <linearGradient id="deltagram-blue" x1="256" y1="36" x2="256" y2="476" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38B2F5"/>
+      <stop offset="100%" stop-color="#1E88E5"/>
+    </linearGradient>
+    <filter id="delta-shadow" x="112" y="108" width="288" height="272" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#0D47A1" flood-opacity="0.22"/>
+    </filter>
+  </defs>
+
+  <!-- Rounded blue speech bubble with bottom-right tail -->
+  <path
+    d="M256 44C135.6 44 44 131.8 44 244C44 356.2 135.6 444 256 444C285.8 444 314.2 438.4 340.1 428.3C365.4 446.8 402.8 463.2 444.2 467.8C452.6 468.7 458.1 459.4 453.1 452.5C439.2 433.4 429.4 409.5 426.4 385.1C452.7 348.5 468 300.2 468 244C468 131.8 376.4 44 256 44Z"
+    fill="url(#deltagram-blue)"
+  />
+
+  <!-- Crisp white Delta triangle (optically centered) -->
+  <g filter="url(#delta-shadow)">
+    <path
+      d="M256 144L358 320H154L256 144Z"
+      stroke="#FFFFFF"
+      stroke-width="36"
+      stroke-linejoin="round"
+      stroke-linecap="round"
+    />
+  </g>
+</svg>

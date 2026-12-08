@@ -30,6 +30,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QDesktopServices>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QProcess>
+#include <QtCore/QTimer>
 
 #include <kshell.h>
 #include <ksandbox.h>
@@ -544,7 +545,7 @@ void InstallLauncher() {
 				+ u"-symbolic.svg"_q);
 	}
 
-	QProcess::execute("update-desktop-database", {
+	QProcess::startDetached("update-desktop-database", {
 		applicationsPath
 	});
 }
@@ -796,7 +797,10 @@ void start() {
 		HashForSocketPath(),
 		u"TD"_q).toStdString());
 
-	InstallLauncher();
+	// Defer desktop file and icon installation until after first window paint.
+	QTimer::singleShot(1500, QCoreApplication::instance(), [] {
+		InstallLauncher();
+	});
 }
 
 void finish() {

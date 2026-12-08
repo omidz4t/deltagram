@@ -695,6 +695,7 @@ private:
 	rpl::variable<NavigationHistoryState> _navigationHistoryState;
 	std::function<DataResult(DataRequest)> _dataRequestHandler;
 	Fn<void()> _interactionHandler;
+	std::string _dataProtocolOverride;
 	std::string _dataRequestRedirectHost;
 	std::string _restrictedOrigin;
 	std::string _restrictedContentSecurityPolicy;
@@ -823,6 +824,7 @@ bool Instance::create(Config config) {
 	_dialogHandler = std::move(config.dialogHandler);
 	_asyncDialogHandler = std::move(config.asyncDialogHandler);
 	_dataRequestHandler = std::move(config.dataRequestHandler);
+	_dataProtocolOverride = std::move(config.dataProtocolOverride);
 	_dataRequestRedirectHost = std::move(config.dataRequestRedirectHost);
 	_windowStyle = config.windowStyle;
 	_windowMargins = config.windowMargins;
@@ -1188,10 +1190,10 @@ bool Instance::create(Config config) {
 				GParamSpec *pspec) {
 			if (!webkit_web_view_get_is_web_process_responsive(
 					instance->_webview)) {
-				g_critical("Web process became unresponsive.");
-				if (auto app = Gio::Application::get_default()) {
-					app.quit();
-				}
+				// Software-rendered WebKitGTK can briefly pause during heavy
+				// drag-resize bursts and recover once resizing settles; do not
+				// kill the webview helper on a transient responsiveness dip.
+				g_warning("Web process temporarily unresponsive.");
 			}
 		}),
 		this);
@@ -1969,11 +1971,48 @@ void Instance::dataRequest(
 		std::int64_t requestedLimit,
 		bool headersWritten,
 		const std::shared_ptr<HttpServer::Guard> &guard) {
+	const auto isWebxdc = (_dataProtocolOverride == "webxdc");
+	static constexpr auto kWebxdcCsp =
+		"Content-Security-Policy: default-src 'self'; "
+		"style-src 'self' 'unsafe-inline' blob: ; "
+		"font-src 'self' data: blob: ; "
+		"script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: ; "
+		"connect-src 'self' data: blob: ; "
+		"img-src 'self' data: blob: ; "
+		"media-src 'self' data: blob: ; "
+		"webrtc 'block'\r\n"
+		"X-Content-Type-Options: nosniff\r\n"
+		"X-DNS-Prefetch-Control: off\r\n";
 	auto &stream = resolved.stream;
 	if (!stream) {
+		if (!headersWritten) {
+			socket->write("HTTP/1.1 404 Not Found\r\n");
+			socket->write("Content-Type: text/plain; charset=utf-8\r\n");
+			socket->write("Cache-Control: no-store\r\n");
+			if (isWebxdc) {
+				socket->write(kWebxdcCsp);
+			}
+			socket->write("Content-Length: 9\r\n\r\nNot Found");
+		}
 		return;
 	}
 	const auto length = stream->size();
+	if (length == 0) {
+		if (!headersWritten) {
+			auto mime = QByteArray(stream->mime());
+			if (isWebxdc && mime.toLower().startsWith("application/pdf")) {
+				mime = "application/octet-stream";
+			}
+			socket->write("HTTP/1.1 200 OK\r\n");
+			socket->write("Content-Type: " + mime + "\r\n");
+			socket->write("Cache-Control: no-store\r\n");
+			if (isWebxdc) {
+				socket->write(kWebxdcCsp);
+			}
+			socket->write("Content-Length: 0\r\n\r\n");
+		}
+		return;
+	}
 	Assert(length > 0);
 
 	const auto offset = resolved.streamOffset;
@@ -2007,10 +2046,16 @@ void Instance::dataRequest(
 		socket->write("HTTP/1.1 ");
 		socket->write(partial ? "206 Partial Content\r\n" : "200 OK\r\n");
 
-		const auto mime = QByteArray(stream->mime());
+		auto mime = QByteArray(stream->mime());
+		if (isWebxdc && mime.toLower().startsWith("application/pdf")) {
+			mime = "application/octet-stream";
+		}
 		socket->write("Content-Type: " + mime + "\r\n");
 		socket->write("Accept-Ranges: bytes\r\n");
 		socket->write("Cache-Control: no-store\r\n");
+		if (isWebxdc) {
+			socket->write(kWebxdcCsp);
+		}
 		socket->write("Content-Length: "
 			+ QByteArray::number(requestedLimit)
 			+ "\r\n");

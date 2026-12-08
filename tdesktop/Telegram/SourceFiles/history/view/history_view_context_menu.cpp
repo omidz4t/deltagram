@@ -1443,6 +1443,23 @@ void AddMessageActions(
 	}
 	if (request.item
 		&& request.selectedItems.empty()
+		&& Delta::HasWebxdc(request.item)) {
+		const auto controller = list->controller();
+		const auto generation = Delta::AccountGeneration();
+		const auto current = Delta::CaptureAccountGuard();
+		const auto itemId = request.item->fullId();
+		const auto sessionId = request.item->history()->session().uniqueId();
+		menu->addAction(u"Start App"_q, crl::guard(controller, [=] {
+			if (generation != Delta::AccountGeneration()) return;
+			if (current && !current()) return;
+			if (controller->session().uniqueId() != sessionId) return;
+			const auto item = controller->session().data().message(itemId);
+			if (!item || !Delta::HasWebxdc(item)) return;
+			Delta::OpenWebxdcItem(controller, item);
+		}), &st::menuIconExpand);
+	}
+	if (request.item
+		&& request.selectedItems.empty()
 		&& Delta::HasFullMessage(request.item)) {
 		const auto controller = list->controller();
 		const auto generation = Delta::AccountGeneration();

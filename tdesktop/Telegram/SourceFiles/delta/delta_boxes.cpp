@@ -2,6 +2,7 @@
 This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 */
 #include "delta/delta_boxes.h"
+#include "delta/profile_return.h"
 
 #include "boxes/abstract_box.h"
 #include "boxes/peer_list_box.h"
@@ -30,6 +31,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "core/file_utilities.h"
 #include "main/main_session.h"
 #include "window/window_session_controller.h"
+#include "dialogs/dialogs_key.h"
 #include "storage/storage_account.h"
 #include "ui/chat/attach/attach_bot_downloads.h"
 #include "ui/chat/attach/attach_bot_webview.h"
@@ -37,6 +39,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "lang/lang_keys.h"
 #include "ui/layers/generic_box.h"
 #include "ui/painter.h"
+#include "ui/vertical_list.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
@@ -50,10 +53,12 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "styles/style_settings.h"
 #include "styles/style_widgets.h"
 #include "settings/settings_common.h"
+#include "settings/settings_common_session.h"
 #include "ui/widgets/box_content_divider.h"
 #include "ui/widgets/scroll_area.h"
 #include "window/section_memento.h"
 #include "window/section_widget.h"
+#include "info/info_controller.h"
 #include "info/info_layer_widget.h"
 #include "info/info_memento.h"
 #include "ui/layers/layer_widget.h"
@@ -62,6 +67,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <QtCore/QDir>
 #include <QtCore/QHash>
 #include <QtCore/QPointer>
+#include <QtCore/QTemporaryFile>
 #include <QtCore/QTimer>
 #include <memory>
 #include <set>
@@ -92,11 +98,11 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 namespace Delta {
 namespace {
 
-constexpr auto kDefaultAppPickerUrl = "https://apps.testrun.org/";
+constexpr auto kDefaultAppPickerUrl = "https://webxdc.org/apps/";
 
 [[nodiscard]] QString AppPickerUrlFile() {
 	return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
-		+ u"/delta-tel/app_picker_url"_q;
+		+ u"/deltagram/app_picker_url"_q;
 }
 
 } // namespace
@@ -146,11 +152,55 @@ private:
 	base::flat_set<QString> _words;
 };
 
+void LoadAllContacts(Fn<void(std::vector<ContactRow>, QString)> done) {
+	struct State {
+		std::vector<ContactRow> contacts;
+		QString error;
+		int remaining = 2;
+		Fn<void(std::vector<ContactRow>, QString)> done;
+	};
+	const auto state = std::make_shared<State>();
+	state->done = std::move(done);
+	const auto current = CaptureAccountGuard();
+	const auto onPart = [=](std::vector<ContactRow> part, QString error) {
+		if (!error.isEmpty() && state->error.isEmpty()) {
+			state->error = error;
+		}
+		for (auto &contact : part) {
+			if (contact.id <= 9) {
+				continue;
+			}
+			const auto exists = ranges::any_of(state->contacts, [&](const ContactRow &row) {
+				return row.id == contact.id;
+			});
+			if (!exists) {
+				state->contacts.push_back(std::move(contact));
+			}
+		}
+		if (--state->remaining == 0 && state->done) {
+			if (current && !current()) {
+				return;
+			}
+			auto cb = std::move(state->done);
+			cb(std::move(state->contacts), std::move(state->error));
+		}
+	};
+	ListContacts(onPart, false);
+	ListContacts(onPart, true);
+}
+
 class ContactListController final : public PeerListController {
 public:
 	ContactListController(not_null<Main::Session*> session, Fn<void(int)> done,
-			bool selectMembers = false, Fn<void(ContactRow)> pick = nullptr)
-	: _selectMembers(selectMembers), _session(session), _done(std::move(done)), _pick(std::move(pick)) {
+			bool selectMembers = false, Fn<void(ContactRow)> pick = nullptr,
+			std::optional<std::vector<ContactRow>> preloaded = std::nullopt,
+			QString preloadError = QString())
+	: _selectMembers(selectMembers)
+	, _session(session)
+	, _done(std::move(done))
+	, _pick(std::move(pick))
+	, _preloaded(std::move(preloaded))
+	, _loadError(std::move(preloadError)) {
 		setStyleOverrides(&st::contactsWithStories);
 	}
 	Main::Session &session() const override { return *_session; }
@@ -181,6 +231,24 @@ public:
 		delegate()->peerListSetTitle(tr::lng_contacts_header());
 		delegate()->peerListSetSearchMode(PeerListSearchMode::Enabled);
 		setSearchNoResultsText(tr::lng_blocked_list_not_found(tr::now));
+		if (_preloaded) {
+			auto contacts = std::move(*_preloaded);
+			_preloaded.reset();
+			if (!_loadError.isEmpty() && contacts.empty()) {
+				setDescriptionText(_loadError);
+				delegate()->peerListRefreshRows();
+				return;
+			}
+			for (auto &contact : contacts) {
+				if (contact.id > 9 && !delegate()->peerListFindRow(contact.id)) {
+					delegate()->peerListAppendRow(std::make_unique<ContactListRow>(std::move(contact), bool(_pick)));
+				}
+			}
+			setDescriptionText(!_loadError.isEmpty() ? _loadError
+				: delegate()->peerListFullRowsCount() ? QString() : tr::lng_contacts_not_found(tr::now));
+			sort();
+			return;
+		}
 		setDescriptionText(tr::lng_contacts_loading(tr::now));
 		const auto guard = std::weak_ptr<int>(_alive);
 		const auto receive = [=](std::vector<ContactRow> contacts, QString error) {
@@ -318,6 +386,7 @@ private:
 	const not_null<Main::Session*> _session;
 	Fn<void(int)> _done;
 	Fn<void(ContactRow)> _pick;
+	std::optional<std::vector<ContactRow>> _preloaded;
 	QString _loadError;
 	std::shared_ptr<int> _alive = std::make_shared<int>(0);
 	bool _alphabet = false;
@@ -473,12 +542,13 @@ void FillChannelInfo(
 	const auto session = &controller->session();
 	const auto status = box->add(object_ptr<Ui::FlatLabel>(box, u"Loading…"_q, st::aboutLabel), st::boxRowPadding);
 	const auto weak = QPointer<Ui::VerticalLayout>(box.get());
-	if (!OwnsSession(session)) {
+	const auto current = CaptureAccountGuard();
+	if (!OwnsSession(session) || !current) {
 		status->setText(u"This channel cannot be opened."_q);
 		return;
 	}
 	ChannelRequest(userId, u"get_full_chat_by_id"_q, {}, [=](QJsonValue value, QString error) {
-		if (!weak || !OwnsSession(session)) return;
+		if (!weak || !OwnsSession(session) || !current || !current()) return;
 		if (!error.isEmpty()) { status->setText(error); return; }
 		const auto info = value.toObject();
 		const auto nameValue = box->lifetime().make_state<QString>(info.value(u"name"_q).toString());
@@ -647,14 +717,20 @@ void FillChannelInfo(
 				}), Ui::LayerOption::KeepOther);
 			});
 			addAction(u"Change channel photo"_q, [=] {
-				const auto path = QFileDialog::getOpenFileName(box, u"Channel photo"_q, QString(), u"Images (*.png *.jpg *.jpeg *.webp)"_q);
-				if (path.isEmpty() || !weak) return;
-				ChannelRequest(userId, u"set_chat_profile_image"_q, { path }, [=](QJsonValue, QString failure) {
-					if (!weak) return;
-					if (!failure.isEmpty()) { Ui::show(Ui::MakeInformBox(failure)); return; }
-					*photoPath = path;
-					photo->showCustom(QImage(path));
-				});
+				FileDialog::GetOpenPath(
+					box.get(),
+					u"Channel photo"_q,
+					u"Images (*.png *.jpg *.jpeg *.webp)"_q,
+					[=](FileDialog::OpenResult &&result) {
+						if (!weak || !current || !current() || result.paths.isEmpty()) return;
+						const auto path = result.paths.front();
+						ChannelRequest(userId, u"set_chat_profile_image"_q, { path }, [=](QJsonValue, QString failure) {
+							if (!weak || !current || !current()) return;
+							if (!failure.isEmpty()) { Ui::show(Ui::MakeInformBox(failure)); return; }
+							*photoPath = path;
+							photo->showCustom(QImage(path));
+						});
+					});
 			});
 		}
 		addQuickAction(u"More"_q, st::infoTopBarMenu.icon, [=] {
@@ -687,13 +763,13 @@ void FillChannelInfo(
 			addAction(u"Leave channel"_q, [=] {
 				Ui::show(Ui::MakeConfirmBox({
 					.text = u"Leave this channel?"_q,
-					.confirmed = [=](Fn<void()> close) {
-						close();
-						if (!weak) return;
+					.confirmed = [=](Fn<void()> closeConfirm) {
+						closeConfirm();
+						if (!weak || !current || !current()) return;
 						ChannelRequest(userId, u"remove_contact_from_chat"_q, { 1 }, [=](QJsonValue, QString error) {
-							if (!weak) return;
+							if (!weak || !current || !current()) return;
 							if (!error.isEmpty()) { Ui::show(Ui::MakeInformBox(error)); return; }
-							close();
+							if (close) close();
 						});
 					},
 				}), Ui::LayerOption::KeepOther);
@@ -730,9 +806,15 @@ void FillGroupInfo(
 			status->setText(kGroupInfoUnreadable);
 			return;
 		}
+		const auto rawInfo = value.toObject();
 		const auto group = parsed.group;
+		const auto canSend = rawInfo.value(u"canSend"_q).toBool(true);
+		const auto isEncrypted = rawInfo.value(u"isEncrypted"_q).toBool(true);
+		const auto selfInGroup = rawInfo.value(u"selfInGroup"_q).toBool(
+			CoreGroupMemberInChat(group, 1));
 		status->setText(QString());
 		const auto nameValue = box->lifetime().make_state<QString>(group.name);
+		const auto descriptionValue = box->lifetime().make_state<QString>();
 		const auto header = box->add(object_ptr<Ui::FixedHeightWidget>(box, 190), style::margins());
 		const auto peer = session->data().peer(peerFromUser(UserId(userId)));
 		const auto photo = Ui::CreateChild<Ui::UserpicButton>(header, peer, st::infoProfileCover.photo);
@@ -805,8 +887,9 @@ void FillGroupInfo(
 		box->add(object_ptr<Ui::BoxContentDivider>(box), style::margins());
 		ChannelRequest(userId, u"get_chat_description"_q, {}, [=](QJsonValue text, QString failure) {
 			if (!weak || !current || !current()) return;
+			*descriptionValue = text.toString();
 			if (failure.isEmpty()) {
-				about->setMarkedText(TextUtilities::ParseEntities(text.toString(), TextParseLinks));
+				about->setMarkedText(TextUtilities::ParseEntities(*descriptionValue, TextParseLinks));
 			} else {
 				about->setText(failure);
 			}
@@ -829,36 +912,275 @@ void FillGroupInfo(
 				});
 			});
 		}
+		if (selfInGroup && isEncrypted) {
+			addQuickAction(u"Invite"_q, st::menuIconInvite, [=] {
+				ShowChannelInvite(session, userId);
+			});
+		}
+		if (canSend && selfInGroup) {
+			addQuickAction(u"Edit"_q, st::menuIconEdit, [=] {
+				Ui::show(Box([=](not_null<Ui::GenericBox*> edit) {
+					edit->setTitle(rpl::single(u"Edit Group"_q));
+					const auto title = edit->addRow(object_ptr<Ui::InputField>(edit, st::defaultInputField, rpl::single(u"Group name"_q), *nameValue));
+					const auto description = edit->addRow(object_ptr<Ui::InputField>(edit, st::newGroupDescription, Ui::InputField::Mode::MultiLine, rpl::single(u"Description"_q), *descriptionValue));
+					const auto busy = edit->lifetime().make_state<bool>(false);
+					const auto editWeak = QPointer<Ui::GenericBox>(edit.get());
+					edit->addButton(tr::lng_settings_save(), [=] {
+						if (*busy) return;
+						const auto text = title->getLastText().trimmed();
+						if (text.isEmpty()) { title->showError(); return; }
+						*busy = true;
+						ChannelRequest(userId, u"set_chat_name"_q, { text }, [=](QJsonValue, QString failure) {
+							if (!editWeak || !current || !current()) return;
+							if (!failure.isEmpty()) { *busy = false; Ui::show(Ui::MakeInformBox(failure)); return; }
+							const auto desc = description->getLastText();
+							ChannelRequest(userId, u"set_chat_description"_q, { desc }, [=](QJsonValue, QString failure) {
+								if (!editWeak || !current || !current()) return;
+								*busy = false;
+								if (!failure.isEmpty()) { Ui::show(Ui::MakeInformBox(failure)); return; }
+								if (weak) {
+									*nameValue = text;
+									*descriptionValue = desc;
+									name->setText(text);
+									about->setMarkedText(TextUtilities::ParseEntities(desc, TextParseLinks));
+								}
+								edit->closeBox();
+							});
+						});
+					});
+					edit->addButton(tr::lng_cancel(), [=] { edit->closeBox(); });
+				}), Ui::LayerOption::KeepOther);
+			});
+		}
 		addQuickAction(u"View"_q, st::menuIconChatBubble, [=] {
 			controller->showPeerHistory(peer->id);
 		});
+		if (canSend && selfInGroup && isEncrypted) {
+			const auto changePhoto = Settings::AddButtonWithIcon(
+				box, rpl::single(u"Change group photo"_q), st::infoProfileButton,
+				{ .icon = &st::menuIconPhotoSet, .type = Settings::IconType::Simple });
+			changePhoto->setClickedCallback([=] {
+				FileDialog::GetOpenPath(
+					box.get(),
+					u"Group photo"_q,
+					u"Images (*.png *.jpg *.jpeg *.webp)"_q,
+					[=](FileDialog::OpenResult &&result) {
+						if (!weak || !current || !current() || result.paths.isEmpty()) return;
+						const auto path = result.paths.front();
+						ChannelRequest(userId, u"set_chat_profile_image"_q, { path }, [=](QJsonValue, QString failure) {
+							if (!weak || !current || !current()) return;
+							if (!failure.isEmpty()) { Ui::show(Ui::MakeInformBox(failure)); return; }
+							*photoPath = path;
+							photo->showCustom(QImage(path));
+						});
+					});
+			});
+			const auto addMembers = Settings::AddButtonWithIcon(
+				box, rpl::single(u"Add members"_q), st::infoProfileButton,
+				{ .icon = &st::menuIconInvite, .type = Settings::IconType::Simple });
+			addMembers->setClickedCallback([=] {
+				ChooseGroupMembers(session, [=](std::vector<int> ids, Fn<void(QString)> finished) {
+					if (!weak || !current || !current()) {
+						finished(u"Group window closed."_q);
+						return;
+					}
+					auto filtered = std::vector<int>();
+					for (const auto cid : ids) {
+						if (cid > 1 && !CoreGroupMemberInChat(group, cid)) {
+							filtered.push_back(cid);
+						}
+					}
+					if (filtered.empty()) {
+						finished(QString());
+						return;
+					}
+					const auto remaining = std::make_shared<int>(int(filtered.size()));
+					const auto firstError = std::make_shared<QString>();
+					for (const auto cid : filtered) {
+						ChannelRequest(userId, u"add_contact_to_chat"_q, { cid }, [=](QJsonValue, QString failure) {
+							if (!failure.isEmpty() && firstError->isEmpty()) {
+								*firstError = failure;
+							}
+							if (--(*remaining) == 0) {
+								finished(*firstError);
+								if (firstError->isEmpty() && weak && current && current()) {
+									if (close) close();
+									QTimer::singleShot(0, crl::guard(controller, [=] {
+										ShowGroupInfo(controller, userId, Window::SectionShow());
+									}));
+								}
+							}
+						});
+					}
+				});
+			});
+		}
+		if (selfInGroup) {
+			const auto leave = Settings::AddButtonWithIcon(
+				box, rpl::single(u"Leave group"_q), st::infoProfileButton,
+				{ .icon = &st::menuIconLeave, .type = Settings::IconType::Simple });
+			leave->setClickedCallback([=] {
+				Ui::show(Ui::MakeConfirmBox({
+					.text = u"Leave this group?"_q,
+					.confirmed = [=](Fn<void()> closeConfirm) {
+						closeConfirm();
+						if (!weak || !current || !current()) return;
+						ChannelRequest(userId, u"remove_contact_from_chat"_q, { 1 }, [=](QJsonValue, QString failure) {
+							if (!weak || !current || !current()) return;
+							if (!failure.isEmpty()) { Ui::show(Ui::MakeInformBox(failure)); return; }
+							if (close) close();
+						});
+					},
+				}), Ui::LayerOption::KeepOther);
+			});
+		}
+		box->add(object_ptr<Ui::BoxContentDivider>(box), style::margins());
 		box->add(object_ptr<Ui::FlatLabel>(box, u"Members"_q, st::infoProfileStatus), style::margins(23, 18, 23, 8));
 		if (group.contactIds.empty()) {
 			box->add(object_ptr<Ui::FlatLabel>(box, u"No members."_q, st::aboutLabel), st::boxRowPadding);
 		}
+		class GroupMemberRow final : public Ui::RippleButton {
+		public:
+			GroupMemberRow(QWidget *parent, int contactId, QString name, QString subtitle)
+			: Ui::RippleButton(parent, st::defaultRippleAnimation)
+			, _contactId(contactId)
+			, _name(std::move(name))
+			, _subtitle(std::move(subtitle))
+			, _empty(std::make_unique<Ui::EmptyUserpic>(
+				Ui::EmptyUserpic::UserpicColor(Ui::EmptyUserpic::ColorIndex(contactId)),
+				_name)) {
+				setCursor(style::cur_pointer);
+				resize(width(), 54);
+			}
+			void setMember(QString name, QString subtitle, const QString &avatarPath) {
+				if (!name.isEmpty()) {
+					_name = std::move(name);
+					_empty = std::make_unique<Ui::EmptyUserpic>(
+						Ui::EmptyUserpic::UserpicColor(Ui::EmptyUserpic::ColorIndex(_contactId)),
+						_name);
+				}
+				_subtitle = std::move(subtitle);
+				if (!avatarPath.isEmpty() && QFileInfo::exists(avatarPath)) {
+					_photo = QImage(avatarPath);
+				} else {
+					_photo = QImage();
+				}
+				update();
+			}
+			[[nodiscard]] QString name() const { return _name; }
+			void setContextMenuCallback(Fn<void(QPoint)> callback) {
+				_contextMenu = std::move(callback);
+			}
+			void showPopupMenu(base::unique_qptr<Ui::PopupMenu> menu, QPoint globalPos) {
+				_menu = std::move(menu);
+				if (_menu) {
+					_menu->popup(globalPos);
+				}
+			}
+
+		protected:
+			void contextMenuEvent(QContextMenuEvent *e) override {
+				if (_contextMenu) {
+					e->accept();
+					_contextMenu(e->globalPos());
+					return;
+				}
+				Ui::RippleButton::contextMenuEvent(e);
+			}
+
+			void paintEvent(QPaintEvent *e) override {
+				Painter p(this);
+				const auto over = isOver() || isDown();
+				p.fillRect(e->rect(), over ? st::windowBgOver : st::windowBg);
+				paintRipple(p, 0, 0);
+
+				constexpr auto kAvatarLeft = 22;
+				constexpr auto kAvatarSize = 42;
+				constexpr auto kAvatarGap = 14;
+				const auto avatarTop = (height() - kAvatarSize) / 2;
+
+				if (_photo.isNull()) {
+					_empty->paintCircle(p, kAvatarLeft, avatarTop, width(), kAvatarSize);
+				} else {
+					p.save();
+					p.setRenderHint(QPainter::Antialiasing);
+					p.setRenderHint(QPainter::SmoothPixmapTransform);
+					QPainterPath clip;
+					clip.addEllipse(QRectF(kAvatarLeft, avatarTop, kAvatarSize, kAvatarSize));
+					p.setClipPath(clip);
+					p.drawImage(QRect(kAvatarLeft, avatarTop, kAvatarSize, kAvatarSize), _photo);
+					p.restore();
+				}
+
+				const auto textLeft = kAvatarLeft + kAvatarSize + kAvatarGap;
+				const auto textWidth = std::max(0, width() - textLeft - 20);
+				p.setFont(st::semiboldFont);
+				p.setPen(st::windowFg);
+				const auto nameElided = st::semiboldFont->elided(_name, textWidth);
+				if (_subtitle.isEmpty()) {
+					p.drawText(
+						QRect(textLeft, 0, textWidth, height()),
+						Qt::AlignVCenter | Qt::AlignLeft,
+						nameElided);
+				} else {
+					const auto nameH = st::semiboldFont->height;
+					const auto subH = st::normalFont->height;
+					const auto top = (height() - nameH - subH - 2) / 2;
+					p.drawText(
+						QRect(textLeft, top, textWidth, nameH),
+						Qt::AlignVCenter | Qt::AlignLeft,
+						nameElided);
+					p.setFont(st::normalFont);
+					p.setPen(st::windowSubTextFg);
+					p.drawText(
+						QRect(textLeft, top + nameH + 2, textWidth, subH),
+						Qt::AlignVCenter | Qt::AlignLeft,
+						st::normalFont->elided(_subtitle, textWidth));
+				}
+			}
+
+		private:
+			int _contactId = 0;
+			QString _name;
+			QString _subtitle;
+			std::unique_ptr<Ui::EmptyUserpic> _empty;
+			QImage _photo;
+			Fn<void(QPoint)> _contextMenu;
+			base::unique_qptr<Ui::PopupMenu> _menu;
+		};
 		for (const auto contactId : group.contactIds) {
 			const auto kind = CoreGroupClassifyMember(contactId);
-			const auto title = box->lifetime().make_state<rpl::variable<QString>>(
-				CoreGroupMemberPlaceholder(contactId));
-			const auto button = Settings::AddButtonWithIcon(
-				box,
-				title->value(),
-				st::infoProfileButton,
-				{ .icon = &st::menuIconProfile, .type = Settings::IconType::Simple });
+			const auto initialSubtitle = (kind == CoreGroupMemberKind::Self)
+				? u"You"_q
+				: QString();
+			const auto button = box->add(
+				object_ptr<GroupMemberRow>(
+					box,
+					contactId,
+					CoreGroupMemberPlaceholder(contactId),
+					initialSubtitle));
+			const auto weakRow = base::make_weak(button);
 			if (kind == CoreGroupMemberKind::Peer
 				|| kind == CoreGroupMemberKind::Self
 				|| kind == CoreGroupMemberKind::Reserved) {
 				AccountRequest(u"get_contact"_q, { contactId }, [=](QJsonValue value, QString failure) {
-					if (!weak || !current || !current() || !failure.isEmpty()) return;
+					if (!weak || !weakRow || !current || !current() || !failure.isEmpty()) return;
+					const auto obj = value.toObject();
 					const auto parsed = CoreGroupMemberFromContact(
 						QJsonObject{ { u"result"_q, value } },
 						contactId);
-					if (parsed && !parsed->name.isEmpty()) {
-						*title = parsed->name;
-					}
+					const auto avatar = obj.value(u"profileImage"_q).toString();
+					const auto status = obj.value(u"status"_q).toString().trimmed();
+					const auto subtitle = (kind == CoreGroupMemberKind::Self)
+						? (status.isEmpty() ? u"You"_q : status)
+						: status;
+					weakRow->setMember(
+						(parsed && !parsed->name.isEmpty()) ? parsed->name : QString(),
+						subtitle,
+						avatar);
 				});
 			}
-			button->setClickedCallback([=] {
+			const auto openProfile = [=] {
 				InspectGroupMember(userId, contactId, [=](ContactRow contact, uint64 profileUserId, QString failure) {
 					if (!weak || !current || !current()) return;
 					if (!failure.isEmpty()) {
@@ -867,6 +1189,9 @@ void FillGroupInfo(
 					}
 					if (CoreGroupClassifyMember(contact.id) == CoreGroupMemberKind::Self
 						|| !profileUserId) {
+						PushProfileReturn(crl::guard(controller, [=] {
+							ShowGroupInfo(controller, userId, Window::SectionShow());
+						}));
 						controller->showPeerInfo(session->user());
 						return;
 					}
@@ -874,11 +1199,59 @@ void FillGroupInfo(
 						Ui::show(Ui::MakeInformBox(kGroupMemberUnreadable));
 						return;
 					}
+					PushProfileReturn(crl::guard(controller, [=] {
+						ShowGroupInfo(controller, userId, Window::SectionShow());
+					}));
 					controller->showPeerInfo(session->data().user(UserId(profileUserId)));
 				});
+			};
+			button->setClickedCallback(openProfile);
+			button->setContextMenuCallback([=](QPoint globalPos) {
+				if (!weak || !weakRow || !current || !current()) return;
+				auto menu = base::make_unique_q<Ui::PopupMenu>(
+					button,
+					st::popupMenuWithIcons);
+				menu->addAction(u"View profile"_q, openProfile, &st::menuIconProfile);
+				if (kind == CoreGroupMemberKind::Peer) {
+					menu->addAction(u"Send message"_q, [=] {
+						AccountRequest(u"create_chat_by_contact_id"_q, { contactId }, [=](QJsonValue value, QString failure) {
+							if (!weak || !current || !current()) return;
+							if (!failure.isEmpty()) {
+								Ui::show(Ui::MakeInformBox(failure));
+								return;
+							}
+							const auto chatId = value.toInt();
+							if (chatId > 0) {
+								if (close) close();
+								QTimer::singleShot(0, crl::guard(controller, [=] {
+									controller->showPeerHistory(peerFromUser(UserId(chatId)));
+								}));
+							}
+						});
+					}, &st::menuIconChatBubble);
+				}
+				if (canSend && selfInGroup && kind == CoreGroupMemberKind::Peer) {
+					menu->addAction(u"Remove from group"_q, [=] {
+						Ui::show(Ui::MakeConfirmBox({
+							.text = u"Remove %1 from this group?"_q.arg(weakRow ? weakRow->name() : u"this member"_q),
+							.confirmed = [=](Fn<void()> closeConfirm) {
+								closeConfirm();
+								if (!weak || !current || !current()) return;
+								ChannelRequest(userId, u"remove_contact_from_chat"_q, { contactId }, [=](QJsonValue, QString failure) {
+									if (!weak || !current || !current()) return;
+									if (!failure.isEmpty()) { Ui::show(Ui::MakeInformBox(failure)); return; }
+									if (close) close();
+									QTimer::singleShot(0, crl::guard(controller, [=] {
+										ShowGroupInfo(controller, userId, Window::SectionShow());
+									}));
+								});
+							},
+						}), Ui::LayerOption::KeepOther);
+					}, &st::menuIconDelete);
+				}
+				weakRow->showPopupMenu(std::move(menu), globalPos);
 			});
 		}
-		(void)close;
 	});
 }
 
@@ -886,22 +1259,30 @@ class ChannelInfoMemento;
 
 class ChannelInfoSection final : public Window::SectionWidget {
 public:
-	ChannelInfoSection(QWidget *parent, not_null<Window::SessionController*> controller, int userId, Fn<void()> close = nullptr)
+	ChannelInfoSection(QWidget *parent, not_null<Window::SessionController*> controller, int userId, Fn<void()> close = nullptr, Window::Column column = Window::Column::Second)
 	: Window::SectionWidget(parent, controller)
 	, _userId(userId)
 	, _inLayer(bool(close))
+	, _column(column)
 	, _close(close ? std::move(close) : Fn<void()>([=] { controller->showBackFromStack(); }))
 	, _scroll(this, st::defaultScrollArea) {
-		const auto back = Ui::CreateChild<Ui::IconButton>(this, st::infoTopBarBack);
-		back->setClickedCallback(_close);
-		back->moveToLeft(0, 0);
+		const auto closeBtn = _inLayer
+			? Ui::CreateChild<Ui::IconButton>(this, st::infoTopBarClose)
+			: Ui::CreateChild<Ui::IconButton>(this, st::infoTopBarBack);
+		closeBtn->setClickedCallback(_close);
+		if (!_inLayer) {
+			closeBtn->moveToLeft(0, 0);
+		}
 		const auto title = Ui::CreateChild<Ui::FlatLabel>(this, u"Channel Info"_q, st::boxTitle);
-		title->moveToLeft(64, 17);
+		title->moveToLeft(_inLayer ? 22 : 64, 17);
 		const auto content = _scroll->setOwnedWidget(object_ptr<Ui::VerticalLayout>(this));
 		FillChannelInfo(content.data(), controller, userId, crl::guard(this, [=] {
 			_close();
 		}));
 		sizeValue() | rpl::on_next([=](QSize size) {
+			if (_inLayer) {
+				closeBtn->moveToRight(0, 0, size.width());
+			}
 			_scroll->setGeometry(0, st::infoTopBarHeight, size.width(), std::max(0, size.height() - st::infoTopBarHeight));
 			content->resizeToWidth(size.width());
 			if (!_inLayer && isVisible()) {
@@ -933,6 +1314,7 @@ private:
 	void adaptToLayer();
 	int _userId;
 	bool _inLayer = false;
+	Window::Column _column = Window::Column::Second;
 	Fn<void()> _close;
 	object_ptr<Ui::ScrollArea> _scroll;
 };
@@ -965,7 +1347,7 @@ public:
 	object_ptr<Window::SectionWidget> createWidget(QWidget *parent,
 			not_null<Window::SessionController*> controller,
 			Window::Column column, const QRect &geometry) override {
-		auto result = object_ptr<ChannelInfoSection>(parent, controller, userId);
+		auto result = object_ptr<ChannelInfoSection>(parent, controller, userId, nullptr, column);
 		result->setGeometry(geometry);
 		return result;
 	}
@@ -973,7 +1355,9 @@ public:
 };
 
 void ChannelInfoSection::adaptToLayer() {
-	if (_inLayer || !isVisible()
+	if (_inLayer
+			|| _column == Window::Column::Third
+			|| !isVisible()
 			|| window()->width() < Info::LayerWidget::MinimalSupportedWidth()) return;
 	_inLayer = true;
 	const auto navigation = controller();
@@ -1028,16 +1412,23 @@ public:
 	, _column(column)
 	, _close(close ? std::move(close) : Fn<void()>([=] { controller->showBackFromStack(); }))
 	, _scroll(this, st::defaultScrollArea) {
-		const auto back = Ui::CreateChild<Ui::IconButton>(this, st::infoTopBarBack);
-		back->setClickedCallback(_close);
-		back->moveToLeft(0, 0);
+		const auto closeBtn = _inLayer
+			? Ui::CreateChild<Ui::IconButton>(this, st::infoTopBarClose)
+			: Ui::CreateChild<Ui::IconButton>(this, st::infoTopBarBack);
+		closeBtn->setClickedCallback(_close);
+		if (!_inLayer) {
+			closeBtn->moveToLeft(0, 0);
+		}
 		const auto title = Ui::CreateChild<Ui::FlatLabel>(this, u"Group Info"_q, st::boxTitle);
-		title->moveToLeft(64, 17);
+		title->moveToLeft(_inLayer ? 22 : 64, 17);
 		const auto content = _scroll->setOwnedWidget(object_ptr<Ui::VerticalLayout>(this));
 		FillGroupInfo(content.data(), controller, userId, crl::guard(this, [=] {
 			_close();
 		}));
 		sizeValue() | rpl::on_next([=](QSize size) {
+			if (_inLayer) {
+				closeBtn->moveToRight(0, 0, size.width());
+			}
 			_scroll->setGeometry(0, st::infoTopBarHeight, size.width(), std::max(0, size.height() - st::infoTopBarHeight));
 			content->resizeToWidth(size.width());
 			if (!_inLayer
@@ -1301,66 +1692,89 @@ bool TryShowGroupInfo(
 	return true;
 }
 
-void ShowChannelInvite(not_null<Main::Session*> session, int userId) {
+void ShowChannelInvite(
+		not_null<Main::Session*> session,
+		int userId,
+		Fn<void()> onShown) {
 	if (!OwnsSession(session)) {
 		return;
 	}
-	Ui::show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Invite to Channel"_q));
-		const auto canvas = box->addRow(object_ptr<Ui::FixedHeightWidget>(box, 280), st::boxRowPadding);
-		const auto image = canvas->lifetime().make_state<QImage>();
-		const auto link = canvas->lifetime().make_state<QString>();
-		const auto status = box->addRow(object_ptr<Ui::FlatLabel>(box, u"Loading…"_q, st::aboutLabel), st::boxRowPadding);
-		const auto label = box->addRow(object_ptr<Ui::FlatLabel>(box, QString(), st::aboutLabel), st::boxRowPadding);
-		label->setSelectable(true);
-		canvas->paintRequest() | rpl::on_next([=] {
-			if (image->isNull()) return;
-			auto painter = QPainter(canvas);
-			const auto size = std::min({ canvas->width(), canvas->height(), 260 });
-			painter.drawImage(QRect((canvas->width() - size) / 2, (canvas->height() - size) / 2, size, size), *image);
-		}, canvas->lifetime());
-		const auto weak = QPointer<Ui::GenericBox>(box.get());
-		LoadChannelInvite(userId, [=](QString text, QString svg, QString error) {
-			if (!weak) return;
-			if (!error.isEmpty()) { status->setText(error); return; }
-			*link = text;
-			label->setText(text);
-			*image = QImage(520, 520, QImage::Format_ARGB32_Premultiplied);
-			image->fill(Qt::white);
+	const auto current = CaptureAccountGuard();
+	const auto isGroup = IsGroup(uint64(userId));
+	LoadChannelInvite(userId, [=](QString text, QString svg, QString error) {
+		if (!OwnsSession(session) || (current && !current())) {
+			return;
+		}
+		auto qrImage = QImage();
+		if (error.isEmpty() && !svg.isEmpty()) {
+			qrImage = QImage(520, 520, QImage::Format_ARGB32_Premultiplied);
+			qrImage.fill(Qt::white);
 			auto renderer = QSvgRenderer(svg.toUtf8());
-			{ auto painter = QPainter(image); renderer.render(&painter); }
-			canvas->update();
-			status->setText(u"Scan the QR code or share this link to subscribe to the channel."_q);
-		});
-		box->addButton(rpl::single(u"Copy Link"_q), [=] {
-			if (link->isEmpty()) return;
-			QGuiApplication::clipboard()->setText(*link);
-			status->setText(u"Link copied."_q);
-		});
-		box->addLeftButton(rpl::single(u"Share"_q), [=] {
-			if (link->isEmpty()) return;
-			const auto holder = std::make_shared<QPointer<PeerListBox>>();
-			const auto busy = std::make_shared<bool>(false);
-			auto picker = std::make_unique<ChooseRecipientBoxController>(session, [=](not_null<Data::Thread*> thread) {
-				if (*busy) return;
-				*busy = true;
-				SendChannelInvite(userId, int(peerToUser(thread->peer()->id).bare), [=](QString error) {
-					*busy = false;
-					if (!*holder) return;
-					if (!error.isEmpty()) { Ui::show(Ui::MakeInformBox(error)); return; }
-					(*holder)->closeBox();
-					if (weak) status->setText(u"Invitation sent."_q);
-				});
-			}, [](not_null<Data::Thread*> thread) {
-				return thread->peer()->isUser() && !IsReadOnlyChannel(peerToUser(thread->peer()->id).bare);
+			auto painter = QPainter(&qrImage);
+			renderer.render(&painter);
+		}
+		const auto statusText = !error.isEmpty()
+			? error
+			: (isGroup
+				? u"Scan the QR code or share this link to join the group."_q
+				: u"Scan the QR code or share this link to subscribe to the channel."_q);
+		Ui::show(Box([=](not_null<Ui::GenericBox*> box) {
+			box->setTitle(rpl::single(
+				isGroup ? u"Invite to Group"_q : u"Invite to Channel"_q));
+			const auto canvas = box->addRow(
+				object_ptr<Ui::FixedHeightWidget>(box, 280),
+				st::boxRowPadding);
+			const auto image = canvas->lifetime().make_state<QImage>(qrImage);
+			const auto link = canvas->lifetime().make_state<QString>(text);
+			const auto status = box->addRow(
+				object_ptr<Ui::FlatLabel>(box, statusText, st::aboutLabel),
+				st::boxRowPadding);
+			const auto label = box->addRow(
+				object_ptr<Ui::FlatLabel>(box, text, st::aboutLabel),
+				st::boxRowPadding);
+			label->setSelectable(true);
+			canvas->paintRequest() | rpl::on_next([=] {
+				if (image->isNull()) return;
+				auto painter = QPainter(canvas);
+				const auto size = std::min({ canvas->width(), canvas->height(), 260 });
+				painter.drawImage(
+					QRect((canvas->width() - size) / 2, (canvas->height() - size) / 2, size, size),
+					*image);
+			}, canvas->lifetime());
+			const auto weak = QPointer<Ui::GenericBox>(box.get());
+			box->addButton(rpl::single(u"Copy Link"_q), [=] {
+				if (link->isEmpty()) return;
+				QGuiApplication::clipboard()->setText(*link);
+				status->setText(u"Link copied."_q);
 			});
-			Ui::show(Box<PeerListBox>(std::move(picker), [=](not_null<PeerListBox*> pickerBox) {
-				*holder = pickerBox.get();
-				pickerBox->addButton(tr::lng_cancel(), [=] { pickerBox->closeBox(); });
-			}), Ui::LayerOption::KeepOther);
-		});
-		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-	}), Ui::LayerOption::KeepOther);
+			box->addLeftButton(rpl::single(u"Share"_q), [=] {
+				if (link->isEmpty()) return;
+				const auto holder = std::make_shared<QPointer<PeerListBox>>();
+				const auto busy = std::make_shared<bool>(false);
+				auto picker = std::make_unique<ChooseRecipientBoxController>(session, [=](not_null<Data::Thread*> thread) {
+					if (*busy) return;
+					*busy = true;
+					SendChannelInvite(userId, int(peerToUser(thread->peer()->id).bare), [=](QString error) {
+						*busy = false;
+						if (!*holder) return;
+						if (!error.isEmpty()) { Ui::show(Ui::MakeInformBox(error)); return; }
+						(*holder)->closeBox();
+						if (weak) status->setText(u"Invitation sent."_q);
+					});
+				}, [](not_null<Data::Thread*> thread) {
+					return thread->peer()->isUser() && !IsReadOnlyChannel(peerToUser(thread->peer()->id).bare);
+				});
+				Ui::show(Box<PeerListBox>(std::move(picker), [=](not_null<PeerListBox*> pickerBox) {
+					*holder = pickerBox.get();
+					pickerBox->addButton(tr::lng_cancel(), [=] { pickerBox->closeBox(); });
+				}), Ui::LayerOption::KeepOther);
+			});
+			box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+		}), Ui::LayerOption::KeepOther);
+		if (onShown) {
+			onShown();
+		}
+	});
 }
 
 void ChooseContactToSend(not_null<Main::Session*> session, int userId) {
@@ -1386,55 +1800,262 @@ void ChooseContactToSend(not_null<Main::Session*> session, int userId) {
 	}), Ui::LayerOption::KeepOther);
 }
 
+namespace {
+
+class ShareTargetChatController final
+	: public PeerListController
+	, public base::has_weak_ptr {
+public:
+	ShareTargetChatController(
+			not_null<Main::Session*> session,
+			Fn<void(int peerUserId)> chosen)
+	: _session(session)
+	, _chosen(std::move(chosen)) {
+	}
+
+	Main::Session &session() const override { return *_session; }
+
+	void prepare() override {
+		delegate()->peerListSetTitle(rpl::single(u"Share contact"_q));
+		delegate()->peerListSetSearchMode(PeerListSearchMode::Enabled);
+		delegate()->peerListSetAboveSearchWidget(nullptr);
+		const auto weak = base::make_weak(this);
+		AccountRequest(
+			u"get_chatlist_entries"_q,
+			{ QJsonValue(), QJsonValue(), QJsonValue() },
+			[=](QJsonValue entriesVal, QString) {
+				if (!weak) return;
+				const auto entries = entriesVal.toArray();
+				if (entries.isEmpty()) {
+					delegate()->peerListRefreshRows();
+					return;
+				}
+				AccountRequest(
+					u"get_chatlist_items_by_entries"_q,
+					{ entries },
+					[=](QJsonValue itemsVal, QString) {
+						if (!weak) return;
+						const auto items = itemsVal.toObject();
+						for (const auto &entry : entries) {
+							const auto chatId = entry.toInt();
+							const auto item = items.value(QString::number(chatId)).toObject();
+							if (item.value(u"isDeviceTalk"_q).toBool()
+								|| item.value(u"chatType"_q).toString() == u"InBroadcast"_q) {
+								continue;
+							}
+							const auto selfTalk = item.value(u"isSelfTalk"_q).toBool();
+							const auto targetPeerUser = selfTalk ? 1000000 : chatId;
+							auto row = ContactRow();
+							row.id = targetPeerUser;
+							row.name = selfTalk
+								? u"Saved Messages"_q
+								: item.value(u"name"_q).toString();
+							row.avatar = item.value(u"avatarPath"_q).toString();
+							delegate()->peerListAppendRow(
+								std::make_unique<ContactListRow>(std::move(row), false));
+						}
+						delegate()->peerListRefreshRows();
+					});
+			});
+	}
+
+	void rowClicked(not_null<PeerListRow*> row) override {
+		if (_chosen) {
+			_chosen(int(row->id()));
+		}
+	}
+
+	void loadMoreRows() override {}
+
+private:
+	const not_null<Main::Session*> _session;
+	Fn<void(int)> _chosen;
+};
+
+} // namespace
+
+void ShowCoreShareContactBox(
+		not_null<Window::SessionController*> controller,
+		std::uint64_t userId) {
+	if (!OwnsSession(&controller->session())
+		|| IsSystemUser(userId)
+		|| IsGroup(userId)) {
+		return;
+	}
+	const auto weak = base::make_weak(controller);
+	const auto openPicker = [=](int contactId) {
+		if (!weak || contactId <= 0) {
+			return;
+		}
+		const auto holder = std::make_shared<QPointer<PeerListBox>>();
+		const auto busy = std::make_shared<bool>(false);
+		auto listController = std::make_unique<ShareTargetChatController>(
+			&controller->session(),
+			[=](int targetPeerUser) {
+				if (*busy || !*holder || !weak) {
+					return;
+				}
+				*busy = true;
+				ShareContact(contactId, targetPeerUser, [=](QString error) {
+					*busy = false;
+					if (!weak) return;
+					if (!error.isEmpty()) {
+						controller->showToast(error);
+						return;
+					}
+					if (*holder) {
+						(*holder)->closeBox();
+					}
+					controller->hideLayer();
+					controller->showToast(u"Contact shared."_q);
+					controller->showPeerHistory(peerFromUser(UserId(targetPeerUser)));
+				});
+			});
+		controller->show(Box<PeerListBox>(
+			std::move(listController),
+			[=](not_null<PeerListBox*> box) {
+				*holder = box.get();
+				box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+			}), Ui::LayerOption::KeepOther);
+	};
+
+	if (const auto row = ContactForPeer(userId); row && row->id > 1) {
+		openPicker(row->id);
+		return;
+	}
+	if (const auto chat = CoreChatUserId(userId); chat && *chat > 0) {
+		AccountRequest(u"get_chat_contacts"_q, QJsonArray{ *chat }, [=](QJsonValue value, QString error) {
+			if (!weak) return;
+			if (!error.isEmpty()) {
+				controller->showToast(error);
+				return;
+			}
+			for (const auto &entry : value.toArray()) {
+				const auto cid = entry.toInt();
+				if (cid > 1) {
+					openPicker(cid);
+					return;
+				}
+			}
+			controller->showToast(u"Could not resolve contact to share."_q);
+		});
+		return;
+	}
+	controller->showToast(u"Could not resolve contact to share."_q);
+}
+
 void ShowJoinInvite(not_null<Window::SessionController*> controller, const QString &url) {
 	if (!OwnsSession(&controller->session())) {
 		return;
 	}
-	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Invitation"_q));
-		const auto status = box->addRow(object_ptr<Ui::FlatLabel>(box, u"Checking invitation…"_q, st::aboutLabel), st::boxRowPadding);
-		const auto weak = base::make_weak(box);
-		const auto window = base::make_weak(controller);
-		const auto ready = std::make_shared<bool>(false);
-		const auto busy = std::make_shared<bool>(false);
-		const auto action = box->lifetime().make_state<rpl::variable<QString>>(u"Join"_q);
-		AccountRequest(u"check_qr"_q, { url }, [=](QJsonValue value, QString error) {
-			if (!weak) return;
-			if (!error.isEmpty()) { status->setText(error); return; }
-			const auto invite = value.toObject();
-			const auto kind = invite.value(u"kind"_q).toString();
-			if (kind == u"askJoinBroadcast"_q || kind == u"askVerifyGroup"_q) {
-				const auto channel = kind == u"askJoinBroadcast"_q;
-				const auto name = invite.value(channel ? u"name"_q : u"grpname"_q).toString();
-				status->setText((channel ? u"Join channel “%1”?"_q : u"Join group “%1”?"_q).arg(name));
-				*ready = true;
-			} else if (kind == u"askVerifyContact"_q) {
-				*action = u"Chat"_q;
-				AccountRequest(u"get_contact"_q, { invite.value(u"contact_id"_q) }, [=](QJsonValue contact, QString failure) {
-					if (!weak) return;
-					if (!failure.isEmpty()) { status->setText(failure); return; }
-					status->setText(u"Chat with %1?"_q.arg(contact.toObject().value(u"displayName"_q).toString()));
-					*ready = true;
-				});
-			} else {
-				status->setText(kind.startsWith(u"withdraw"_q) || kind.startsWith(u"revive"_q)
-					? u"This is your own invitation."_q : u"This link is not a contact, group or channel invitation."_q);
+	const auto window = base::make_weak(controller);
+	const auto findExistingChat = [=](QString targetName, bool channel, Fn<void(int)> done) {
+		AccountRequest(u"get_chatlist_entries"_q, { QJsonValue(), QJsonValue(), QJsonValue() }, [=](QJsonValue entriesVal, QString) {
+			if (!window) return;
+			const auto entries = entriesVal.toArray();
+			if (entries.isEmpty()) {
+				done(0);
+				return;
 			}
-		});
-		box->addButton(action->value(), [=] {
-			if (!*ready || *busy) return;
-			*busy = true;
-			status->setText(u"Joining…"_q);
-			JoinInviteChat(url, [=](int chatId, QString error) {
-				if (!weak || !window) return;
-				*busy = false;
-				if (!error.isEmpty()) { status->setText(error); return; }
-				box->closeBox();
-				QTimer::singleShot(0, crl::guard(controller, [=] { controller->showPeerHistory(peerFromUser(UserId(chatId))); }));
+			AccountRequest(u"get_chatlist_items_by_entries"_q, { entries }, [=](QJsonValue itemsVal, QString) {
+				if (!window) return;
+				const auto items = itemsVal.toObject();
+				auto matchedId = 0;
+				for (const auto &entry : entries) {
+					const auto chatId = entry.toInt();
+					const auto item = items.value(QString::number(chatId)).toObject();
+					if (item.value(u"name"_q).toString() != targetName) {
+						continue;
+					}
+					const auto chatType = item.value(u"chatType"_q).toString();
+					if (channel
+						? (chatType == u"InBroadcast"_q || chatType == u"OutBroadcast"_q)
+						: (chatType == u"Group"_q)) {
+						matchedId = chatId;
+						break;
+					}
+				}
+				done(matchedId);
 			});
 		});
-		box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
-	}));
+	};
+	const auto openOwnChatByName = [=](QString targetName, bool channel) {
+		findExistingChat(targetName, channel, [=](int chatId) {
+			if (window && chatId > 0) {
+				controller->showPeerHistory(peerFromUser(UserId(chatId)));
+			}
+		});
+	};
+	const auto showConfirmBox = [=](QString promptText, QString buttonLabel) {
+		if (!window) return;
+		controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+			box->setTitle(rpl::single(u"Invitation"_q));
+			const auto status = box->addRow(
+				object_ptr<Ui::FlatLabel>(box, promptText, st::aboutLabel),
+				st::boxRowPadding);
+			const auto weak = base::make_weak(box);
+			const auto busy = std::make_shared<bool>(false);
+			box->addButton(rpl::single(buttonLabel), [=] {
+				if (*busy) return;
+				*busy = true;
+				status->setText(u"Joining…"_q);
+				JoinInviteChat(url, [=](int chatId, QString error) {
+					if (!weak || !window) return;
+					*busy = false;
+					if (!error.isEmpty()) { status->setText(error); return; }
+					box->closeBox();
+					QTimer::singleShot(0, crl::guard(controller, [=] {
+						controller->showPeerHistory(peerFromUser(UserId(chatId)));
+					}));
+				});
+			});
+			box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+		}));
+	};
+
+	AccountRequest(u"check_qr"_q, { url }, [=](QJsonValue value, QString error) {
+		if (!window) return;
+		if (!error.isEmpty()) {
+			controller->showToast(error);
+			return;
+		}
+		const auto invite = value.toObject();
+		const auto kind = invite.value(u"kind"_q).toString();
+		if (kind == u"askJoinBroadcast"_q || kind == u"askVerifyGroup"_q) {
+			const auto channel = (kind == u"askJoinBroadcast"_q);
+			const auto name = invite.value(channel ? u"name"_q : u"grpname"_q).toString();
+			findExistingChat(name, channel, [=](int existingChatId) {
+				if (!window) return;
+				if (existingChatId > 0) {
+					controller->showPeerHistory(peerFromUser(UserId(existingChatId)));
+					return;
+				}
+				showConfirmBox(
+					(channel ? u"Join channel “%1”?"_q : u"Join group “%1”?"_q).arg(name),
+					u"Join"_q);
+			});
+		} else if (kind == u"askVerifyContact"_q) {
+			AccountRequest(u"get_contact"_q, { invite.value(u"contact_id"_q) }, [=](QJsonValue contact, QString failure) {
+				if (!window) return;
+				if (!failure.isEmpty()) {
+					controller->showToast(failure);
+					return;
+				}
+				showConfirmBox(
+					u"Chat with %1?"_q.arg(contact.toObject().value(u"displayName"_q).toString()),
+					u"Chat"_q);
+			});
+		} else if (kind == u"withdrawJoinBroadcast"_q || kind == u"reviveJoinBroadcast"_q) {
+			openOwnChatByName(invite.value(u"name"_q).toString(), true);
+		} else if (kind == u"withdrawVerifyGroup"_q || kind == u"reviveVerifyGroup"_q) {
+			openOwnChatByName(invite.value(u"grpname"_q).toString(), false);
+		} else if (kind.startsWith(u"withdraw"_q) || kind.startsWith(u"revive"_q)) {
+			// Own contact invitation link: do not show the Join/Invitation popup.
+			return;
+		} else {
+			controller->showToast(u"This link is not a contact, group or channel invitation."_q);
+		}
+	});
 }
 
 void ShowSharedContact(not_null<Window::SessionController*> controller, int messageId) {
@@ -1505,24 +2126,35 @@ void ChooseGroupMembers(not_null<Main::Session*> session,
 	if (!OwnsSession(session)) {
 		return;
 	}
-	auto controller = std::make_unique<ContactListController>(session, Fn<void(int)>(), true);
-	const auto raw = controller.get();
-	Ui::show(Box<PeerListBox>(std::move(controller), [=](not_null<PeerListBox*> box) {
-		const auto weak = base::make_weak(box);
-		const auto busy = std::make_shared<bool>(false);
-		box->addButton(tr::lng_create_group_create(), [=] {
-			if (*busy) return;
-			if (raw->selectedMembers().empty()) { raw->showError(u"Select at least one contact."_q); return; }
-			*busy = true;
-			create(raw->selectedMembers(), [=](QString error) {
-				if (!weak) return;
-				*busy = false;
-				if (!error.isEmpty()) raw->showError(error);
-				else box->closeBox();
+	LoadAllContacts([=](std::vector<ContactRow> contacts, QString error) {
+		if (!OwnsSession(session)) {
+			return;
+		}
+		auto controller = std::make_unique<ContactListController>(
+			session,
+			Fn<void(int)>(),
+			true,
+			nullptr,
+			std::move(contacts),
+			std::move(error));
+		const auto raw = controller.get();
+		Ui::show(Box<PeerListBox>(std::move(controller), [=](not_null<PeerListBox*> box) {
+			const auto weak = base::make_weak(box);
+			const auto busy = std::make_shared<bool>(false);
+			box->addButton(tr::lng_create_group_create(), [=] {
+				if (*busy) return;
+				*busy = true;
+				create(raw->selectedMembers(), [=](QString error) {
+					if (!weak) return;
+					*busy = false;
+					if (!error.isEmpty()) raw->showError(error);
+					else box->closeBox();
+				});
 			});
-		});
-		box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
-	}), Ui::LayerOption::KeepOther);
+			box->addButton(rpl::single(u"Back"_q), [=] { box->closeBox(); });
+			box->addTopButton(st::infoTopBarBack, [=] { box->closeBox(); });
+		}), Ui::LayerOption::KeepOther);
+	});
 }
 
 void ShowContacts(
@@ -1531,29 +2163,44 @@ void ShowContacts(
 	if (!OwnsSession(&controller->session())) {
 		return;
 	}
-	const auto session = &controller->session();
-	const auto holder = std::make_shared<QPointer<PeerListBox>>();
-	auto list = std::make_unique<ContactListController>(session, [=](int id) {
-		if (*holder) (*holder)->closeBox();
-		if (!OwnsSession(&controller->session())) {
+	const auto weakController = base::make_weak(controller);
+	LoadAllContacts([=](std::vector<ContactRow> contacts, QString error) {
+		const auto strong = weakController.get();
+		if (!strong || !OwnsSession(&strong->session())) {
 			return;
 		}
-		done(id);
+		const auto session = &strong->session();
+		const auto holder = std::make_shared<QPointer<PeerListBox>>();
+		auto list = std::make_unique<ContactListController>(
+			session,
+			[=](int id) {
+				if (*holder) (*holder)->closeBox();
+				if (!weakController || !OwnsSession(&weakController->session())) {
+					return;
+				}
+				done(id);
+			},
+			false,
+			nullptr,
+			std::move(contacts),
+			std::move(error));
+		const auto raw = list.get();
+		strong->show(Box<PeerListBox>(std::move(list), [=](not_null<PeerListBox*> box) {
+			*holder = box.get();
+			box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+			box->addLeftButton(tr::lng_profile_add_contact(), [=] {
+				if (const auto s = weakController.get()) {
+					ShowInviteQr(s);
+				}
+			});
+			const auto sort = box->lifetime().make_state<QPointer<Ui::IconButton>>();
+			*sort = box->addTopButton(st::contactsSortButton, [=] {
+				const auto alphabet = raw->toggleSort();
+				(*sort)->setIconOverride(alphabet ? &st::contactsSortOnlineIcon : nullptr,
+					alphabet ? &st::contactsSortOnlineIconOver : nullptr);
+			});
+		}));
 	});
-	const auto raw = list.get();
-	controller->show(Box<PeerListBox>(std::move(list), [=](not_null<PeerListBox*> box) {
-		*holder = box.get();
-		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-		box->addLeftButton(tr::lng_profile_add_contact(), [=] {
-			ShowInviteQr(controller);
-		});
-		const auto sort = box->lifetime().make_state<QPointer<Ui::IconButton>>();
-		*sort = box->addTopButton(st::contactsSortButton, [=] {
-			const auto alphabet = raw->toggleSort();
-			(*sort)->setIconOverride(alphabet ? &st::contactsSortOnlineIcon : nullptr,
-				alphabet ? &st::contactsSortOnlineIconOver : nullptr);
-		});
-	}));
 }
 
 void AskText(
@@ -1894,56 +2541,90 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 	}));
 }
 
-void ShowSecondDevice(not_null<Window::SessionController*> controller) {
-	if (!OwnsSession(&controller->session())) {
-		return;
+namespace {
+
+class SecondDeviceSection final : public Settings::Section<SecondDeviceSection> {
+public:
+	SecondDeviceSection(
+		QWidget *parent,
+		not_null<Window::SessionController*> controller)
+	: Section(parent, controller) {
+		setupContent();
 	}
-	const auto current = CaptureAccountGuard();
-	const auto window = base::make_weak(controller);
-	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+
+	[[nodiscard]] rpl::producer<QString> title() override {
+		return rpl::single(u"Add Second Device"_q);
+	}
+
+private:
+	void setupContent() {
+		const auto content = Ui::CreateChild<Ui::VerticalLayout>(this);
+		const auto controller = this->controller();
+		const auto session = &controller->session();
+		const auto current = CaptureAccountGuard();
+		const auto window = base::make_weak(controller);
+		const auto weakContent = base::make_weak(content);
+
 		struct State {
 			rpl::variable<bool> busy = false;
 			int generation = 0;
 			Fn<void()> cancel;
 		};
-		const auto state = box->lifetime().make_state<State>();
-		box->setTitle(rpl::single(u"Add Second Device"_q));
-		const auto status = box->addRow(
+		const auto state = content->lifetime().make_state<State>();
+		const auto side = st::defaultSubsectionTitlePadding.left();
+		const auto skip = st::defaultVerticalListSkip;
+
+		Ui::AddSkip(content);
+		Ui::AddSubsectionTitle(content, rpl::single(u"Transfer Profile"_q));
+
+		const auto status = content->add(
 			object_ptr<Ui::FlatLabel>(
-				box,
+				content,
 				u"This creates a QR code that another device can scan to copy this profile."_q,
-				st::aboutLabel),
-			st::boxRowPadding,
-			style::al_top);
+				st::boxLabel),
+			style::margins(side, skip, side, skip * 2));
 		status->setSelectable(true);
-		const auto qrWrap = box->addRow(
-			object_ptr<Ui::SlideWrap<Ui::RpWidget>>(box,
-				object_ptr<Ui::RpWidget>(box)),
-			st::boxRowPadding);
+
+		const auto qrWrap = content->add(
+			object_ptr<Ui::SlideWrap<Ui::RpWidget>>(
+				content,
+				object_ptr<Ui::RpWidget>(content)),
+			style::margins(side, 0, side, skip * 2));
 		const auto canvas = qrWrap->entity();
 		canvas->resize(canvas->width(), 280);
 		qrWrap->toggle(false, anim::type::instant);
 		const auto image = canvas->lifetime().make_state<QImage>();
 		canvas->paintRequest() | rpl::on_next([=] {
 			auto p = QPainter(canvas);
-			p.fillRect(canvas->rect(), Qt::white);
+			p.setRenderHint(QPainter::Antialiasing);
+			p.setPen(Qt::NoPen);
+			p.setBrush(Qt::white);
+			p.drawRoundedRect(canvas->rect(), 12, 12);
 			if (!image->isNull()) {
-				const auto side = std::min(canvas->width(), canvas->height()) - 24;
+				const auto qrSide = std::min(canvas->width(), canvas->height()) - 24;
 				p.drawImage(
 					QRect(
-						(canvas->width() - side) / 2,
-						(canvas->height() - side) / 2,
-						side,
-						side),
+						(canvas->width() - qrSide) / 2,
+						(canvas->height() - qrSide) / 2,
+						qrSide,
+						qrSide),
 					*image);
 			}
 		}, canvas->lifetime());
-		const auto weak = base::make_weak(box);
-		const auto start = box->addButton(rpl::single(u"Continue"_q), [=] {
+
+		const auto startBtn = content->add(
+			object_ptr<Ui::RoundButton>(
+				content,
+				rpl::single(u"Continue"_q),
+				st::defaultActiveButton),
+			style::margins(side, skip, side, skip));
+		startBtn->setFullWidth(0);
+
+		startBtn->setClickedCallback([=] {
 			if (state->busy.current()) return;
 			if (!window
 				|| (current && !current())
-				|| !OwnsSession(&controller->session())) {
+				|| !OwnsSession(session)) {
 				return;
 			}
 			state->busy = true;
@@ -1951,11 +2632,11 @@ void ShowSecondDevice(not_null<Window::SessionController*> controller) {
 			status->setText(u"Preparing account…"_q);
 			state->cancel = StartSecondDevice(
 				[=](QString svg, QString error) {
-					if (!weak
+					if (!weakContent
 						|| !window
 						|| generation != state->generation
 						|| (current && !current())
-						|| !OwnsSession(&controller->session())) {
+						|| !OwnsSession(session)) {
 						return;
 					}
 					if (!error.isEmpty() || svg.isEmpty()) {
@@ -1979,11 +2660,11 @@ void ShowSecondDevice(not_null<Window::SessionController*> controller) {
 						u"Install Delta Chat on the other device, use the same network, then tap Scan QR Code."_q);
 				},
 				[=](QString error) {
-					if (!weak
+					if (!weakContent
 						|| !window
 						|| generation != state->generation
 						|| (current && !current())
-						|| !OwnsSession(&controller->session())) {
+						|| !OwnsSession(session)) {
 						return;
 					}
 					++state->generation;
@@ -1991,29 +2672,42 @@ void ShowSecondDevice(not_null<Window::SessionController*> controller) {
 					state->busy = false;
 					qrWrap->toggle(false, anim::type::instant);
 					if (error.isEmpty()) {
-						box->closeBox();
+						window->showToast(u"Profile transferred to second device."_q);
+						window->showBackFromStack();
 						return;
 					}
 					status->setText(error);
 				});
 		});
+
 		state->busy.value() | rpl::on_next([=](bool busy) {
-			if (start) start->setEnabled(!busy);
-		}, box->lifetime());
-		box->addButton(rpl::single(u"Cancel"_q), [=] {
-			box->closeBox();
-		});
+			startBtn->setVisible(!busy);
+		}, content->lifetime());
+
 		const auto cancel = [=] {
 			++state->generation;
 			if (!state->busy.current()) return;
 			state->busy = false;
-			if (const auto cancel = std::exchange(state->cancel, nullptr)) {
-				cancel();
+			if (const auto stop = std::exchange(state->cancel, nullptr)) {
+				stop();
 			}
 		};
-		box->boxClosing() | rpl::on_next(cancel, box->lifetime());
-		box->lifetime().add(cancel);
-	}));
+		content->lifetime().add(cancel);
+
+		Ui::AddSkip(content);
+		Ui::ResizeFitChild(this, content);
+	}
+};
+
+} // namespace
+
+void ShowSecondDevice(not_null<Window::SessionController*> controller) {
+	if (!OwnsSession(&controller->session())) {
+		return;
+	}
+	controller->showSection(std::make_shared<Info::Memento>(
+		Info::Settings::Tag{ controller->session().user() },
+		Info::Section(SecondDeviceSection::Id())));
 }
 
 void ShowRelayEditor(
@@ -2034,34 +2728,35 @@ void ShowRelayEditor(
 				? QString::number(value.toInt())
 				: value.toString();
 		};
-		const auto email = box->addRow(object_ptr<Ui::InputField>(
-			box,
-			st::defaultInputField,
-			rpl::single(u"Email Address"_q),
-			addr));
-		const auto password = box->addRow(object_ptr<Ui::InputField>(
-			box,
-			st::defaultInputField,
-			rpl::single(u"Existing Password"_q),
-			asText(transport.value(u"password"_q))));
+		const auto side = st::boxRowPadding.left();
+		const auto skip = st::defaultVerticalListSkip;
+		const auto fieldPad = style::margins(side, 0, side, skip * 2);
+		const auto email = box->addRow(
+			object_ptr<Ui::InputField>(
+				box,
+				st::defaultInputField,
+				rpl::single(u"Email Address"_q),
+				addr),
+			fieldPad);
+		const auto password = box->addRow(
+			object_ptr<Ui::InputField>(
+				box,
+				st::defaultInputField,
+				rpl::single(u"Existing Password"_q),
+				asText(transport.value(u"password"_q))),
+			fieldPad);
 		box->addRow(
 			object_ptr<Ui::FlatLabel>(
 				box,
-				u"This login is for advanced users."_q,
-				st::aboutLabel),
-			st::boxRowPadding,
-			style::al_top);
-		box->addRow(
-			object_ptr<Ui::FlatLabel>(
+				u"This login is for advanced users. Do not use an address you're using in another app."_q,
+				st::boxDividerLabel),
+			style::margins(side, skip, side, skip * 2));
+		const auto more = box->addRow(
+			object_ptr<Ui::SettingsButton>(
 				box,
-				u"Do not use an address you're using in another app."_q,
-				st::aboutLabel),
-			st::boxRowPadding,
-			style::al_top);
-		const auto more = box->addRow(object_ptr<Ui::SettingsButton>(
-			box,
-			rpl::single(u"+  More Options"_q),
-			st::settingsButtonNoIcon));
+				rpl::single(u"More Options"_q),
+				st::settingsButtonNoIcon),
+			style::margins());
 		const auto advanced = box->addRow(
 			object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
 				box,
@@ -2070,36 +2765,36 @@ void ShowRelayEditor(
 		advanced->hide(anim::type::instant);
 		const auto inner = advanced->entity();
 		const auto field = [=](const QString &placeholder, const QString &key) {
-			return inner->add(object_ptr<Ui::InputField>(
-				inner,
-				st::defaultInputField,
-				rpl::single(placeholder),
-				asText(transport.value(key))));
+			return inner->add(
+				object_ptr<Ui::InputField>(
+					inner,
+					st::defaultInputField,
+					rpl::single(placeholder),
+					asText(transport.value(key))),
+				fieldPad);
 		};
-		inner->add(object_ptr<Ui::FlatLabel>(
-			inner,
-			u"Inbox"_q,
-			st::aboutLabel));
+		Ui::AddSkip(inner);
+		Ui::AddSubsectionTitle(inner, rpl::single(u"Inbox"_q));
 		const auto imapUser = field(u"IMAP login"_q, u"imapUser"_q);
 		const auto imapServer = field(u"IMAP server"_q, u"imapServer"_q);
 		const auto imapPort = field(u"IMAP port"_q, u"imapPort"_q);
 		const auto imapSecurity = field(u"IMAP security"_q, u"imapSecurity"_q);
-		inner->add(object_ptr<Ui::FlatLabel>(
-			inner,
-			u"Outbox"_q,
-			st::aboutLabel));
+		Ui::AddSkip(inner);
+		Ui::AddDivider(inner);
+		Ui::AddSkip(inner);
+		Ui::AddSubsectionTitle(inner, rpl::single(u"Outbox"_q));
 		const auto smtpUser = field(u"SMTP login"_q, u"smtpUser"_q);
 		const auto smtpPassword = field(u"SMTP password"_q, u"smtpPassword"_q);
 		const auto smtpServer = field(u"SMTP server"_q, u"smtpServer"_q);
 		const auto smtpPort = field(u"SMTP port"_q, u"smtpPort"_q);
 		const auto smtpSecurity = field(u"SMTP security"_q, u"smtpSecurity"_q);
+		Ui::AddSkip(inner);
 		more->setClickedCallback([=] {
 			advanced->toggle(!advanced->toggled(), anim::type::normal);
 		});
 		const auto status = box->addRow(
-			object_ptr<Ui::FlatLabel>(box, QString(), st::aboutLabel),
-			st::boxRowPadding,
-			style::al_top);
+			object_ptr<Ui::FlatLabel>(box, QString(), st::boxDividerLabel),
+			style::margins(side, skip, side, skip));
 		box->addLeftButton(
 			rpl::single(u"Delete"_q),
 			[=] {
@@ -2289,7 +2984,9 @@ QString AppPickerUrl() {
 	auto file = QFile(AppPickerUrlFile());
 	if (file.open(QIODevice::ReadOnly)) {
 		const auto saved = QString::fromUtf8(file.readAll()).trimmed();
-		if (!saved.isEmpty()) {
+		if (!saved.isEmpty()
+			&& saved != u"https://apps.testrun.org"_q
+			&& saved != u"https://apps.testrun.org/"_q) {
 			return saved;
 		}
 	}
@@ -2336,14 +3033,22 @@ public:
 	}
 	void botDownloadsAction(uint32, Ui::BotWebView::DownloadsAction) override {
 	}
-	bool botHandleLocalUri(QString, bool) override {
+	bool botHandleLocalUri(QString uri, bool) override {
+		if (QUrl(uri).path().endsWith(u".xdc"_q, Qt::CaseInsensitive)) {
+			downloadAndSendXdc(uri, QFileInfo(QUrl(uri).path()).fileName(), nullptr);
+			return true;
+		}
 		return false;
 	}
 	void botHandleInvoice(QString) override {
 	}
 	void botHandleMenuButton(Ui::BotWebView::MenuButton) override {
 	}
-	bool botValidateExternalLink(QString) override {
+	bool botValidateExternalLink(QString uri) override {
+		if (QUrl(uri).path().endsWith(u".xdc"_q, Qt::CaseInsensitive)) {
+			downloadAndSendXdc(uri, QFileInfo(QUrl(uri).path()).fileName(), nullptr);
+			return false;
+		}
 		return true;
 	}
 	void botOpenIvLink(QString uri) override {
@@ -2403,7 +3108,63 @@ public:
 			request.callback(u"Unsupported."_q);
 		}
 	}
-	void botDownloadFile(Ui::BotWebView::DownloadFileRequest) override {
+	void botDownloadFile(Ui::BotWebView::DownloadFileRequest request) override {
+		if (QUrl(request.url).path().endsWith(u".xdc"_q, Qt::CaseInsensitive)
+			|| request.name.endsWith(u".xdc"_q, Qt::CaseInsensitive)) {
+			downloadAndSendXdc(request.url, request.name, std::move(request.callback));
+			return;
+		}
+		if (request.callback) {
+			request.callback(false);
+		}
+	}
+
+	void downloadAndSendXdc(const QString &url, const QString &name, Fn<void(bool)> done) {
+		const auto session = _session;
+		const auto window = session->tryResolveWindow();
+		const auto peer = window ? window->activeChatCurrent().peer() : nullptr;
+		if (!peer) {
+			if (window) {
+				window->showToast(u"Open a chat first to add a Webxdc app."_q);
+			}
+			if (done) done(false);
+			return;
+		}
+		const auto userId = int(peerToUser(peer->id).bare);
+		const auto current = CaptureAccountGuard();
+		const auto weakWindow = base::make_weak(window);
+		FetchUrl(url, [=](QByteArray body, QString error) {
+			if (!weakWindow || !OwnsSession(session) || (current && !current())) {
+				if (done) done(false);
+				return;
+			}
+			if (!error.isEmpty() || body.isEmpty()) {
+				weakWindow->showToast(error.isEmpty() ? u"Could not download Webxdc app."_q : error);
+				if (done) done(false);
+				return;
+			}
+			auto fileName = QFileInfo(name.isEmpty() ? QUrl(url).fileName() : name).fileName();
+			if (!fileName.endsWith(u".xdc"_q, Qt::CaseInsensitive)) {
+				fileName += u".xdc"_q;
+			}
+			auto temp = std::make_shared<QTemporaryFile>(QDir::tempPath() + u"/deltagram-app-XXXXXX.xdc"_q);
+			if (!temp->open() || temp->write(body) != body.size() || !temp->flush()) {
+				weakWindow->showToast(u"Could not save Webxdc app file."_q);
+				if (done) done(false);
+				return;
+			}
+			ComposeDraft draft;
+			draft.file = temp->fileName();
+			draft.filename = fileName;
+			draft.viewType = u"Webxdc"_q;
+			SendComposerAttachment(userId, std::move(draft), [=](bool ok) {
+				(void)temp;
+				if (done) done(ok);
+				if (ok && _panel) {
+					_panel = nullptr;
+				}
+			});
+		});
 	}
 	void botResolveButtonEmoji(
 			Ui::BotWebView::ResolveButtonEmojiRequest) override {
@@ -2417,6 +3178,10 @@ public:
 	}
 	void botOpenPrivacyPolicy() override {
 	}
+	[[nodiscard]] bool matches(not_null<Main::Session*> session) const {
+		return _session == session;
+	}
+
 	void botClose() override {
 		_panel = nullptr;
 	}
@@ -2444,8 +3209,13 @@ void ShowApps(not_null<Main::Session*> session) {
 	if (!url.endsWith('/')) {
 		url += '/';
 	}
-	if (!AppsWindow) {
+	if (!AppsWindow || !AppsWindow->matches(session)) {
 		AppsWindow = std::make_unique<AppsBrowser>(session);
+		session->lifetime().add([session] {
+			if (AppsWindow && AppsWindow->matches(session)) {
+				AppsWindow = nullptr;
+			}
+		});
 	}
 	AppsWindow->open(url);
 }
@@ -2953,19 +3723,20 @@ void ShowMessageInfo(not_null<Window::SessionController*> controller, int messag
 	if (!OwnsSession(&controller->session())) {
 		return;
 	}
-	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Message info"_q));
-		box->setMaxHeight(style::ConvertScale(480));
-		const auto label = box->addRow(object_ptr<Ui::FlatLabel>(box,
-			u"Loading…"_q, st::aboutLabel), st::boxRowPadding);
-		label->setSelectable(true);
-		const auto weak = base::make_weak(box);
-		MessageInfo(messageId, [=](QString text, QString error) {
-			if (!weak) return;
-			label->setText(error.isEmpty() ? text : error);
-		});
-		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-	}));
+	const auto weak = base::make_weak(controller);
+	MessageInfo(messageId, [=](QString text, QString error) {
+		if (!weak) return;
+		const auto content = error.isEmpty() ? text : error;
+		controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+			box->setTitle(rpl::single(u"Message info"_q));
+			box->setMaxHeight(style::ConvertScale(480));
+			const auto label = box->addRow(
+				object_ptr<Ui::FlatLabel>(box, content, st::aboutLabel),
+				st::boxRowPadding);
+			label->setSelectable(true);
+			box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+		}));
+	});
 }
 
 } // namespace Delta

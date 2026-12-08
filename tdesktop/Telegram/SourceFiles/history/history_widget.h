@@ -908,6 +908,8 @@ private:
 	bool _historyInited = false;
 	// If updateListSize() was called without updateHistoryGeometry().
 	bool _updateHistoryGeometryRequired = false;
+	// Initial updateHistoryGeometry(true) bailed out with zero scroll height.
+	bool _initialHistoryGeometryDeferred = false;
 
 	int _lastScrollTop = 0; // gifs optimization
 	crl::time _lastScrolled = 0;

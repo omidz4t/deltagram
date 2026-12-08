@@ -282,6 +282,12 @@ void Window::init(const QByteArray &js) {
 	_webview->init(js.toStdString());
 }
 
+void Window::initAllFrames(const QByteArray &js) {
+	Expects(_webview != nullptr);
+
+	_webview->initAllFrames(js.toStdString());
+}
+
 void Window::eval(const QByteArray &js) {
 	Expects(_webview != nullptr);
 
@@ -428,6 +434,7 @@ Fn<bool(std::string,bool)> Window::navigationStartHandler() const {
 		const auto lower = QString::fromStdString(message).toLower();
 		if (!lower.startsWith(u"http://"_q)
 			&& !lower.startsWith(u"https://"_q)
+			&& !lower.startsWith(u"webxdc://"_q)
 			&& !lower.startsWith(u"tonsite://"_q)
 			&& !lower.startsWith(u"ton://"_q)) {
 			return false;

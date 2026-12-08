@@ -1,3 +1,4 @@
+import concurrent.futures
 import os
 import pathlib
 import re
@@ -7,25 +8,56 @@ import subprocess
 source = pathlib.Path('/input')
 debian = pathlib.Path('/build/debian')
 app = pathlib.Path('/build/AppDir')
-if app.exists(): shutil.rmtree(app)  # Only this disposable packaging stage.
 lib = app / 'telegram-lib'
-lib.mkdir(parents=True)
 
 def copy(origin, target):
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(origin, target, follow_symlinks=True)
     target.chmod(target.stat().st_mode | 0o200)
 
+def finalize_elf(path):
+    path.chmod(path.stat().st_mode | 0o200)
+    subprocess.run(['/build/debian/usr/bin/strip', '--strip-unneeded', path], check=True)
+    if path.name.startswith('ld-linux'):
+        return
+    relative = os.path.relpath(lib, path.parent)
+    subprocess.run(['/build/debian/usr/bin/patchelf', '--set-rpath', '$ORIGIN/' + relative, path], check=True)
+
+appdir_stamp = pathlib.Path('/build/.appdir-ready')
+if (os.environ.get('DELTA_FAST_SQUASHFS') == '1' and appdir_stamp.is_file() and app.is_dir()
+        and (lib / 'libdeltachat.so').is_file()
+        and (app / 'telegram-plugins/tls/libqopensslbackend.so').is_file()
+        and not (lib / 'rpc-rt').exists()):
+    print('Fast packaging: updating app binaries in cached /build/AppDir')
+    stale = app / '.runtime-ready'
+    if stale.exists():
+        stale.unlink()
+    for name in ('Telegram', 'deltagram.version'):
+        copy(source / name, app / name)
+    copy('/builder/AppRun', app / 'AppRun')
+    (app / 'AppRun').chmod(0o755)
+    copy(source / 'telegram-lib/libdeltachat.so', lib / 'libdeltachat.so')
+    if (source / 'built-in-stickers').is_dir() and not (app / 'built-in-stickers').is_dir():
+        shutil.copytree(source / 'built-in-stickers', app / 'built-in-stickers', symlinks=False)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        list(pool.map(finalize_elf, [app / 'Telegram', lib / 'libdeltachat.so']))
+    raise SystemExit(0)
+
+if app.exists(): shutil.rmtree(app)  # Only this disposable packaging stage.
+lib.mkdir(parents=True)
+
 for name in ('Telegram', 'deltagram.version'):
     copy(source / name, app / name)
+if (source / 'built-in-stickers').is_dir():
+    shutil.copytree(source / 'built-in-stickers', app / 'built-in-stickers', symlinks=False)
 shutil.copytree(source / 'licenses', app / 'licenses', symlinks=False)
 copy('/builder/AppRun', app / 'AppRun')
 (app / 'AppRun').chmod(0o755)
 for path in (source / 'telegram-lib').iterdir():
-    if path.is_file() and ('.so' in path.name or path.name == 'deltachat-rpc-server'):
+    if path.is_file() and '.so' in path.name:
         if not (lib / path.name).exists():
             copy(path, lib / path.name)
-for name in ('rpc-rt', 'spa-0.2', 'pipewire-0.3', 'pipewire-conf'):
+for name in ('spa-0.2', 'pipewire-0.3', 'pipewire-conf'):
     shutil.copytree(source / 'telegram-lib' / name, lib / name, symlinks=False)
 shutil.copytree(source / 'telegram-plugins', app / 'telegram-plugins', symlinks=False)
 contexts = pathlib.Path(os.environ['DELTA_QT_PLUGIN_ROOT']) / 'platforminputcontexts'
@@ -66,8 +98,7 @@ if gio.exists():
             if path.suffix == '.so': queue.append(path)
 # Also check every existing GUI library and plugin, including late-loaded plugins.
 queue.extend(path for path in app.rglob('*')
-             if path.is_file() and 'rpc-rt' not in path.parts
-             and path.name != 'deltachat-rpc-server'
+             if path.is_file()
              and path.read_bytes()[:4] == b'\x7fELF')
 seen = set()
 while queue:
@@ -131,13 +162,12 @@ for notice in (debian / 'usr/share/doc').glob('*/copyright'):
 </fontconfig>
 ''')
 
-for path in app.rglob('*'):
-    if not path.is_file() or path.read_bytes()[:4] != b'\x7fELF': continue
-    path.chmod(path.stat().st_mode | 0o200)
-    subprocess.run(['/build/debian/usr/bin/strip', '--strip-unneeded', path], check=True)
-    if path.name.startswith('ld-linux') or 'rpc-rt' in path.parts: continue
-    relative = os.path.relpath(lib, path.parent)
-    subprocess.run(['/build/debian/usr/bin/patchelf', '--set-rpath', '$ORIGIN/' + relative, path], check=True)
+elf_targets = [
+    path for path in app.rglob('*')
+    if path.is_file() and path.read_bytes()[:4] == b'\x7fELF'
+]
+with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+    list(pool.map(finalize_elf, elf_targets))
 # WebKit starts its helper executables directly. Their absolute ELF interpreter
 # would otherwise select the host loader against our newer bundled libc.
 helper_dir = app / 'usr/lib/x86_64-linux-gnu/webkitgtk-6.0'
@@ -162,4 +192,5 @@ Exec=AppRun
 Icon=deltagram
 Categories=Network;InstantMessaging;
 ''')
+appdir_stamp.write_text('ok\n')
 print('Staged runtime bytes:', sum(p.stat().st_size for p in app.rglob('*') if p.is_file()))

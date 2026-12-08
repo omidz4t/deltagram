@@ -37,7 +37,7 @@ StageProfileSetupAvatar(const QByteArray &bytes) {
 	}
 	auto file = std::make_unique<QTemporaryFile>(
 		QDir::temp().filePath(
-			QStringLiteral("delta-tel-setup-avatar-XXXXXX.png")));
+			QStringLiteral("deltagram-setup-avatar-XXXXXX.png")));
 	file->setAutoRemove(true);
 	if (!file->open()) {
 		return nullptr;

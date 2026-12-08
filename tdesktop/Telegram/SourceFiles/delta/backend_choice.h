@@ -10,6 +10,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 
 namespace Ui {
 class FlatLabel;
+class IconButton;
 class RoundButton;
 } // namespace Ui
 
@@ -17,26 +18,30 @@ namespace Delta {
 
 class BackendChoice final : public Ui::RpWidget {
 public:
-	explicit BackendChoice(QWidget *parent);
+	explicit BackendChoice(QWidget *parent, bool allowBack = false);
 	~BackendChoice();
 
 	void setInnerFocus();
 	void showError(const QString &text);
 	[[nodiscard]] rpl::producer<Main::AccountBackend> chosen() const;
+	[[nodiscard]] rpl::producer<> backClicks() const;
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
+	void keyPressEvent(QKeyEvent *e) override;
 
 private:
 	void updateControlsGeometry();
 
+	object_ptr<Ui::IconButton> _back;
 	object_ptr<Ui::FlatLabel> _title;
 	object_ptr<Ui::FlatLabel> _description;
 	object_ptr<Ui::RoundButton> _core;
 	object_ptr<Ui::RoundButton> _telegram;
 	object_ptr<Ui::FlatLabel> _error;
 	rpl::event_stream<Main::AccountBackend> _chosen;
+	rpl::event_stream<> _backClicks;
 
 };
 

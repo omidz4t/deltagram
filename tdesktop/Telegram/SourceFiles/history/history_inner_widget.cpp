@@ -1413,10 +1413,58 @@ void HistoryInner::startEffectOnRead(not_null<HistoryItem*> item) {
 void HistoryInner::paintEvent(QPaintEvent *e) {
 	const auto overlapped = _controller->contentOverlapped(this, e);
 	const auto pendingResized = hasPendingResizedItems();
+	auto drawnCount = 0;
+	const auto logDeltaPaint = [&](bool displayedEmpty, int htop) {
+		if (!Delta::OwnsSession(&session())) {
+			return;
+		}
+		struct State {
+			const HistoryInner *widget = nullptr;
+			uint64 peer = 0;
+			int ov = -1;
+			int pend = -1;
+			int empty = -1;
+			int htop = -999;
+			int blocks = -1;
+			int w = -1;
+			int h = -1;
+			int drawn = -1;
+			bool operator==(const State &) const = default;
+		};
+		static State Last;
+		const auto now = State{
+			this,
+			_history ? _history->peer->id.value : 0,
+			overlapped ? 1 : 0,
+			pendingResized ? 1 : 0,
+			displayedEmpty ? 1 : 0,
+			htop,
+			_history ? int(_history->blocks.size()) : -1,
+			width(),
+			height(),
+			drawnCount,
+		};
+		if (now != Last) {
+			Last = now;
+			LOG(("Delta: paint peer=%1 ov=%2 pend=%3 empty=%4 htop=%5 blk=%6 w=%7 h=%8 vis=%9..%10 drawn=%11")
+				.arg(now.peer)
+				.arg(now.ov)
+				.arg(now.pend)
+				.arg(now.empty)
+				.arg(now.htop)
+				.arg(now.blocks)
+				.arg(now.w)
+				.arg(now.h)
+				.arg(_visibleAreaTop)
+				.arg(_visibleAreaBottom)
+				.arg(now.drawn));
+		}
+	};
 	_readMetricsTracker->setScreenActive(!overlapped
 		&& !pendingResized
 		&& _widget->markingContentsRead());
 	if (overlapped || pendingResized) {
+		logDeltaPaint(false, -2);
 		return;
 	} else if (_recountedAfterPendingResizedItems) {
 		_recountedAfterPendingResizedItems = false;
@@ -1459,6 +1507,7 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 	const auto mtop = migratedTop();
 	const auto htop = historyTop();
 	if (historyDisplayedEmpty || (mtop < 0 && htop < 0)) {
+		logDeltaPaint(historyDisplayedEmpty, htop);
 		return;
 	}
 
@@ -1688,6 +1737,7 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 				context.messageSelection = selection.messageSelection;
 				context.highlight = _widget->itemHighlight(item);
 				view->draw(p, context);
+				++drawnCount;
 				processPainted(view, top, height);
 			}
 			top += height;
@@ -1708,6 +1758,7 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 		context.translate(0, top);
 		p.translate(0, -top);
 	}
+	logDeltaPaint(historyDisplayedEmpty, htop);
 
 	enumerateUserpics([&](not_null<Element*> view, int userpicTop) {
 		// stop the enumeration if the userpic is below the painted rect
@@ -3863,6 +3914,20 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 			Delta::ShowMessageInfo(controller, infoId);
 		}), &st::menuIconInfo);
 	}
+	if (infoItem && isUponSelected <= 0 && Delta::HasWebxdc(infoItem)) {
+		const auto generation = Delta::AccountGeneration();
+		const auto current = Delta::CaptureAccountGuard();
+		const auto itemId = infoItem->fullId();
+		const auto sessionId = infoItem->history()->session().uniqueId();
+		_menu->addAction(u"Start App"_q, crl::guard(controller, [=] {
+			if (generation != Delta::AccountGeneration()) return;
+			if (current && !current()) return;
+			if (controller->session().uniqueId() != sessionId) return;
+			const auto item = controller->session().data().message(itemId);
+			if (!item || !Delta::HasWebxdc(item)) return;
+			Delta::OpenWebxdcItem(controller, item);
+		}), &st::menuIconExpand);
+	}
 	if (infoItem && isUponSelected <= 0 && Delta::HasFullMessage(infoItem)) {
 		const auto generation = Delta::AccountGeneration();
 		const auto current = Delta::CaptureAccountGuard();
@@ -5191,6 +5256,12 @@ void HistoryInner::hideElementOverlay() {
 void HistoryInner::elementOpenPhoto(
 		not_null<PhotoData*> photo,
 		FullMsgId context) {
+	if (const auto item = _history->owner().message(context)) {
+		if (Delta::HasWebxdc(item)) {
+			Delta::OpenWebxdcItem(_controller, item);
+			return;
+		}
+	}
 	const auto draw = Data::CanSendAnyOf(
 		_history->peer,
 		Data::FilesSendRestrictions());

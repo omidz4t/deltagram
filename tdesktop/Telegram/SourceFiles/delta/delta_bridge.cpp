@@ -1,7 +1,9 @@
 /*
 This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 */
+#include "delta/core_accounts_path.h"
 #include "delta/delta_bridge.h"
+#include "delta/delta_webxdc.h"
 #include "delta/compose_queue_sender.h"
 #include "delta/profile_activity.h"
 #include "delta/chat_mute.h"
@@ -18,6 +20,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "delta/backup_transfer.h"
 #include "delta/backup_export.h"
 #include "delta/message_order.h"
+#include "delta/history_sync.h"
 #include "delta/message_visibility.h"
 #include "delta/message_download.h"
 #include "delta/message_capabilities.h"
@@ -32,6 +35,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "data/data_document.h"
 #include "data/data_drafts.h"
 #include "data/data_changes.h"
+#include "data/data_folder.h"
 #include "data/data_histories.h"
 #include "data/data_photo.h"
 #include "data/data_photo_media.h"
@@ -70,6 +74,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <QFileInfo>
 #include <QHash>
 #include <QImage>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSet>
@@ -154,6 +159,7 @@ struct PeerSubtitle {
 };
 
 QHash<uint64, PeerSubtitle> PeerSubtitles;
+QHash<uint64, int> GroupMemberCounts;
 QHash<uint64, QJsonObject> ChannelInfos;
 QHash<int, int> ChannelViews;
 QHash<int, QJsonObject> SharedContacts;
@@ -177,10 +183,10 @@ void RememberSubtitle(int userId, qint64 lastSeen, const QString &line) {
 		return MTP_userProfilePhotoEmpty();
 	}
 	const auto info = QFileInfo(path);
-	const auto photoId = qint64(qHash(
-		path + QString::number(info.lastModified().toMSecsSinceEpoch())
-			+ QString::number(info.size())))
-		+ 1;
+	const auto photoId = qint64(
+		(uint64(qHash(
+			path + QString::number(info.lastModified().toMSecsSinceEpoch())
+				+ QString::number(info.size()))) & 0x7FFFFFFFFFFFFFFEULL) + 1);
 	AvatarFiles.insert(photoId, path);
 	return MTP_userProfilePhoto(
 		MTP_flags(0),
@@ -190,7 +196,7 @@ void RememberSubtitle(int userId, qint64 lastSeen, const QString &line) {
 }
 
 [[nodiscard]] MTPUser MakeUser(
-		int id,
+		uint64 id,
 		const QString &name,
 		bool self,
 		const QString &avatar = QString()) {
@@ -204,7 +210,9 @@ void RememberSubtitle(int userId, qint64 lastSeen, const QString &line) {
 	if (photo.type() == mtpc_userProfilePhoto) {
 		flags |= MTPDuser::Flag::f_photo;
 	}
-	const auto known = PeerSubtitles.constFind(id);
+	const auto known = CoreIdFitsInt(id)
+		? PeerSubtitles.constFind(int(id))
+		: PeerSubtitles.cend();
 	const auto lastSeen = (!self && known != PeerSubtitles.cend())
 		? known->lastSeen
 		: qint64(0);
@@ -245,6 +253,38 @@ QHash<qint64, QString> PhotoFiles;
 QHash<qint64, QString> DocumentFiles;
 QHash<int, QJsonObject> CoreMessages;
 QHash<int, int> CoreReadReceipts;
+QHash<int, QJsonObject> WebxdcInfos;
+QHash<int, QString> WebxdcIcons;
+QSet<int> WebxdcFetching;
+
+[[nodiscard]] QString FormatWebxdcCardText(
+		const QJsonObject &info,
+		const QString &fallbackName,
+		const QString &caption) {
+	const auto name = info.value(u"name"_q).toString().trimmed();
+	const auto doc = info.value(u"document"_q).toString().trimmed();
+	const auto summary = info.value(u"summary"_q).toString().trimmed();
+	QString header;
+	if (!doc.isEmpty() && !name.isEmpty()) {
+		header = u"%1 — %2"_q.arg(doc, name);
+	} else if (!name.isEmpty()) {
+		header = name;
+	} else if (!fallbackName.isEmpty()) {
+		header = fallbackName;
+	} else {
+		header = u"Webxdc App"_q;
+	}
+	QStringList lines;
+	lines.push_back(header);
+	if (!summary.isEmpty()) {
+		lines.push_back(summary);
+	}
+	const auto trimmedCaption = caption.trimmed();
+	if (!trimmedCaption.isEmpty() && trimmedCaption != header && trimmedCaption != summary) {
+		lines.push_back(trimmedCaption);
+	}
+	return lines.join('\n');
+}
 struct PendingUpload {
 	QString path;
 	QString filename;
@@ -262,11 +302,65 @@ QHash<QString, PendingUpload> PendingUploads;
 	return QString::number(peer) + ':' + QString::number(msg);
 }
 
+[[nodiscard]] bool LooksLikeTgs(
+		const QString &mime,
+		const QString &path,
+		const QString &name = QString()) {
+	return mime.compare(u"application/x-tgsticker"_q, Qt::CaseInsensitive) == 0
+		|| path.toLower().endsWith(u".tgs"_q)
+		|| name.toLower().endsWith(u".tgs"_q);
+}
+
+[[nodiscard]] bool LooksLikeWebmSticker(
+		const QString &mime,
+		const QString &path,
+		const QString &name = QString()) {
+	return mime.compare(u"video/webm"_q, Qt::CaseInsensitive) == 0
+		|| path.toLower().endsWith(u".webm"_q)
+		|| name.toLower().endsWith(u".webm"_q);
+}
+
+[[nodiscard]] bool LooksLikeGif(
+		const QString &kind,
+		const QString &mime,
+		const QString &path,
+		const QString &name = QString()) {
+	if (LooksLikeTgs(mime, path, name) || LooksLikeWebmSticker(mime, path, name)) {
+		return false;
+	}
+	if (kind == u"Gif"_q) {
+		return true;
+	}
+	if (mime.compare(u"image/gif"_q, Qt::CaseInsensitive) == 0) {
+		return true;
+	}
+	return path.toLower().endsWith(u".gif"_q)
+		|| name.toLower().endsWith(u".gif"_q);
+}
+
+[[nodiscard]] bool LooksLikeSticker(
+		const QString &kind,
+		const QString &mime,
+		const QString &path,
+		const QString &name = QString()) {
+	if (LooksLikeGif(kind, mime, path, name)) {
+		return false;
+	}
+	return (kind == u"Sticker"_q)
+		|| LooksLikeTgs(mime, path, name)
+		|| LooksLikeWebmSticker(mime, path, name);
+}
+
 [[nodiscard]] bool LooksLikeImage(
 		const QString &kind,
 		const QString &mime,
-		const QString &path) {
-	if (kind == u"Image"_q || kind == u"Sticker"_q || kind == u"Gif"_q) {
+		const QString &path,
+		const QString &name = QString()) {
+	if (LooksLikeGif(kind, mime, path, name)
+		|| LooksLikeSticker(kind, mime, path, name)) {
+		return false;
+	}
+	if (kind == u"Image"_q) {
 		return true;
 	}
 	if (mime.startsWith(u"image/"_q, Qt::CaseInsensitive)) {
@@ -277,7 +371,6 @@ QHash<QString, PendingUpload> PendingUploads;
 		|| lower.endsWith(u".jpeg"_q)
 		|| lower.endsWith(u".png"_q)
 		|| lower.endsWith(u".webp"_q)
-		|| lower.endsWith(u".gif"_q)
 		|| lower.endsWith(u".bmp"_q);
 }
 
@@ -311,8 +404,10 @@ QHash<QString, PendingUpload> PendingUploads;
 	return lower.endsWith(u".ogg"_q)
 		|| lower.endsWith(u".oga"_q)
 		|| lower.endsWith(u".opus"_q)
+		|| lower.endsWith(u".aac"_q)
 		|| lower.endsWith(u".m4a"_q)
-		|| lower.endsWith(u".mp3"_q);
+		|| lower.endsWith(u".mp3"_q)
+		|| lower.endsWith(u".wav"_q);
 }
 
 [[nodiscard]] QString VoiceMime(const QString &mime, const QString &path) {
@@ -325,6 +420,12 @@ QHash<QString, PendingUpload> PendingUploads;
 	}
 	if (lower.endsWith(u".m4a"_q)) {
 		return u"audio/mp4"_q;
+	}
+	if (lower.endsWith(u".aac"_q)) {
+		return u"audio/aac"_q;
+	}
+	if (lower.endsWith(u".wav"_q)) {
+		return u"audio/wav"_q;
 	}
 	return u"audio/ogg"_q;
 }
@@ -418,6 +519,28 @@ QHash<QString, PendingUpload> PendingUploads;
 		? std::max(1, (durationMs + 999) / 1000)
 		: 0;
 	auto fileName = name.isEmpty() ? QFileInfo(path).fileName() : name;
+	const auto voiceMime = VoiceMime(mime, path);
+	const auto lowerFile = fileName.toLower();
+	const auto hasAudioExt = lowerFile.endsWith(u".ogg"_q)
+		|| lowerFile.endsWith(u".opus"_q)
+		|| lowerFile.endsWith(u".aac"_q)
+		|| lowerFile.endsWith(u".m4a"_q)
+		|| lowerFile.endsWith(u".mp3"_q)
+		|| lowerFile.endsWith(u".wav"_q)
+		|| lowerFile.endsWith(u".flac"_q)
+		|| lowerFile.endsWith(u".amr"_q);
+	if (!hasAudioExt) {
+		const auto ext = voiceMime.contains(u"mpeg"_q)
+			? u".mp3"_q
+			: voiceMime.contains(u"mp4"_q)
+			? u".m4a"_q
+			: voiceMime.contains(u"aac"_q)
+			? u".aac"_q
+			: voiceMime.contains(u"wav"_q)
+			? u".wav"_q
+			: u".ogg"_q;
+		fileName = (fileName.isEmpty() ? u"voice"_q : QFileInfo(fileName).completeBaseName()) + ext;
+	}
 	auto attributes = QVector<MTPDocumentAttribute>();
 	attributes.push_back(MTP_documentAttributeAudio(
 		MTP_flags(MTPDdocumentAttributeAudio::Flag::f_voice),
@@ -436,7 +559,7 @@ QHash<QString, PendingUpload> PendingUploads;
 			MTP_long(1),
 			MTP_bytes(QByteArray()),
 			MTP_int(date),
-			MTP_string(VoiceMime(mime, path)),
+			MTP_string(voiceMime),
 			MTP_long(bytes > 0 ? bytes : QFileInfo(path).size()),
 			MTPVector<MTPPhotoSize>(),
 			MTPVector<MTPVideoSize>(),
@@ -457,10 +580,14 @@ QHash<QString, PendingUpload> PendingUploads;
 		const MTPMessageMedia &media = MTP_messageMediaEmpty(),
 		const MTPMessageReactions &reactions = MTPMessageReactions(),
 		int replyId = 0,
-		const QString &quoteText = QString()) {
+		const QString &quoteText = QString(),
+		bool edited = false) {
 	auto flags = MTPDmessage::Flags(MTPDmessage::Flag::f_from_id);
 	if (out) {
 		flags |= MTPDmessage::Flag::f_out;
+	}
+	if (edited) {
+		flags |= MTPDmessage::Flag::f_edit_date;
 	}
 	if (media.type() != mtpc_messageMediaEmpty) {
 		flags |= MTPDmessage::Flag::f_media;
@@ -513,7 +640,7 @@ QHash<QString, PendingUpload> PendingUploads;
 		MTPint(), // views
 		MTPint(), // forwards
 		MTPMessageReplies(),
-		MTPint(), // edit_date
+		edited ? MTP_int(date) : MTPint(), // edit_date
 		MTPstring(), // post_author
 		MTPlong(), // grouped_id
 		reactions,
@@ -610,7 +737,20 @@ QHash<QString, PendingUpload> PendingUploads;
 	const auto path = data.value(u"file"_q).toString();
 	const auto mime = data.value(u"fileMime"_q).toString();
 	auto media = MTPMessageMedia(MTP_messageMediaEmpty());
-	if (!path.isEmpty()
+	if (kind == u"Webxdc"_q) {
+		const auto info = WebxdcInfos.value(id);
+		const auto iconPath = WebxdcIcons.value(id);
+		text = FormatWebxdcCardText(info, data.value(u"fileName"_q).toString(), text);
+		if (!iconPath.isEmpty() && QFileInfo::exists(iconPath)) {
+			media = MakePhotoMedia(
+				id,
+				iconPath,
+				128,
+				128,
+				QFileInfo(iconPath).size(),
+				date);
+		}
+	} else if (!path.isEmpty()
 		&& QFileInfo::exists(path)
 		&& LooksLikeImage(kind, mime, path)) {
 		media = MakePhotoMedia(
@@ -660,7 +800,8 @@ QHash<QString, PendingUpload> PendingUploads;
 		media,
 		ReactionsFromJson(data),
 		replyId,
-		quoteText);
+		quoteText,
+		data.value(u"isEdited"_q).toBool());
 }
 
 [[nodiscard]] MTPDialog MakeDialog(
@@ -669,10 +810,14 @@ QHash<QString, PendingUpload> PendingUploads;
 		int unread,
 		int firstUnread,
 		bool pinned,
-		bool muted) {
+		bool muted,
+		bool archived = false) {
 	auto flags = MTPDdialog::Flags(0);
 	if (pinned) {
 		flags |= MTPDdialog::Flag::f_pinned;
+	}
+	if (archived) {
+		flags |= MTPDdialog::Flag::f_folder_id;
 	}
 	// The unread snapshot can race a read/deletion, or its lookup can fail.
 	// Keep a real history anchor instead of inventing message ID 1.
@@ -706,7 +851,7 @@ QHash<QString, PendingUpload> PendingUploads;
 			MTPNotificationSound()),
 		MTPint(), // pts
 		MTPDraftMessage(),
-		MTPint(), // folder_id
+		archived ? MTP_int(Data::Folder::kId) : MTPint(), // folder_id
 		MTPint()); // ttl_period
 }
 
@@ -868,6 +1013,7 @@ public:
 		});
 	}
 	~Bridge() {
+		CloseWebxdcForAccount(_accountId);
 		_accountScope.invalidate();
 		_backups.reset();
 		if (GlobalBridge == this) {
@@ -877,6 +1023,9 @@ public:
 			GlobalSelfAvatarColor = QColor();
 			CoreMessages.clear();
 			CoreReadReceipts.clear();
+			WebxdcInfos.clear();
+			WebxdcIcons.clear();
+			WebxdcFetching.clear();
 			CoreChatTypes.clear();
 		}
 	}
@@ -939,7 +1088,108 @@ public:
 			});
 	}
 
+	void ensureSelfChat(Fn<void(int)> done = nullptr) {
+		if (_selfChat > 0) {
+			if (done) done(_selfChat);
+			return;
+		}
+		const auto guard = _alive;
+		const auto epoch = _dialogsEpoch;
+		const auto accountId = _accountId;
+		const auto applySelf = [=](int id) {
+			if (guard.expired() || epoch != _dialogsEpoch || accountId != _accountId) {
+				if (done) done(0);
+				return;
+			}
+			if (id > 0) {
+				const auto wasZero = (_selfChat <= 0);
+				_selfChat = id;
+				_permissions->ensure(_accountScope, _accountId, _selfChat);
+				if (wasZero) {
+					ComposerRevision = ComposerRevision.current() + 1;
+				}
+			}
+			if (done) done(_selfChat);
+		};
+		call(u"get_chat_id_by_contact_id"_q, { accountId, 1 }, [=](QJsonObject selfReply) {
+			if (guard.expired() || epoch != _dialogsEpoch || accountId != _accountId) {
+				if (done) done(0);
+				return;
+			}
+			const auto id = HasError(selfReply) ? 0 : selfReply.value(u"result"_q).toInt();
+			if (id > 0) {
+				applySelf(id);
+				return;
+			}
+			call(u"create_chat_by_contact_id"_q, { accountId, 1 }, [=](QJsonObject created) {
+				const auto cid = HasError(created) ? 0 : created.value(u"result"_q).toInt();
+				applySelf(cid);
+			});
+		});
+	}
+
+	void confirmOutgoing(int userId, Fn<void(int, QString)> done) {
+		const auto guard = _alive;
+		const auto epoch = _dialogsEpoch;
+		const auto accountId = _accountId;
+		const auto checkChat = [=](int chat) {
+			if (guard.expired() || epoch != _dialogsEpoch || accountId != _accountId) {
+				done(0, u"Account changed."_q);
+				return;
+			}
+			if (chat <= 0) {
+				done(0, kCoreSendUnknown);
+				return;
+			}
+			if (_permissions->sendable(accountId, chat)) {
+				done(chat, {});
+				return;
+			}
+			if (_permissions->known(accountId, chat) == false
+				|| _permissions->contactRequest(accountId, chat) == true) {
+				done(0, CoreSendUnavailable(
+					_permissions->known(accountId, chat),
+					_permissions->contactRequest(accountId, chat)));
+				return;
+			}
+			_permissions->observe(_accountScope, accountId, chat, [=](std::optional<bool> canSend) {
+				if (guard.expired() || epoch != _dialogsEpoch || accountId != _accountId) {
+					done(0, u"Account changed."_q);
+					return;
+				}
+				if (_permissions->sendable(accountId, chat)) {
+					done(chat, {});
+					return;
+				}
+				if (userId == kSelfUserId
+					&& chat == _selfChat
+					&& !canSend.has_value()
+					&& _permissions->contactRequest(accountId, chat) != true) {
+					done(chat, {});
+					return;
+				}
+				done(0, CoreSendUnavailable(
+					canSend,
+					_permissions->contactRequest(accountId, chat)));
+			});
+		};
+		const auto chat = chatForPeerUser(userId);
+		if (chat <= 0 && userId == kSelfUserId) {
+			ensureSelfChat(checkChat);
+		} else {
+			checkChat(chat);
+		}
+	}
+
 	void watchComposerChat(int userId) {
+		if (userId == kSelfUserId && _selfChat <= 0) {
+			ensureSelfChat([=](int resolved) {
+				if (resolved > 0) {
+					watchComposerChat(kSelfUserId);
+				}
+			});
+			return;
+		}
 		const auto chat = (userId > 0) ? chatForPeerUser(userId) : 0;
 		const auto changed = (_permissionFocus != chat);
 		_permissionFocus = chat;
@@ -1064,7 +1314,11 @@ public:
 	QString outgoingDenied(int userId) {
 		const auto chat = chatForPeerUser(userId);
 		if (_permissions->sendable(_accountId, chat)) return {};
-		_permissions->observe(_accountScope, _accountId, chat);
+		if (userId == kSelfUserId && chat <= 0) {
+			ensureSelfChat();
+		} else {
+			_permissions->observe(_accountScope, _accountId, chat);
+		}
 		return CoreSendUnavailable(
 			_permissions->known(_accountId, chat),
 			_permissions->contactRequest(_accountId, chat));
@@ -1315,35 +1569,37 @@ public:
 	}
 
 	void checkNewAttachmentBatch(int userId, Fn<void(QString)> done) {
-		if (const auto error = outgoingDenied(userId); !error.isEmpty()) {
-			done(error);
-			return;
-		}
-		const auto preparation = beginPreparedSend(userId);
-		if (!preparation) { done(u"Wait for the current compose operation before adding a batch."_q); return; }
-		const auto account = _accountId;
-		const auto chat = chatForPeerUser(userId);
 		const auto guard = _alive;
 		const auto current = _accountScope.guard();
-		const auto finish = [=](QString error) {
-			preparation->owned = true;
-			preparation->finished = true;
-			done(std::move(error));
-			ComposerRevision = ComposerRevision.current() + 1;
-		};
-		_queues->load(account, chat, [=](ComposeQueue queue, QString error) {
+		confirmOutgoing(userId, [=](int chat, QString error) {
 			if (guard.expired() || !current()) return;
-			if (!error.isEmpty() || !queue.entries.empty()) {
-				finish(error.isEmpty() ? u"Review the saved message queue before adding another batch."_q : error);
+			if (!error.isEmpty() || chat <= 0) {
+				done(error.isEmpty() ? kCoreSendUnknown : error);
 				return;
 			}
-			_drafts->settle(account, chat, [=](QString error) {
+			const auto preparation = beginPreparedSend(userId);
+			if (!preparation) { done(u"Wait for the current compose operation before adding a batch."_q); return; }
+			const auto account = _accountId;
+			const auto finish = [=](QString err) {
+				preparation->owned = true;
+				preparation->finished = true;
+				done(std::move(err));
+				ComposerRevision = ComposerRevision.current() + 1;
+			};
+			_queues->load(account, chat, [=](ComposeQueue queue, QString err) {
 				if (guard.expired() || !current()) return;
-				if (!error.isEmpty()) { finish(error); return; }
-				_drafts->reload(account, chat, [=](ComposeDraft draft, QString error) {
+				if (!err.isEmpty() || !queue.entries.empty()) {
+					finish(err.isEmpty() ? u"Review the saved message queue before adding another batch."_q : err);
+					return;
+				}
+				_drafts->settle(account, chat, [=](QString err) {
 					if (guard.expired() || !current()) return;
-					finish(!error.isEmpty() ? error : !draft.file.isEmpty()
-						? u"Review the saved attachment before adding another batch."_q : QString());
+					if (!err.isEmpty()) { finish(err); return; }
+					_drafts->reload(account, chat, [=](ComposeDraft draft, QString err) {
+						if (guard.expired() || !current()) return;
+						finish(!err.isEmpty() ? err : !draft.file.isEmpty()
+							? u"Review the saved attachment before adding another batch."_q : QString());
+					});
 				});
 			});
 		});
@@ -1515,37 +1771,52 @@ public:
 
 	void sendComposerDraft(int userId, ComposeDraft draft, Fn<void(bool)> done) {
 		if (!composerWritable(userId)) return;
-		if (const auto error = outgoingDenied(userId); !error.isEmpty()) {
-			reportError(error);
-			if (done) done(false);
-			return;
-		}
 		const auto account = _accountId;
-		const auto chat = chatForPeerUser(userId);
 		const auto epoch = _dialogsEpoch;
 		const auto guard = _alive;
-		const auto completed = [=](int id, QString error) {
+		confirmOutgoing(userId, [=, draft = std::move(draft)](int chat, QString error) mutable {
 			if (guard.expired()) return;
-			if (!error.isEmpty()) reportError(error);
-			if (account == _accountId) {
-				if (id > 0) {
-					if (const auto history = _session->data().historyLoaded(peerFromUser(UserId(userId)))) {
-						history->clearLocalDraft({}, {});
-						history->clearCloudDraft({}, {});
-						history->applyCloudDraft({}, {});
+			if (!error.isEmpty() || chat <= 0) {
+				reportError(error.isEmpty() ? kCoreSendUnknown : error);
+				if (epoch == _dialogsEpoch && done) done(false);
+				return;
+			}
+			const auto completed = [=](int id, QString sendError) {
+				if (guard.expired()) return;
+				LOG(("Delta: sendComposer user=%1 chat=%2 id=%3 err=%4")
+					.arg(userId)
+					.arg(chat)
+					.arg(id)
+					.arg(sendError.isEmpty() ? 0 : 1));
+				if (!sendError.isEmpty()) reportError(sendError);
+				if (account == _accountId) {
+					if (id > 0) {
+						if (const auto history = _session->data().historyLoaded(peerFromUser(UserId(userId)))) {
+							history->clearLocalDraft({}, {});
+							history->clearCloudDraft({}, {});
+							history->applyCloudDraft({}, {});
+						}
+						if (!_deletedMessages.contains(id)) {
+							addSentMessage(chat, id, [=] {
+								if (!guard.expired() && epoch == _dialogsEpoch && done) {
+									done(true);
+								}
+							});
+							ComposerRevision = ComposerRevision.current() + 1;
+							return;
+						}
 					}
-					if (!_deletedMessages.contains(id)) addIncoming(chat, id);
+					if (epoch == _dialogsEpoch && done) done(id > 0);
 				}
-				if (epoch == _dialogsEpoch && done) done(id > 0);
+				ComposerRevision = ComposerRevision.current() + 1;
+			};
+			if (draft.file.isEmpty()) {
+				_drafts->sendText(account, chat, draft.text, draft.quotedMessageId, completed);
+			} else {
+				_drafts->sendAttachment(account, chat, std::move(draft), completed);
 			}
 			ComposerRevision = ComposerRevision.current() + 1;
-		};
-		if (draft.file.isEmpty()) {
-			_drafts->sendText(account, chat, draft.text, draft.quotedMessageId, completed);
-		} else {
-			_drafts->sendAttachment(account, chat, std::move(draft), completed);
-		}
-		ComposerRevision = ComposerRevision.current() + 1;
+		});
 	}
 
 	void discardDraftAttachment(int userId, const QString &file, Fn<void(bool)> done) {
@@ -1584,9 +1855,12 @@ public:
 					GlobalSelfAddress = reply.value(u"result"_q).toString();
 				}
 			});
+		ensureSelfChat();
 		loadDialogs();
 		loadSelfAvatar();
+		loadSelfBio();
 		refreshConnectivity();
+		refreshCachedProfiles();
 		pump();
 	}
 
@@ -1618,6 +1892,23 @@ public:
 				const auto path = reply.value(u"result"_q).toString();
 				_selfAvatar = path;
 				showSelfAvatar();
+			});
+	}
+
+	void loadSelfBio() {
+		const auto guard = _alive;
+		const auto accountId = _accountId;
+		const auto epoch = _dialogsEpoch;
+		call(
+			u"get_config"_q,
+			{ accountId, u"selfstatus"_q },
+			[=](QJsonObject reply) {
+				if (guard.expired() || accountId != _accountId
+					|| epoch != _dialogsEpoch || HasError(reply)) {
+					return;
+				}
+				_session->user()->setAbout(
+					reply.value(u"result"_q).toString().trimmed());
 			});
 	}
 
@@ -1818,61 +2109,65 @@ public:
 			const QString &text,
 			int quotedId,
 			Fn<void(int, QString)> done) {
-		if (const auto error = outgoingDenied(userId); !error.isEmpty()) {
-			done(0, error);
-			return;
-		}
-		QJsonObject data;
-		data.insert(u"text"_q, text);
-		if (quotedId > 0) {
-			data.insert(u"quotedMessageId"_q, quotedId);
-		}
 		const auto guard = _alive;
 		const auto accountId = _accountId;
-		const auto chatId = chatForPeerUser(userId);
 		const auto epoch = _dialogsEpoch;
-		_rpc->call(
-			u"send_msg"_q,
-			{ accountId, chatId, data },
-			[=](QJsonObject result) {
-				if (guard.expired()) {
-					return;
-				}
-				if (epoch != _dialogsEpoch) {
-					// The view callback belongs to the old profile, but rejected
-					// text still belongs in that profile's Core draft.
-					if (HasError(result) || result.value(u"result"_q).toInt() <= 0) {
-						_drafts->recoverText(accountId, chatId, text, quotedId,
-							[=](ComposeDraft recovered) {
-								if (guard.expired() || accountId != _accountId) return;
-								const auto peerId = peerFromUser(UserId(userId));
-								const auto history = _session->data().historyLoaded(peerId);
-								if (!history) return;
-								auto draft = Data::Draft(
-									TextWithTags{ recovered.text },
-									FullReplyTo{ .messageId = recovered.quotedMessageId > 0
-										? FullMsgId(peerId, MsgId(recovered.quotedMessageId)) : FullMsgId() },
-									SuggestOptions(), MessageCursor(), Data::WebPageDraft());
-								history->createCloudDraft({}, {}, &draft);
-								history->applyCloudDraft({}, {});
-							});
-						reportError(u"An earlier message could not be sent. Check the sending profile's draft."_q);
+		confirmOutgoing(userId, [=](int chatId, QString error) {
+			if (guard.expired()) {
+				return;
+			}
+			if (!error.isEmpty() || chatId <= 0) {
+				done(0, error.isEmpty() ? kCoreSendUnknown : error);
+				return;
+			}
+			QJsonObject data;
+			data.insert(u"text"_q, text);
+			if (quotedId > 0) {
+				data.insert(u"quotedMessageId"_q, quotedId);
+			}
+			_rpc->call(
+				u"send_msg"_q,
+				{ accountId, chatId, data },
+				[=](QJsonObject result) {
+					if (guard.expired()) {
+						return;
 					}
-					return;
-				}
-				if (HasError(result)) {
-					done(0, ErrorText(result));
-					return;
-				}
-				const auto id = result.value(u"result"_q).toInt();
-				if (!_deletedMessages.contains(id) && !CoreMessages.contains(id)) {
-					CoreMessages.insert(id, QJsonObject{{ u"state"_q, 20 }});
-				}
-				done(id, QString());
-				if (!_deletedMessages.contains(id)) {
-					addIncoming(chatForPeerUser(userId), id);
-				}
-			});
+					if (epoch != _dialogsEpoch) {
+						// The view callback belongs to the old profile, but rejected
+						// text still belongs in that profile's Core draft.
+						if (HasError(result) || result.value(u"result"_q).toInt() <= 0) {
+							_drafts->recoverText(accountId, chatId, text, quotedId,
+								[=](ComposeDraft recovered) {
+									if (guard.expired() || accountId != _accountId) return;
+									const auto peerId = peerFromUser(UserId(userId));
+									const auto history = _session->data().historyLoaded(peerId);
+									if (!history) return;
+									auto draft = Data::Draft(
+										TextWithTags{ recovered.text },
+										FullReplyTo{ .messageId = recovered.quotedMessageId > 0
+											? FullMsgId(peerId, MsgId(recovered.quotedMessageId)) : FullMsgId() },
+										SuggestOptions(), MessageCursor(), Data::WebPageDraft());
+									history->createCloudDraft({}, {}, &draft);
+									history->applyCloudDraft({}, {});
+								});
+							reportError(u"An earlier message could not be sent. Check the sending profile's draft."_q);
+						}
+						return;
+					}
+					if (HasError(result)) {
+						done(0, ErrorText(result));
+						return;
+					}
+					const auto id = result.value(u"result"_q).toInt();
+					if (!_deletedMessages.contains(id) && !CoreMessages.contains(id)) {
+						CoreMessages.insert(id, QJsonObject{{ u"state"_q, 20 }});
+					}
+					done(id, QString());
+					if (!_deletedMessages.contains(id)) {
+						addIncoming(chatId, id);
+					}
+				});
+		});
 	}
 
 	void sendFile(
@@ -1883,43 +2178,48 @@ public:
 			int quotedId,
 			Fn<void(int, QString)> done,
 			const QString &filename = {}) {
-		if (const auto error = outgoingDenied(userId); !error.isEmpty()) {
-			done(0, error);
-			return;
-		}
-		QJsonObject data;
-		if (!caption.isEmpty()) {
-			data.insert(u"text"_q, caption);
-		}
-		if (quotedId > 0) {
-			data.insert(u"quotedMessageId"_q, quotedId);
-		}
-		data.insert(u"file"_q, path);
-		if (!filename.isEmpty()) data.insert(u"filename"_q, filename);
-		if (!viewType.isEmpty()) {
-			data.insert(u"viewtype"_q, viewType);
-		}
 		const auto guard = _alive;
-		call(
-			u"send_msg"_q,
-			{ _accountId, chatForPeerUser(userId), data },
-			[=](QJsonObject result) {
-				if (guard.expired()) {
-					return;
-				}
-				if (HasError(result)) {
-					done(0, ErrorText(result));
-					return;
-				}
-				const auto id = result.value(u"result"_q).toInt();
-				if (!_deletedMessages.contains(id) && !CoreMessages.contains(id)) {
-					CoreMessages.insert(id, QJsonObject{{ u"state"_q, 20 }});
-				}
-				done(id, QString());
-				if (!_deletedMessages.contains(id)) {
-					addIncoming(chatForPeerUser(userId), id);
-				}
-			});
+		confirmOutgoing(userId, [=](int chatId, QString error) {
+			if (guard.expired()) {
+				return;
+			}
+			if (!error.isEmpty() || chatId <= 0) {
+				done(0, error.isEmpty() ? kCoreSendUnknown : error);
+				return;
+			}
+			QJsonObject data;
+			if (!caption.isEmpty()) {
+				data.insert(u"text"_q, caption);
+			}
+			if (quotedId > 0) {
+				data.insert(u"quotedMessageId"_q, quotedId);
+			}
+			data.insert(u"file"_q, path);
+			if (!filename.isEmpty()) data.insert(u"filename"_q, filename);
+			if (!viewType.isEmpty()) {
+				data.insert(u"viewtype"_q, viewType);
+			}
+			call(
+				u"send_msg"_q,
+				{ _accountId, chatId, data },
+				[=](QJsonObject result) {
+					if (guard.expired()) {
+						return;
+					}
+					if (HasError(result)) {
+						done(0, ErrorText(result));
+						return;
+					}
+					const auto id = result.value(u"result"_q).toInt();
+					if (!_deletedMessages.contains(id) && !CoreMessages.contains(id)) {
+						CoreMessages.insert(id, QJsonObject{{ u"state"_q, 20 }});
+					}
+					done(id, QString());
+					if (!_deletedMessages.contains(id)) {
+						addIncoming(chatId, id);
+					}
+				});
+		});
 	}
 
 	void sendReaction(int messageId, const QJsonArray &reactions) {
@@ -2018,6 +2318,27 @@ public:
 			});
 	}
 
+	void setChatPinned(
+			bool self,
+			int userId,
+			bool pinned,
+			Fn<void(QString)> done) {
+		const auto guard = _alive;
+		const auto id = self ? kSelfUserId : userId;
+		call(
+			u"set_chat_visibility"_q,
+			{
+				_accountId,
+				chatForPeerUser(id),
+				pinned ? u"Pinned"_q : u"Normal"_q,
+			},
+			[=](QJsonObject reply) {
+				if (!guard.expired() && done) {
+					done(HasError(reply) ? ErrorText(reply) : QString());
+				}
+			});
+	}
+
 	void editMessageText(int messageId, const QString &text, Fn<void(QString)> done) {
 		const auto guard = _alive;
 		call(
@@ -2079,6 +2400,7 @@ public:
 							_selfAvatar = savedPath;
 							showSelfAvatar();
 						}
+						refreshCachedProfiles();
 						done(QString());
 					});
 			});
@@ -2258,6 +2580,9 @@ public:
 						if (guard.expired()) {
 							return;
 						}
+						if (!HasError(reply)) {
+							refreshCachedProfiles();
+						}
 						finish(HasError(reply) ? ErrorText(reply) : QString());
 					});
 			};
@@ -2296,11 +2621,30 @@ public:
 				u"set_accounts_order"_q,
 				QJsonArray{ QJsonValue(order) },
 				[=](QJsonObject reply) {
-					if (!guard.expired() && done) {
-						done(HasError(reply) ? ErrorText(reply) : QString());
+					if (!guard.expired()) {
+						if (!HasError(reply)) {
+							refreshCachedProfiles();
+						}
+						if (done) {
+							done(HasError(reply) ? ErrorText(reply) : QString());
+						}
 					}
 				});
 		});
+	}
+
+	[[nodiscard]] QJsonArray cachedProfiles() const {
+		auto result = QJsonArray();
+		for (const auto &value : _cachedProfiles) {
+			auto account = value.toObject();
+			account.insert(u"selected"_q, account.value(u"id"_q).toInt() == _accountId);
+			result.append(account);
+		}
+		return result;
+	}
+
+	void refreshCachedProfiles() {
+		listProfiles(nullptr);
 	}
 
 	void listProfiles(Fn<void(QJsonArray)> done) {
@@ -2316,8 +2660,11 @@ public:
 					account.insert(u"selected"_q, account.value(u"id"_q).toInt() == _accountId);
 					accounts.append(account);
 				}
+				_cachedProfiles = accounts;
 			}
-			done(accounts);
+			if (done) {
+				done(accounts);
+			}
 		});
 	}
 
@@ -2327,7 +2674,8 @@ public:
 		Media::Player::instance()->resetForAccountChange();
 		// Detach the old account's chat and cancel its loading requests first.
 		for (const auto &window : _session->windows()) {
-			window->hideLayer(anim::type::instant);
+			window->hideLayer(anim::type::normal);
+			window->closeFolder();
 			window->clearSectionStack(Window::SectionShow(
 				Window::SectionShow::Way::ClearStack, anim::type::instant));
 		}
@@ -2342,6 +2690,7 @@ public:
 		_session->topGuestChatBots().resetForAccountChange();
 		AccountViewRevision = AccountViewRevision.current() + 1;
 		ComposerRevision = ComposerRevision.current() + 1;
+		CloseWebxdcForAccount(_accountId);
 		_session->data().histories().resetBackendRequests();
 		++_selfAvatarRevision;
 		_deletedMessages.clear();
@@ -2357,6 +2706,7 @@ public:
 		GlobalSelfAvatarColor = QColor();
 		GlobalSystemUsers.clear();
 		PeerSubtitles.clear();
+		GroupMemberCounts.clear();
 		ChannelInfos.clear();
 		ChannelViews.clear();
 		SharedContacts.clear();
@@ -2366,6 +2716,9 @@ public:
 		SenderContacts.clear();
 		CoreMessages.clear();
 		CoreReadReceipts.clear();
+		WebxdcInfos.clear();
+		WebxdcIcons.clear();
+		WebxdcFetching.clear();
 		PhotoFiles.clear();
 		DocumentFiles.clear();
 		AvatarFiles.clear();
@@ -2377,10 +2730,12 @@ public:
 			users.push_back(user);
 		});
 		for (const auto &user : users) {
+			user->setAbout(QString());
 			if (const auto history = _session->data().historyLoaded(user)) {
 				const auto pending = history->clientSideMessages();
 				for (const auto item : pending) item->destroy();
 				history->clearDrafts();
+				history->clearFolder();
 			}
 			_session->data().deleteConversationLocally(user);
 		}
@@ -2397,8 +2752,19 @@ public:
 		for (const auto &entry : entries) {
 			_session->data().removeChatListEntry(entry);
 		}
+		if (const auto archive = _session->data().folderLoaded(Data::Folder::kId)) {
+			auto archivedEntries = std::vector<not_null<Dialogs::Entry*>>();
+			for (const auto &row : archive->chatsList()->indexed()->all()) {
+				archivedEntries.push_back(row->entry());
+			}
+			for (const auto &entry : archivedEntries) {
+				_session->data().removeChatListEntry(entry);
+			}
+			archive->chatsList()->clear();
+			archive->chatsList()->setLoaded(true);
+		}
 		_session->data().chatsList()->clear();
-		_session->data().chatsList()->setLoaded(false);
+		_session->data().chatsList()->setLoaded(true);
 	}
 
 	[[nodiscard]] MTPUser selfUser() const {
@@ -2435,13 +2801,14 @@ public:
 			GlobalSelfAddress.clear();
 			_connectivity = 0;
 			refreshConnectivity();
+			loadDialogs();
 			const auto epoch = _dialogsEpoch;
 			struct Self {
 				QString name;
 				QString avatar;
 				QColor color;
 				QString error;
-				int left = 5;
+				int left = 6;
 			};
 			const auto self = std::make_shared<Self>();
 			const auto finish = [=] {
@@ -2453,11 +2820,15 @@ public:
 				_selfAvatar = self->avatar;
 				GlobalSelfAvatarColor = self->color;
 				showSelfAvatar();
-				loadDialogs();
+				loadSelfBio();
+				refreshCachedProfiles();
 				_switching = false;
 				noticeSavedReplies();
 				done(self->error);
 			};
+			ensureSelfChat([=](int) {
+				finish();
+			});
 			call(u"start_io"_q, { accountId }, [=](QJsonObject reply) {
 				if (HasError(reply)) self->error = ErrorText(reply);
 				finish();
@@ -2560,6 +2931,18 @@ public:
 					return;
 				}
 				const auto chatId = reply.value(u"result"_q).toInt();
+				if (channel) {
+					ChannelInfos.insert(chatId, QJsonObject{
+						{ u"chatType"_q, u"OutBroadcast"_q },
+						{ u"name"_q, name },
+						{ u"contactIds"_q, QJsonArray() },
+					});
+					CoreChatTypes.insert(uint64(chatId), CoreChatType::OutBroadcast);
+					ChannelRevision = ChannelRevision.current() + 1;
+				} else {
+					GroupChats.insert(uint64(chatId));
+					CoreChatTypes.insert(uint64(chatId), CoreChatType::Group);
+				}
 				_names.insert(chatId, name);
 				_session->data().processUsers(MTP_vector<MTPUser>(
 					QVector<MTPUser>{ MakeUser(chatId, name, false) }));
@@ -2581,11 +2964,15 @@ public:
 				if (guard.expired()) {
 					return;
 				}
-				if (!HasError(reply) && accountId == _accountId
-					&& key == u"displayname"_q) {
-					_selfName = value;
-					_session->data().processUsers(MTP_vector<MTPUser>(
-						QVector<MTPUser>{ selfUser() }));
+				if (!HasError(reply) && accountId == _accountId) {
+					if (key == u"displayname"_q) {
+						_selfName = value;
+						_session->data().processUsers(MTP_vector<MTPUser>(
+							QVector<MTPUser>{ selfUser() }));
+						refreshCachedProfiles();
+					} else if (key == u"selfstatus"_q) {
+						_session->user()->setAbout(value.trimmed());
+					}
 				}
 				done(HasError(reply) ? ErrorText(reply) : QString());
 			});
@@ -2930,7 +3317,11 @@ public:
 						{ u"name"_q, name },
 						{ u"contactIds"_q, QJsonArray() },
 					});
+					CoreChatTypes.insert(uint64(chatId), CoreChatType::OutBroadcast);
 					ChannelRevision = ChannelRevision.current() + 1;
+				} else {
+					GroupChats.insert(uint64(chatId));
+					CoreChatTypes.insert(uint64(chatId), CoreChatType::Group);
 				}
 				struct Step {
 					std::vector<QString> methods;
@@ -2989,7 +3380,13 @@ public:
 								return;
 							}
 							if (HasError(one)) {
-								if (channel) loadDialogs();
+								if (channel) {
+									loadDialogs();
+								} else {
+									GroupChats.remove(uint64(chatId));
+									CoreChatTypes.remove(uint64(chatId));
+									call(u"delete_chat"_q, { _accountId, chatId }, [](QJsonObject) {});
+								}
 								done(channel ? chatId : 0, ErrorText(one));
 								return;
 							}
@@ -3366,36 +3763,80 @@ private:
 		if (!reader.ok()) {
 			return fail(instance, requestId, u"DELTA_BAD_REQUEST"_q);
 		}
-		auto users = QVector<MTPUser>();
-		auto peers = QVector<MTPPeer>();
-		users.push_back(selfUser());
-		if (query.isEmpty()
-			|| _selfName.contains(query, Qt::CaseInsensitive)
-			|| GlobalSelfAddress.contains(query, Qt::CaseInsensitive)) {
-			peers.push_back(MTP_peerUser(MTP_long(kSelfUserId)));
-		}
-		for (auto i = _names.constBegin(); i != _names.constEnd(); ++i) {
-			const auto userId = peerUserForChat(i.key());
-			if (userId == kSelfUserId) {
-				continue;
-			}
-			if (i.value().contains(query, Qt::CaseInsensitive)) {
-				users.push_back(MakeUser(
-					userId,
-					i.value(),
-					false,
-					_avatars.value(i.key())));
-				peers.push_back(MTP_peerUser(MTP_long(userId)));
-			}
-		}
-		const auto boxed = MTPcontacts_Found(MTP_contacts_found(
-			MTP_vector<MTPPeer>(peers),
-			MTP_vector<MTPPeer>(),
-			MTP_vector<MTPChat>(),
-			MTP_vector<MTPUser>(users)));
-		this->reply(instance, requestId, [=](mtpBuffer &to) {
-			boxed.write(to);
-		});
+		const auto guard = _alive;
+		const auto epoch = _dialogsEpoch;
+		call(
+			u"get_contacts"_q,
+			{ _accountId, 0, query },
+			[=](QJsonObject reply) {
+				if (guard.expired()) {
+					return;
+				}
+				if (epoch != _dialogsEpoch) {
+					return fail(instance, requestId, u"DELTA_ACCOUNT_CHANGED"_q);
+				}
+				auto users = QVector<MTPUser>();
+				auto peers = QVector<MTPPeer>();
+				auto seen = QSet<uint64>();
+				users.push_back(selfUser());
+				if (query.isEmpty()
+					|| _selfName.contains(query, Qt::CaseInsensitive)
+					|| GlobalSelfAddress.contains(query, Qt::CaseInsensitive)) {
+					peers.push_back(MTP_peerUser(MTP_long(kSelfUserId)));
+					seen.insert(uint64(kSelfUserId));
+				}
+				for (auto i = _names.constBegin(); i != _names.constEnd(); ++i) {
+					const auto userId = uint64(peerUserForChat(i.key()));
+					if (userId == uint64(kSelfUserId) || seen.contains(userId)) {
+						continue;
+					}
+					if (i.value().contains(query, Qt::CaseInsensitive)) {
+						users.push_back(MakeUser(
+							userId,
+							i.value(),
+							false,
+							_avatars.value(i.key())));
+						peers.push_back(MTP_peerUser(MTP_long(userId)));
+						seen.insert(userId);
+					}
+				}
+				if (!HasError(reply)) {
+					for (const auto &v : reply.value(u"result"_q).toArray()) {
+						const auto c = v.toObject();
+						const auto cid = c.value(u"id"_q).toInt();
+						if (cid <= 9) continue;
+						const auto userId = kContactUserIdBase + uint64(cid);
+						if (seen.contains(userId)) continue;
+						auto name = c.value(u"displayName"_q).toString().trimmed();
+						const auto addr = c.value(u"address"_q).toString().trimmed();
+						if (name.isEmpty()) name = addr;
+						if (name.isEmpty()) continue;
+						if (!query.isEmpty()
+							&& !name.contains(query, Qt::CaseInsensitive)
+							&& !addr.contains(query, Qt::CaseInsensitive)) {
+							continue;
+						}
+						ContactRow row;
+						row.id = cid;
+						row.name = name;
+						row.address = addr;
+						row.avatar = c.value(u"profileImage"_q).toString();
+						row.lastSeen = c.value(u"lastSeen"_q).toVariant().toLongLong();
+						SenderContacts.insert(userId, row);
+						users.push_back(MakeUser(userId, name, false, row.avatar));
+						peers.push_back(MTP_peerUser(MTP_long(userId)));
+						seen.insert(userId);
+					}
+				}
+				const auto boxed = MTPcontacts_Found(MTP_contacts_found(
+					MTP_vector<MTPPeer>(peers),
+					MTP_vector<MTPPeer>(),
+					MTP_vector<MTPChat>(),
+					MTP_vector<MTPUser>(users)));
+				this->reply(instance, requestId, [=](mtpBuffer &to) {
+					boxed.write(to);
+				});
+			});
 	}
 
 	void answerHistory(
@@ -3410,108 +3851,36 @@ private:
 		if (!reader.ok() || !userId) {
 			return fail(instance, requestId, u"DELTA_BAD_REQUEST"_q);
 		}
-		const auto chatId = chatForPeerUser(userId);
 		const auto guard = _alive;
 		const auto epoch = _dialogsEpoch;
-		_permissions->ensure(_accountScope, _accountId, chatId);
-		const auto loadIds = [=] {
+		const auto runForChat = [=](int chatId) {
+			if (guard.expired()) {
+				return;
+			}
+			if (epoch != _dialogsEpoch) {
+				return fail(instance, requestId, u"DELTA_ACCOUNT_CHANGED"_q);
+			}
+			if (chatId <= 0) {
+				auto users = QVector<MTPUser>();
+				users.push_back(selfUser());
+				const auto boxed = MTPmessages_Messages(MTP_messages_messages(
+					MTP_vector<MTPMessage>(),
+					MTP_vector<MTPForumTopic>(),
+					MTP_vector<MTPChat>(),
+					MTP_vector<MTPUser>(users)));
+				this->reply(instance, requestId, [=](mtpBuffer &to) {
+					boxed.write(to);
+				});
+				return;
+			}
+			_permissions->ensure(_accountScope, _accountId, chatId);
 			call(
-			u"get_message_ids"_q,
-			{ _accountId, chatId, false, false },
-			[=](QJsonObject reply) {
-				if (guard.expired()) {
-					return;
-				}
-				if (epoch != _dialogsEpoch) {
-					return fail(instance, requestId, u"DELTA_ACCOUNT_CHANGED"_q);
-				}
-				if (HasError(reply)) {
-					return fail(instance, requestId, u"DELTA_RPC"_q);
-				}
-				auto ids = std::vector<int>();
-				for (const auto &value : reply.value(u"result"_q).toArray()) {
-					ids.push_back(value.toInt());
-				}
-				const auto page = HistoryPage(std::move(ids), offsetId, addOffset, limit);
-				if (!page) return fail(instance, requestId, u"DELTA_MESSAGE_NOT_FOUND"_q);
-				ids = *page;
-				const auto start = 0;
-				const auto end = int(ids.size());
-				struct State {
-					std::vector<MTPMessage> messages;
-					QString error;
-					int remaining = 0;
-				};
-				const auto state = std::make_shared<State>();
-				const auto count = end - start;
-				state->remaining = count;
-				state->messages.resize(count);
-				const auto finish = [=] {
-					if (!state->error.isEmpty()) {
-						reportError(state->error);
-						return fail(instance, requestId, u"DELTA_HISTORY_FAILED"_q);
+				u"get_basic_chat_info"_q,
+				{ _accountId, chatId },
+				[=](QJsonObject info) {
+					if (guard.expired() || epoch != _dialogsEpoch || HasError(info)) {
+						return;
 					}
-					auto messages = QVector<MTPMessage>();
-					for (auto i = 0; i != count; ++i) {
-						if (!_deletedMessages.contains(ids[start + i])) {
-							messages.push_back(state->messages[i]);
-						}
-					}
-					auto users = QVector<MTPUser>();
-					users.push_back(selfUser());
-					if (userId != kSelfUserId) {
-						users.push_back(MakeUser(
-							userId,
-							_names.value(chatId),
-							false,
-							_avatars.value(chatId)));
-					}
-					const auto boxed = MTPmessages_Messages(MTP_messages_messages(
-						MTP_vector<MTPMessage>(messages),
-						MTP_vector<MTPForumTopic>(),
-						MTP_vector<MTPChat>(),
-						MTP_vector<MTPUser>(users)));
-					this->reply(instance, requestId, [=](mtpBuffer &to) {
-						boxed.write(to);
-					});
-				};
-				if (!count) {
-					return finish();
-				}
-				for (auto i = 0; i != count; ++i) {
-					fetchMessage(
-						ids[start + i],
-						[=](QJsonObject one) {
-							if (guard.expired()) {
-								return;
-							}
-							if (epoch != _dialogsEpoch) {
-								return fail(instance, requestId, u"DELTA_ACCOUNT_CHANGED"_q);
-							}
-							if (HasError(one)) {
-								if (!_deletedMessages.contains(ids[start + i])) state->error = ErrorText(one);
-							} else {
-								state->messages[i] = MessageFromJson(
-									userId, one.value(u"result"_q).toObject());
-							}
-							if (--state->remaining == 0) {
-								finish();
-							}
-						});
-				}
-			});
-		};
-		call(
-			u"get_basic_chat_info"_q,
-			{ _accountId, chatId },
-			[=](QJsonObject info) {
-				if (guard.expired()) {
-					return;
-				}
-				if (epoch != _dialogsEpoch) {
-					return fail(instance, requestId, u"DELTA_ACCOUNT_CHANGED"_q);
-				}
-				if (!HasError(info)) {
 					const auto json = info.value(u"result"_q).toObject();
 					if (RememberCoreChat(uint64(chatId), json)) {
 						if (const auto peer = _session->data().peerLoaded(
@@ -3523,9 +3892,162 @@ private:
 									| Data::PeerUpdate::Flag::FullInfo);
 						}
 					}
-				}
-				loadIds();
-			});
+				});
+			call(
+				u"get_message_ids"_q,
+				{ _accountId, chatId, false, false },
+				[=](QJsonObject reply) {
+					if (guard.expired()) {
+						return;
+					}
+					if (epoch != _dialogsEpoch) {
+						return fail(instance, requestId, u"DELTA_ACCOUNT_CHANGED"_q);
+					}
+					if (HasError(reply)) {
+						return fail(instance, requestId, u"DELTA_RPC"_q);
+					}
+					auto rawIds = std::vector<int>();
+					for (const auto &value : reply.value(u"result"_q).toArray()) {
+						const auto id = value.toInt();
+						if (id > 0) {
+							rawIds.push_back(id);
+						}
+					}
+					auto page = HistoryPage(rawIds, offsetId, addOffset, limit);
+					if (!page) {
+						// Treat an absent offset_id as a boundary (strictly older
+						// than offset_id in newest-first order) instead of failing.
+						auto newestFirst = rawIds;
+						std::reverse(newestFirst.begin(), newestFirst.end());
+						auto base = 0;
+						if (offsetId > 0) {
+							base = int(newestFirst.size());
+							for (auto i = 0; i != int(newestFirst.size()); ++i) {
+								if (newestFirst[i] < offsetId) {
+									base = i;
+									break;
+								}
+							}
+						}
+						const auto end = std::clamp(
+							base + addOffset + limit,
+							0,
+							int(newestFirst.size()));
+						const auto start = std::clamp(base + addOffset, 0, end);
+						page = std::vector<int>(
+							newestFirst.begin() + start,
+							newestFirst.begin() + end);
+					}
+					auto ids = page ? *page : std::vector<int>();
+					const auto count = int(ids.size());
+					auto users = QVector<MTPUser>();
+					users.push_back(selfUser());
+					if (userId != kSelfUserId) {
+						users.push_back(MakeUser(
+							userId,
+							_names.value(chatId),
+							false,
+							_avatars.value(chatId)));
+					}
+					if (!count) {
+						LOG(("Delta: answerHistory user=%1 chat=%2 off=%3 add=%4 lim=%5 raw=%6 sel=0 built=0")
+							.arg(userId)
+							.arg(chatId)
+							.arg(offsetId)
+							.arg(addOffset)
+							.arg(limit)
+							.arg(int(rawIds.size())));
+						const auto boxed = MTPmessages_Messages(MTP_messages_messages(
+							MTP_vector<MTPMessage>(),
+							MTP_vector<MTPForumTopic>(),
+							MTP_vector<MTPChat>(),
+							MTP_vector<MTPUser>(users)));
+						this->reply(instance, requestId, [=](mtpBuffer &to) {
+							boxed.write(to);
+						});
+						return;
+					}
+					QJsonArray batchIds;
+					for (auto i = 0; i != count; ++i) {
+						batchIds.append(ids[i]);
+					}
+					const auto accountId = _accountId;
+					call(
+						u"get_messages"_q,
+						{ accountId, batchIds },
+						[=](QJsonObject batchReply) {
+							if (guard.expired()) {
+								return;
+							}
+							if (epoch != _dialogsEpoch) {
+								return fail(instance, requestId, u"DELTA_ACCOUNT_CHANGED"_q);
+							}
+							if (HasError(batchReply)) {
+								reportError(ErrorText(batchReply));
+								return fail(instance, requestId, u"DELTA_HISTORY_FAILED"_q);
+							}
+							const auto map = batchReply.value(u"result"_q).toObject();
+							const auto isOutBroadcast =
+								(ChannelInfos.value(chatId).value(u"chatType"_q).toString()
+									== u"OutBroadcast"_q);
+							auto messages = QVector<MTPMessage>();
+							messages.reserve(count);
+							for (auto i = 0; i != count; ++i) {
+								const auto msgId = ids[i];
+								if (_deletedMessages.contains(msgId)) {
+									continue;
+								}
+								const auto one = map.value(QString::number(msgId)).toObject();
+								if (one.value(u"kind"_q).toString() != u"message"_q) {
+									continue;
+								}
+								messages.push_back(MessageFromJson(userId, one));
+								if (!one.value(u"isInfo"_q).toBool()
+									&& (isOutBroadcast
+										|| (one.value(u"fromId"_q).toInt() == 1
+											&& one.value(u"state"_q).toInt() >= 26))) {
+									call(u"get_message_read_receipt_count"_q, { accountId, msgId }, [=](QJsonObject cnt) {
+										if (guard.expired() || epoch != _dialogsEpoch || _deletedMessages.contains(msgId)) return;
+										if (!HasError(cnt)) {
+											const auto n = cnt.value(u"result"_q).toInt();
+											CoreReadReceipts.insert(msgId, n);
+											if (isOutBroadcast) {
+												ChannelViews.insert(msgId, n);
+											}
+											if (const auto item = _session->data().message(
+													peerFromUser(UserId(userId)), MsgId(msgId))) {
+												_session->data().requestItemViewRefresh(item);
+											}
+										}
+									});
+								}
+							}
+							LOG(("Delta: answerHistory user=%1 chat=%2 off=%3 add=%4 lim=%5 raw=%6 sel=%7 built=%8")
+								.arg(userId)
+								.arg(chatId)
+								.arg(offsetId)
+								.arg(addOffset)
+								.arg(limit)
+								.arg(int(rawIds.size()))
+								.arg(count)
+								.arg(int(messages.size())));
+							const auto boxed = MTPmessages_Messages(MTP_messages_messages(
+								MTP_vector<MTPMessage>(messages),
+								MTP_vector<MTPForumTopic>(),
+								MTP_vector<MTPChat>(),
+								MTP_vector<MTPUser>(users)));
+							this->reply(instance, requestId, [=](mtpBuffer &to) {
+								boxed.write(to);
+							});
+						});
+				});
+		};
+		const auto chatId = chatForPeerUser(userId);
+		if (chatId <= 0 && userId == kSelfUserId) {
+			ensureSelfChat(runForChat);
+		} else {
+			runForChat(chatId);
+		}
 	}
 
 	void answerSend(
@@ -3568,41 +4090,46 @@ private:
 		if (!reader.ok() || !userId) {
 			return fail(instance, requestId, u"DELTA_BAD_REQUEST"_q);
 		}
-		if (const auto error = outgoingDenied(userId); !error.isEmpty()) {
-			reportError(error);
-			return fail(instance, requestId, u"DELTA_SEND_DENIED"_q);
-		}
-		QJsonObject data;
-		data.insert(u"text"_q, text);
-		if (quotedId > 0) {
-			data.insert(u"quotedMessageId"_q, quotedId);
-		}
 		const auto guard = _alive;
-		call(
-			u"send_msg"_q,
-			{ _accountId, chatForPeerUser(userId), data },
-			[=](QJsonObject result) {
-				if (guard.expired()) {
-					return;
-				}
-				if (HasError(result)) {
-					return fail(instance, requestId, u"DELTA_SEND_FAILED"_q);
-				}
-				const auto id = result.value(u"result"_q).toInt();
-				const auto date = int(QDateTime::currentSecsSinceEpoch());
-				const auto boxed = MTPUpdates(MTP_updateShortSentMessage(
-					MTP_flags(MTPDupdateShortSentMessage::Flag::f_out),
-					MTP_int(id),
-					MTP_int(0),
-					MTP_int(0),
-					MTP_int(date),
-					MTPMessageMedia(),
-					MTPVector<MTPMessageEntity>(),
-					MTPint()));
-				this->reply(instance, requestId, [=](mtpBuffer &to) {
-					boxed.write(to);
+		confirmOutgoing(userId, [=](int chatId, QString error) {
+			if (guard.expired()) {
+				return;
+			}
+			if (!error.isEmpty() || chatId <= 0) {
+				reportError(error.isEmpty() ? kCoreSendUnknown : error);
+				return fail(instance, requestId, u"DELTA_SEND_DENIED"_q);
+			}
+			QJsonObject data;
+			data.insert(u"text"_q, text);
+			if (quotedId > 0) {
+				data.insert(u"quotedMessageId"_q, quotedId);
+			}
+			call(
+				u"send_msg"_q,
+				{ _accountId, chatId, data },
+				[=](QJsonObject result) {
+					if (guard.expired()) {
+						return;
+					}
+					if (HasError(result)) {
+						return fail(instance, requestId, u"DELTA_SEND_FAILED"_q);
+					}
+					const auto id = result.value(u"result"_q).toInt();
+					const auto date = int(QDateTime::currentSecsSinceEpoch());
+					const auto boxed = MTPUpdates(MTP_updateShortSentMessage(
+						MTP_flags(MTPDupdateShortSentMessage::Flag::f_out),
+						MTP_int(id),
+						MTP_int(0),
+						MTP_int(0),
+						MTP_int(date),
+						MTPMessageMedia(),
+						MTPVector<MTPMessageEntity>(),
+						MTPint()));
+					this->reply(instance, requestId, [=](mtpBuffer &to) {
+						boxed.write(to);
+					});
 				});
-			});
+		});
 	}
 
 	void answerRead(
@@ -3614,56 +4141,76 @@ private:
 		if (!reader.ok() || !userId) {
 			return fail(instance, requestId, u"DELTA_BAD_REQUEST"_q);
 		}
-		const auto chatId = chatForPeerUser(userId);
 		const auto guard = _alive;
 		const auto accountId = _accountId;
 		const auto epoch = _dialogsEpoch;
-		call(
-			u"get_message_ids"_q,
-			{ accountId, chatId, false, false },
-			[=](QJsonObject reply) {
-				if (guard.expired()) {
-					return;
-				}
-				if (epoch != _dialogsEpoch) {
-					return fail(instance, requestId, u"DELTA_ACCOUNT_CHANGED"_q);
-				}
-				if (HasError(reply)) {
-					reportError(ErrorText(reply));
-					return fail(instance, requestId, u"DELTA_READ_FAILED"_q);
-				}
-				auto seen = QJsonArray();
-				auto found = (maxId <= 0);
-				for (const auto &value : reply.value(u"result"_q).toArray()) {
-					seen.append(value);
-					if (maxId > 0 && value.toInt() == maxId) {
-						found = true;
-						break;
+		const auto runRead = [=](int chatId) {
+			if (guard.expired()) {
+				return;
+			}
+			if (epoch != _dialogsEpoch) {
+				return fail(instance, requestId, u"DELTA_ACCOUNT_CHANGED"_q);
+			}
+			if (chatId <= 0) {
+				const auto boxed = MTPmessages_AffectedMessages(
+					MTP_messages_affectedMessages(MTP_int(0), MTP_int(0)));
+				this->reply(instance, requestId, [=](mtpBuffer &to) { boxed.write(to); });
+				return;
+			}
+			call(
+				u"get_message_ids"_q,
+				{ accountId, chatId, false, false },
+				[=](QJsonObject reply) {
+					if (guard.expired()) {
+						return;
 					}
-				}
-				if (!found) return fail(instance, requestId, u"DELTA_MESSAGE_NOT_FOUND"_q);
-				call(u"markseen_msgs"_q, { accountId, seen }, [=](QJsonObject marked) {
-					if (HasError(marked)) {
-						reportError(ErrorText(marked));
+					if (epoch != _dialogsEpoch) {
+						return fail(instance, requestId, u"DELTA_ACCOUNT_CHANGED"_q);
+					}
+					if (HasError(reply)) {
+						reportError(ErrorText(reply));
 						return fail(instance, requestId, u"DELTA_READ_FAILED"_q);
 					}
-					for (const auto &value : seen) {
-						const auto i = CoreMessages.find(value.toInt());
-						if (i != CoreMessages.end() && i->value(u"fromId"_q).toInt() != 1) {
-							i->insert(u"state"_q, 16);
+					auto seen = QJsonArray();
+					for (const auto &value : reply.value(u"result"_q).toArray()) {
+						const auto id = value.toInt();
+						if (id <= 0) continue;
+						if (maxId <= 0 || id <= maxId) {
+							seen.append(id);
+						}
+						if (maxId > 0 && id == maxId) {
+							break;
 						}
 					}
-					call(u"marknoticed_chat"_q, { accountId, chatId }, [=](QJsonObject noticed) {
-						if (HasError(noticed)) {
-							reportError(ErrorText(noticed));
+					call(u"markseen_msgs"_q, { accountId, seen }, [=](QJsonObject marked) {
+						if (HasError(marked)) {
+							reportError(ErrorText(marked));
 							return fail(instance, requestId, u"DELTA_READ_FAILED"_q);
 						}
-						const auto boxed = MTPmessages_AffectedMessages(
-							MTP_messages_affectedMessages(MTP_int(0), MTP_int(0)));
-						this->reply(instance, requestId, [=](mtpBuffer &to) { boxed.write(to); });
+						for (const auto &value : seen) {
+							const auto i = CoreMessages.find(value.toInt());
+							if (i != CoreMessages.end() && i->value(u"fromId"_q).toInt() != 1) {
+								i->insert(u"state"_q, 16);
+							}
+						}
+						call(u"marknoticed_chat"_q, { accountId, chatId }, [=](QJsonObject noticed) {
+							if (HasError(noticed)) {
+								reportError(ErrorText(noticed));
+								return fail(instance, requestId, u"DELTA_READ_FAILED"_q);
+							}
+							const auto boxed = MTPmessages_AffectedMessages(
+								MTP_messages_affectedMessages(MTP_int(0), MTP_int(0)));
+							this->reply(instance, requestId, [=](mtpBuffer &to) { boxed.write(to); });
+						});
 					});
 				});
-			});
+		};
+		const auto chatId = chatForPeerUser(userId);
+		if (chatId <= 0 && userId == kSelfUserId) {
+			ensureSelfChat(runRead);
+		} else {
+			runRead(chatId);
+		}
 	}
 
 	void pump() {
@@ -3696,6 +4243,9 @@ private:
 		_profileActivity->handleEvent(envelope);
 		const auto event = envelope.value(u"event"_q).toObject();
 		const auto kind = event.value(u"kind"_q).toString();
+		if (kind == u"AccountsChanged"_q || kind == u"AccountsItemChanged"_q) {
+			refreshCachedProfiles();
+		}
 		const auto context = envelope.value(u"contextId"_q);
 		if (!context.isUndefined()
 			&& !context.isNull()
@@ -3703,8 +4253,38 @@ private:
 			return;
 		}
 		const auto eventChat = CoreEventChatId(event);
+		if (kind == u"WebxdcStatusUpdate"_q) {
+			const auto msgId = event.value(u"msgId"_q).toInt();
+			const auto serial = event.value(u"statusUpdateSerial"_q).toInt();
+			if (msgId > 0) {
+				NotifyWebxdcStatusUpdate(_accountId, msgId, serial);
+				fetchWebxdcInfo(msgId, true);
+			}
+			return;
+		}
+		if (kind == u"WebxdcRealtimeData"_q) {
+			const auto msgId = event.value(u"msgId"_q).toInt();
+			if (msgId > 0) {
+				NotifyWebxdcRealtimeData(_accountId, msgId, event.value(u"data"_q).toArray());
+			}
+			return;
+		}
+		if (kind == u"WebxdcInstanceDeleted"_q) {
+			const auto msgId = event.value(u"msgId"_q).toInt();
+			if (msgId > 0) {
+				NotifyWebxdcInstanceDeleted(_accountId, msgId);
+				WebxdcInfos.remove(msgId);
+				WebxdcIcons.remove(msgId);
+				WebxdcFetching.remove(msgId);
+			}
+			_reload.start();
+			return;
+		}
 		if (kind == u"ChatDeleted"_q) {
-			if (eventChat > 0) _permissions->forget(_accountId, eventChat);
+			if (eventChat > 0) {
+				_permissions->forget(_accountId, eventChat);
+				NotifyWebxdcChatDeleted(_accountId, eventChat);
+			}
 		} else if (kind == u"ChatModified"_q
 			|| kind == u"IncomingMsg"_q
 			|| kind == u"MsgsChanged"_q
@@ -3725,6 +4305,10 @@ private:
 			|| (kind == u"ConfigSynced"_q
 				&& event.value(u"key"_q).toString() == u"selfavatar"_q)) {
 			loadSelfAvatar();
+			refreshCachedProfiles();
+		} else if (kind == u"ConfigSynced"_q
+			&& event.value(u"key"_q).toString() == u"displayname"_q) {
+			refreshCachedProfiles();
 		}
 		if (kind == u"MsgDeleted"_q) {
 			const auto chatId = event.value(u"chatId"_q).toInt();
@@ -3767,10 +4351,262 @@ private:
 		}
 	}
 
+public:
+	void fetchWebxdcInfo(int msgId, bool force = false) {
+		if (msgId <= 0 || (!force && (WebxdcInfos.contains(msgId) || WebxdcFetching.contains(msgId)))) {
+			return;
+		}
+		WebxdcFetching.insert(msgId);
+		const auto guard = _alive;
+		const auto epoch = _dialogsEpoch;
+		const auto accountId = _accountId;
+		call(
+			u"get_webxdc_info"_q,
+			{ accountId, msgId },
+			[=](QJsonObject reply) {
+				WebxdcFetching.remove(msgId);
+				if (guard.expired() || epoch != _dialogsEpoch || HasError(reply)) {
+					return;
+				}
+				const auto info = reply.value(u"result"_q).toObject();
+				WebxdcInfos.insert(msgId, info);
+				const auto refreshItem = [=] {
+					const auto data = CoreMessages.value(msgId);
+					const auto chatId = data.value(u"chatId"_q).toInt();
+					if (chatId <= 0) return;
+					const auto userId = peerUserForChat(chatId);
+					const auto peerId = peerFromUser(UserId(userId));
+					if (const auto item = _session->data().message(peerId, MsgId(msgId))) {
+						item->setText(TextWithEntities{
+							FormatWebxdcCardText(
+								info,
+								data.value(u"fileName"_q).toString(),
+								data.value(u"text"_q).toString()),
+						});
+						item->invalidateChatListEntry();
+						_session->data().notifyItemDataChange(item);
+						_session->data().requestItemViewRefresh(item);
+						_session->data().sendHistoryChangeNotifications();
+					}
+				};
+				refreshItem();
+				const auto iconName = info.value(u"icon"_q).toString();
+				if (!iconName.isEmpty() && !WebxdcIcons.contains(msgId)) {
+					call(
+						u"get_webxdc_blob"_q,
+						{ accountId, msgId, iconName },
+						[=](QJsonObject blobReply) {
+							if (guard.expired() || epoch != _dialogsEpoch || HasError(blobReply)) {
+								return;
+							}
+							const auto raw = QByteArray::fromBase64(
+								blobReply.value(u"result"_q).toString().toLatin1());
+							if (raw.isEmpty() || raw.size() > 1024 * 1024) {
+								return;
+							}
+							const auto ext = QFileInfo(iconName).suffix().toLower();
+							const auto iconPath = QDir::tempPath()
+								+ u"/deltagram-webxdc-icon-%1-%2.%3"_q
+									.arg(accountId)
+									.arg(msgId)
+									.arg(ext.isEmpty() ? u"png"_q : ext);
+							QFile f(iconPath);
+							if (f.open(QIODevice::WriteOnly)) {
+								f.write(raw);
+								f.close();
+								WebxdcIcons.insert(msgId, iconPath);
+								const auto data = CoreMessages.value(msgId);
+								const auto chatId = data.value(u"chatId"_q).toInt();
+								if (chatId > 0) {
+									addIncoming(chatId, msgId);
+								}
+							}
+						});
+				}
+			});
+	}
+
+private:
+	void addSentMessage(int chatId, int msgId, Fn<void()> done) {
+		const auto userId = peerUserForChat(chatId);
+		const auto peerId = peerFromUser(UserId(userId));
+		const auto guard = _alive;
+		const auto epoch = _dialogsEpoch;
+		fetchMessage(msgId, [=](QJsonObject one) {
+			if (guard.expired() || epoch != _dialogsEpoch) {
+				return;
+			}
+			if (!HasError(one) && !_deletedMessages.contains(msgId)) {
+				const auto data = one.value(u"result"_q).toObject();
+				if (CoreJsonIdMatches(data, uint64(msgId))
+					&& data.value(u"chatId"_q).toInt() == chatId
+					&& data.value(u"state"_q).toInt() != 19) {
+					const auto built = MessageFromJson(userId, data);
+					const auto cachedName = (userId == kSelfUserId)
+						? _selfName
+						: _names.value(chatId);
+					_session->data().processUsers(MTP_vector<MTPUser>(
+						QVector<MTPUser>{ MakeUser(
+							userId,
+							cachedName,
+							userId == kSelfUserId,
+							_avatars.value(chatId)) }));
+					const auto history = _session->data().history(peerId);
+					const auto existing = _session->data().message(peerId, MsgId(msgId));
+					auto branch = 0;
+					if (existing && existing->mainView()) {
+						branch = 1;
+						if (built.type() == mtpc_message) {
+							existing->updateReactions(built.c_message().vreactions());
+							_session->data().updateExistingMessage(built.c_message());
+						}
+						ApplyMessageData(existing);
+						_session->data().notifyItemDataChange(existing);
+						_session->data().requestItemViewRefresh(existing);
+					} else if (history->loadedAtBottom()
+						&& (!history->isEmpty() || history->loadedAtTop())) {
+						branch = 2;
+						history->addNewerSlice(QVector<MTPMessage>{ built });
+						if (const auto item = _session->data().message(peerId, MsgId(msgId))) {
+							ApplyMessageData(item);
+						}
+					} else {
+						branch = 3;
+						_session->data().processMessages(
+							QVector<MTPMessage>{ built },
+							::NewMessageType::Existing);
+						if (const auto item = _session->data().message(peerId, MsgId(msgId))) {
+							ApplyMessageData(item);
+						}
+					}
+					LOG(("Delta: addSent chat=%1 msg=%2 bot=%3 top=%4 empty=%5 br=%6")
+						.arg(chatId)
+						.arg(msgId)
+						.arg(history->loadedAtBottom() ? 1 : 0)
+						.arg(history->loadedAtTop() ? 1 : 0)
+						.arg(history->isEmpty() ? 1 : 0)
+						.arg(branch));
+					_session->data().sendHistoryChangeNotifications();
+				}
+			}
+			if (done) done();
+		});
+	}
+
+	void syncBottom(int chatId) {
+		if (chatId <= 0) return;
+		const auto userId = peerUserForChat(chatId);
+		const auto peerId = peerFromUser(UserId(userId));
+		const auto guard = _alive;
+		const auto epoch = _dialogsEpoch;
+		const auto accountId = _accountId;
+		call(
+			u"get_message_ids"_q,
+			{ accountId, chatId, false, false },
+			[=](QJsonObject reply) {
+				if (guard.expired() || epoch != _dialogsEpoch || HasError(reply)) {
+					return;
+				}
+				const auto history = _session->data().historyLoaded(peerId);
+				if (!history
+					|| !history->loadedAtBottom()
+					|| (history->isEmpty() && !history->loadedAtTop())) {
+					return;
+				}
+				auto rawIds = std::vector<int>();
+				for (const auto &value : reply.value(u"result"_q).toArray()) {
+					const auto id = value.toInt();
+					if (id > 0) rawIds.push_back(id);
+				}
+				const auto tail = history->isEmpty()
+					? CoreHistoryEmptyTailToAppend(
+						rawIds,
+						[&](int id) { return _deletedMessages.contains(id); })
+					: CoreHistoryTailToAppend(
+						rawIds,
+						[&](int id) {
+							const auto item = _session->data().message(peerId, MsgId(id));
+							return item && item->mainView();
+						},
+						[&](int id) { return _deletedMessages.contains(id); });
+				LOG(("Delta: syncBottom chat=%1 raw=%2 tail=%3 empty=%4")
+					.arg(chatId)
+					.arg(int(rawIds.size()))
+					.arg(tail ? int(tail->size()) : -1)
+					.arg(history->isEmpty() ? 1 : 0));
+				if (!tail) {
+					if (!rawIds.empty()) {
+						history->setNotLoadedAtBottom();
+					}
+					return;
+				}
+				if (tail->empty()) {
+					return;
+				}
+				QJsonArray batchIds;
+				for (const auto id : *tail) {
+					batchIds.append(id);
+				}
+				call(
+					u"get_messages"_q,
+					{ accountId, batchIds },
+					[=, missing = *tail](QJsonObject batchReply) {
+						if (guard.expired() || epoch != _dialogsEpoch || HasError(batchReply)) {
+							return;
+						}
+						const auto currentHistory = _session->data().historyLoaded(peerId);
+						if (!currentHistory || !currentHistory->loadedAtBottom()) {
+							return;
+						}
+						const auto map = batchReply.value(u"result"_q).toObject();
+						// addNewerSlice expects newest-first order.
+						auto newestFirst = QVector<MTPMessage>();
+						auto addedIds = std::vector<int>();
+						for (auto i = missing.size(); i != 0; --i) {
+							const auto msgId = missing[i - 1];
+							if (_deletedMessages.contains(msgId)) continue;
+							const auto existing = _session->data().message(peerId, MsgId(msgId));
+							if (existing && existing->mainView()) continue;
+							const auto one = map.value(QString::number(msgId)).toObject();
+							if (one.value(u"kind"_q).toString() != u"message"_q) continue;
+							newestFirst.push_back(MessageFromJson(userId, one));
+							addedIds.push_back(msgId);
+						}
+						if (newestFirst.isEmpty()) {
+							return;
+						}
+						currentHistory->addNewerSlice(newestFirst);
+						for (const auto msgId : addedIds) {
+							if (const auto item = _session->data().message(peerId, MsgId(msgId))) {
+								ApplyMessageData(item);
+							}
+						}
+						_session->data().sendHistoryChangeNotifications();
+					});
+			});
+	}
+
 	void addIncoming(
 			int chatId,
 			int msgId,
 			IncomingEventKind origin = IncomingEventKind::Existing) {
+		if (_selfChat <= 0) {
+			const auto guard = _alive;
+			const auto epoch = _dialogsEpoch;
+			ensureSelfChat([=](int) {
+				if (!guard.expired() && epoch == _dialogsEpoch) {
+					addIncomingResolved(chatId, msgId, origin);
+				}
+			});
+			return;
+		}
+		addIncomingResolved(chatId, msgId, origin);
+	}
+
+	void addIncomingResolved(
+			int chatId,
+			int msgId,
+			IncomingEventKind origin) {
 		const auto userId = peerUserForChat(chatId);
 		const auto peerId = peerFromUser(UserId(userId));
 		const auto guard = _alive;
@@ -3795,7 +4631,7 @@ private:
 					if (existing && built.type() == mtpc_message) {
 						existing->updateReactions(built.c_message().vreactions());
 					}
-					if (existing) {
+					if (existing && existing->mainView()) {
 						auto hasPhoto = false;
 						if (built.type() == mtpc_message) {
 							const auto media = built.c_message().vmedia();
@@ -3825,6 +4661,9 @@ private:
 							// processMessages(Existing) skips applySentMessage.
 							_session->data().updateExistingMessage(
 								built.c_message());
+							ApplyMessageData(existing);
+							_session->data().sendHistoryChangeNotifications();
+							return;
 						}
 					}
 					const auto apply = [=](bool notify, const QString &name) {
@@ -3835,9 +4674,42 @@ private:
 								name,
 								userId == kSelfUserId,
 								_avatars.value(chatId)) }));
-						_session->data().processMessages(
-							QVector<MTPMessage>{ built },
-							notify ? ::NewMessageType::Unread : ::NewMessageType::Existing);
+						const auto history = _session->data().history(peerId);
+						const auto currentItem = _session->data().message(peerId, MsgId(msgId));
+						if (currentItem && currentItem->mainView()) {
+							// Already attached in blocks: update in place instead of
+							// passing Unread (which detaches mainView when !loadedAtBottom).
+							if (built.type() == mtpc_message) {
+								_session->data().updateExistingMessage(built.c_message());
+							}
+							ApplyMessageData(currentItem);
+							_session->data().notifyItemDataChange(currentItem);
+							_session->data().requestItemViewRefresh(currentItem);
+						} else if (notify
+							&& (!history->loadedAtBottom()
+								|| !history->isEmpty()
+								|| history->loadedAtTop())) {
+							_session->data().processMessages(
+								QVector<MTPMessage>{ built },
+								::NewMessageType::Unread);
+							if (const auto item = _session->data().message(peerId, MsgId(msgId))) {
+								ApplyMessageData(item);
+							}
+						} else {
+							_session->data().processMessages(
+								QVector<MTPMessage>{ built },
+								::NewMessageType::Existing);
+							if (const auto item = _session->data().message(peerId, MsgId(msgId))) {
+								ApplyMessageData(item);
+							}
+							if (history->loadedAtBottom()
+								&& (!history->isEmpty() || history->loadedAtTop())) {
+								// Sync strictly newer messages in Core's authoritative order
+								// rather than appending an arbitrary event ID to the bottom.
+								syncBottom(chatId);
+							}
+						}
+						_session->data().sendHistoryChangeNotifications();
 					};
 					const auto cachedName = (userId == kSelfUserId)
 						? _selfName
@@ -3899,35 +4771,88 @@ private:
 		const auto guard = _alive;
 		const auto epoch = _dialogsEpoch;
 		const auto revision = ++_dialogsRevision;
-		call(
-			u"get_chatlist_entries"_q,
-			{ _accountId, QJsonValue::Null, QJsonValue::Null, QJsonValue::Null },
-			[=](QJsonObject reply) {
-				if (guard.expired()
-					|| epoch != _dialogsEpoch
-					|| revision != _dialogsRevision
-					|| HasError(reply)) {
-					return;
-				}
-				if (!reply.value(u"result"_q).isArray()) return;
+		if (!_selfChat) {
+			ensureSelfChat();
+		}
+		struct FetchState {
+			QJsonArray normalIds;
+			QJsonArray archivedIds;
+			int remaining = 2;
+			bool failed = false;
+		};
+		const auto fetch = std::make_shared<FetchState>();
+		const auto onList = [=](bool archived, QJsonObject reply) {
+			if (guard.expired()
+				|| epoch != _dialogsEpoch
+				|| revision != _dialogsRevision) {
+				return;
+			}
+			if (HasError(reply) || !reply.value(u"result"_q).isArray()) {
+				fetch->failed = true;
+			} else {
 				const auto ids = reply.value(u"result"_q).toArray();
 				for (const auto &id : ids) {
-					if (!id.isDouble() || id.toInt() <= 0 || id.toDouble() != id.toInt()) return;
+					if (!id.isDouble() || id.toInt() <= 0 || id.toDouble() != id.toInt()) {
+						fetch->failed = true;
+						break;
+					}
 				}
-				call(
-					u"get_chatlist_items_by_entries"_q,
-					{ _accountId, ids },
-					[=](QJsonObject items) {
-						if (guard.expired()
-							|| epoch != _dialogsEpoch
-							|| revision != _dialogsRevision
-							|| HasError(items)) {
-							return;
-						}
-						if (!items.value(u"result"_q).isObject()) return;
-						applyItems(ids, items.value(u"result"_q).toObject(), revision);
-					});
-			});
+				if (!fetch->failed) {
+					if (archived) {
+						fetch->archivedIds = ids;
+					} else {
+						fetch->normalIds = ids;
+					}
+				}
+			}
+			if (--fetch->remaining != 0 || fetch->failed) {
+				return;
+			}
+			auto combined = QJsonArray();
+			auto seen = QSet<int>();
+			auto archivedSet = QSet<int>();
+			for (const auto &id : fetch->normalIds) {
+				const auto chatId = id.toInt();
+				if (!seen.contains(chatId)) {
+					seen.insert(chatId);
+					combined.append(id);
+				}
+			}
+			for (const auto &id : fetch->archivedIds) {
+				const auto chatId = id.toInt();
+				archivedSet.insert(chatId);
+				if (!seen.contains(chatId)) {
+					seen.insert(chatId);
+					combined.append(id);
+				}
+			}
+			if (combined.isEmpty()) {
+				applyItems(combined, QJsonObject(), archivedSet, revision);
+				return;
+			}
+			call(
+				u"get_chatlist_items_by_entries"_q,
+				{ _accountId, combined },
+				[=](QJsonObject items) {
+					if (guard.expired()
+						|| epoch != _dialogsEpoch
+						|| revision != _dialogsRevision
+						|| HasError(items)) {
+						return;
+					}
+					if (!items.value(u"result"_q).isObject()) return;
+					applyItems(combined, items.value(u"result"_q).toObject(), archivedSet, revision);
+				});
+		};
+		// DC_GCL_NO_SPECIALS (2) for normal chats, DC_GCL_ARCHIVED_ONLY (1) for archived chats.
+		call(
+			u"get_chatlist_entries"_q,
+			{ _accountId, 2, QJsonValue::Null, QJsonValue::Null },
+			[=](QJsonObject reply) { onList(false, std::move(reply)); });
+		call(
+			u"get_chatlist_entries"_q,
+			{ _accountId, 1, QJsonValue::Null, QJsonValue::Null },
+			[=](QJsonObject reply) { onList(true, std::move(reply)); });
 	}
 
 	struct Entry {
@@ -3937,17 +4862,25 @@ private:
 		int fresh = 0;
 		int firstUnread = 0;
 		bool pinned = false;
+		bool archived = false;
 		bool muted = false;
 		bool muteKnown = false;
 		bool selfTalk = false;
 		QString avatar;
+		QString bio;
+		bool bioKnown = false;
 		int contactId = 0;
+		bool group = false;
 		bool channel = false;
 		QJsonObject draft;
 		bool previewFailed = false;
 	};
 
-	void applyItems(const QJsonArray &ids, const QJsonObject &map, uint64 revision) {
+	void applyItems(
+			const QJsonArray &ids,
+			const QJsonObject &map,
+			const QSet<int> &archivedIds,
+			uint64 revision) {
 		const auto epoch = _dialogsEpoch;
 		struct State {
 			std::vector<Entry> entries;
@@ -3960,13 +4893,14 @@ private:
 				QString::number(idValue.toInt())).toObject();
 			const auto kind = item.value(u"kind"_q).toString();
 			if (kind == u"ArchiveLink"_q) continue;
-			if (kind != u"ChatListItem"_q || item.value(u"id"_q) != idValue) return;
+			if (kind != u"ChatListItem"_q || item.value(u"id"_q) != idValue) continue;
 			auto entry = Entry();
 			entry.chatId = item.value(u"id"_q).toInt();
 			entry.name = item.value(u"name"_q).toString();
 			entry.lastMessageId = item.value(u"lastMessageId"_q).toInt();
 			entry.fresh = item.value(u"freshMessageCounter"_q).toInt();
 			entry.pinned = item.value(u"isPinned"_q).toBool();
+			entry.archived = archivedIds.contains(entry.chatId);
 			entry.muted = item.value(u"isMuted"_q).toBool();
 			entry.muteKnown = item.value(u"isMuted"_q).isBool();
 			entry.selfTalk = item.value(u"isSelfTalk"_q).toBool();
@@ -3974,6 +4908,7 @@ private:
 			entry.contactId = item.value(u"dmChatContact"_q).toInt();
 			const auto type = item.value(u"chatType"_q).toString();
 			RememberCoreChat(uint64(entry.chatId), item);
+			entry.group = (type == u"Group"_q);
 			entry.channel = (type == u"OutBroadcast"_q || type == u"InBroadcast"_q);
 			if (entry.channel) {
 				auto &info = ChannelInfos[entry.chatId];
@@ -3985,6 +4920,9 @@ private:
 			}
 			_names.insert(entry.chatId, entry.name);
 			_avatars.insert(entry.chatId, entry.avatar);
+			if (state->entries.size() < 40 || entry.selfTalk) {
+				_permissions->ensure(_accountScope, _accountId, entry.chatId);
+			}
 			state->entries.push_back(std::move(entry));
 		}
 		_session->data().contactsLoaded() = true;
@@ -3994,13 +4932,15 @@ private:
 				++contactFetches;
 			}
 		}
+		const auto groupFetches = int(std::count_if(state->entries.begin(), state->entries.end(),
+			[](const Entry &entry) { return entry.group; }));
 		const auto channelFetches = int(std::count_if(state->entries.begin(), state->entries.end(),
 			[](const Entry &entry) { return entry.channel; }));
 		ChannelRevision = ChannelRevision.current() + 1;
 		const auto unreadFetches = int(std::count_if(
 			state->entries.begin(), state->entries.end(),
 			[](const Entry &entry) { return entry.fresh > 0; }));
-		state->remaining = int(state->entries.size()) + contactFetches + channelFetches + unreadFetches;
+		state->remaining = int(state->entries.size()) + contactFetches + groupFetches + channelFetches + unreadFetches;
 		if (!state->remaining) {
 			finishItems(state->entries, state->messages, ids, revision);
 			return;
@@ -4016,6 +4956,27 @@ private:
 						} else {
 							for (auto &stored : state->entries) {
 								if (stored.chatId == chatId) stored.firstUnread = one.value(u"result"_q).toInt();
+							}
+						}
+						if (--state->remaining == 0) finishItems(state->entries, state->messages, ids, revision);
+					});
+			}
+			if (entry.group) {
+				const auto chatId = entry.chatId;
+				call(u"get_full_chat_by_id"_q, { _accountId, chatId },
+					[=](QJsonObject one) {
+						if (guard.expired() || epoch != _dialogsEpoch || revision != _dialogsRevision) return;
+						if (!HasError(one)) {
+							const auto chat = one.value(u"result"_q).toObject();
+							const auto count = int(chat.value(u"contactIds"_q).toArray().size());
+							if (count > 0) {
+								GroupMemberCounts.insert(uint64(chatId), count);
+								if (const auto peer = _session->data().peerLoaded(
+										peerFromUser(UserId(peerUserForChat(chatId))))) {
+									_session->changes().peerUpdated(
+										peer,
+										Data::PeerUpdate::Flag::OnlineStatus);
+								}
 							}
 						}
 						if (--state->remaining == 0) finishItems(state->entries, state->messages, ids, revision);
@@ -4046,13 +5007,30 @@ private:
 								.toString();
 							const auto image = contact.value(u"profileImage"_q)
 								.toString();
-							RememberSubtitle(
-								userId,
-								contact.value(u"lastSeen"_q).toVariant().toLongLong(),
-								!status.isEmpty() ? status : address);
-							if (!image.isEmpty()) {
-								const auto chatId = chatForPeerUser(userId);
-								_avatars.insert(chatId, image);
+							if (!GlobalSystemUsers.contains(uint64(entry.chatId))
+								&& entry.contactId != 5) {
+								RememberSubtitle(
+									userId,
+									contact.value(u"lastSeen"_q).toVariant().toLongLong(),
+									!status.isEmpty() ? status : address);
+								for (auto &stored : state->entries) {
+									if (peerUserForChat(stored.chatId) == userId) {
+										stored.bio = status;
+										stored.bioKnown = true;
+									}
+								}
+								if (const auto peer = _session->data().peerLoaded(
+										peerFromUser(UserId(userId)))) {
+									peer->setAbout(status);
+								}
+							}
+							const auto chatId = chatForPeerUser(userId);
+							if (!image.isEmpty() || _avatars.value(chatId) != image) {
+								if (image.isEmpty()) {
+									_avatars.remove(chatId);
+								} else {
+									_avatars.insert(chatId, image);
+								}
 								for (auto &stored : state->entries) {
 									if (peerUserForChat(stored.chatId) == userId) {
 										stored.avatar = image;
@@ -4158,17 +5136,77 @@ private:
 				entry.fresh,
 				entry.firstUnread,
 				entry.pinned,
-				entry.muted));
+				entry.muted,
+				entry.archived));
 		}
 		auto &owner = _session->data();
 		owner.processUsers(MTP_vector<MTPUser>(users));
 		showSelfAvatar();
-		owner.applyDialogs(nullptr, list, dialogs, int(dialogs.size()));
+		// Never run NewMessageType::Last via applyDialogs except when a confirmed-
+		// empty chat receives its first message. Otherwise keep preview items as
+		// Existing (so first open always loads a full Core page and open chats
+		// never lose loadedAtBottom or get polluted mid-load) and sync the bottom
+		// tail for any chat that already has blocks loaded at bottom.
+		auto dialogList = QVector<MTPMessage>();
+		auto existingPreviews = QVector<MTPMessage>();
+		auto chatsToSyncBottom = QSet<int>();
+		const auto messagePeerAndId = [](const MTPMessage &message) -> std::pair<PeerId, MsgId> {
+			if (message.type() == mtpc_message) {
+				const auto &d = message.c_message();
+				return { peerFromMTP(d.vpeer_id()), MsgId(d.vid().v) };
+			}
+			if (message.type() == mtpc_messageService) {
+				const auto &d = message.c_messageService();
+				return { peerFromMTP(d.vpeer_id()), MsgId(d.vid().v) };
+			}
+			return { PeerId(), MsgId() };
+		};
+		for (const auto &message : list) {
+			const auto [peerId, msgId] = messagePeerAndId(message);
+			if (peerId && msgId) {
+				const auto history = owner.historyLoaded(peerId);
+				if (history
+					&& history->isEmpty()
+					&& history->loadedAtTop()
+					&& history->loadedAtBottom()) {
+					dialogList.push_back(message);
+					continue;
+				}
+				existingPreviews.push_back(message);
+				if (history && history->loadedAtBottom() && !history->isEmpty()) {
+					const auto existing = owner.message(peerId, msgId);
+					if (!existing || !existing->mainView()) {
+						const auto chatId = chatForPeerUser(int(peerToUser(peerId).bare));
+						if (chatId > 0) {
+							chatsToSyncBottom.insert(chatId);
+						}
+					}
+				}
+				continue;
+			}
+			dialogList.push_back(message);
+		}
+		if (!existingPreviews.isEmpty()) {
+			owner.processMessages(existingPreviews, ::NewMessageType::Existing);
+		}
+		LOG(("Delta: finishItems entries=%1 dlg=%2 prev=%3 sync=%4")
+			.arg(int(entries.size()))
+			.arg(int(dialogList.size()))
+			.arg(int(existingPreviews.size()))
+			.arg(int(chatsToSyncBottom.size())));
+		owner.applyDialogs(nullptr, dialogList, dialogs, int(dialogs.size()));
+		owner.sendHistoryChangeNotifications();
+		for (const auto chatId : chatsToSyncBottom) {
+			syncBottom(chatId);
+		}
 		for (const auto &entry : entries) {
 			if (entry.previewFailed) continue;
 			const auto history = owner.history(
 				peerFromUser(UserId(peerUserForChat(entry.chatId))));
 			if (entry.muteKnown) owner.notifySettings().applyBackendMute(history->peer, entry.muted);
+			if (entry.bioKnown) {
+				history->peer->setAbout(entry.bio);
+			}
 			if (!entry.draft.isEmpty()) {
 				const auto quoted = entry.draft.value(u"quote"_q).toObject()
 					.value(u"messageId"_q).toInt();
@@ -4182,10 +5220,14 @@ private:
 			} else {
 				history->clearCloudDraft({}, {});
 			}
-			history->updateChatListSortPosition();
-			if (!history->folderKnown()) {
+			if (entry.archived) {
+				const auto archive = owner.folder(Data::Folder::kId);
+				archive->chatsList()->setLoaded();
+				history->setFolder(archive);
+			} else {
 				history->clearFolder();
 			}
+			history->updateChatListSortPosition();
 			if (!history->inChatList()) {
 				owner.refreshChatListEntry(history);
 			}
@@ -4196,10 +5238,15 @@ private:
 			if (listed.contains(chat)) continue;
 			if (const auto history = owner.historyLoaded(peerFromUser(UserId(peerUserForChat(chat))))) {
 				owner.removeChatListEntry(history);
+				history->clearFolder();
 			}
 		}
-		_knownListedChats.unite(listed);
+		_knownListedChats = listed;
 		owner.chatsList()->setLoaded();
+		if (const auto archive = owner.folderLoaded(Data::Folder::kId)) {
+			archive->chatsList()->setLoaded();
+			archive->updateChatListExistence();
+		}
 	}
 
 public:
@@ -4241,6 +5288,7 @@ public:
 	QTimer _reload;
 	bool _pumping = false;
 	rpl::variable<int> _connectivity = 0;
+	QJsonArray _cachedProfiles;
 
 };
 
@@ -4607,6 +5655,9 @@ std::optional<QString> StatusSubtitle(uint64 userId) {
 	if (!GlobalBridge) {
 		return std::nullopt;
 	}
+	if (IsSystemUser(userId)) {
+		return QString();
+	}
 	if (IsChannel(userId)) {
 		if (IsReadOnlyChannel(userId)) return u"channel"_q;
 		const auto info = ChannelInfos.value(userId);
@@ -4614,6 +5665,13 @@ std::optional<QString> StatusSubtitle(uint64 userId) {
 		const auto ids = info.value(u"contactIds"_q).toArray();
 		const auto count = std::count_if(ids.begin(), ids.end(), [](const QJsonValue &id) { return id.toInt() > 9; });
 		return count == 1 ? u"1 subscriber"_q : u"%1 subscribers"_q.arg(count);
+	}
+	if (GroupChats.contains(userId)) {
+		const auto it = GroupMemberCounts.constFind(userId);
+		if (it != GroupMemberCounts.cend() && *it > 0) {
+			return *it == 1 ? u"1 member"_q : u"%1 members"_q.arg(*it);
+		}
+		return u"group"_q;
 	}
 	const auto known = PeerSubtitles.constFind(userId);
 	if (known != PeerSubtitles.cend() && known->lastSeen > 0) {
@@ -4683,6 +5741,55 @@ bool CanDownloadMessage(int messageId) {
 
 bool OwnsSession(not_null<Main::Session*> session) {
 	return GlobalBridge && GlobalBridge->_session.get() == session.get();
+}
+
+bool HasWebxdc(not_null<HistoryItem*> item) {
+	if (!OwnsSession(&item->history()->session())) {
+		return false;
+	}
+	const auto id = item->id.bare;
+	if (id <= 9 || id > std::numeric_limits<int>::max()) {
+		return false;
+	}
+	const auto data = CoreMessages.value(int(id));
+	if (data.value(u"viewType"_q).toString() == u"Webxdc"_q) {
+		return true;
+	}
+	return data.value(u"isInfo"_q).toBool()
+		&& data.value(u"systemMessageType"_q).toString() == u"WebxdcInfoMessage"_q
+		&& data.value(u"parentId"_q).toInt() > 0;
+}
+
+void OpenWebxdcItem(
+		not_null<Window::SessionController*> controller,
+		not_null<HistoryItem*> item) {
+	if (!GlobalBridge || !OwnsSession(&item->history()->session())) {
+		return;
+	}
+	const auto id = int(item->id.bare);
+	const auto data = CoreMessages.value(id);
+	const auto accountId = GlobalBridge->_accountId;
+	const auto chatId = data.value(u"chatId"_q).toInt();
+	if (data.value(u"viewType"_q).toString() == u"Webxdc"_q) {
+		OpenWebxdc(controller, accountId, chatId, id);
+		return;
+	}
+	const auto parentId = data.value(u"parentId"_q).toInt();
+	if (parentId <= 0) {
+		return;
+	}
+	const auto weakCtrl = base::make_weak(controller.get());
+	GlobalBridge->call(
+		u"get_webxdc_href"_q,
+		{ accountId, id },
+		[weakCtrl, accountId, chatId, parentId](QJsonObject reply) {
+			if (const auto ctrl = weakCtrl.get()) {
+				const auto href = HasError(reply)
+					? QString()
+					: reply.value(u"result"_q).toString();
+				OpenWebxdc(ctrl, accountId, chatId, parentId, href);
+			}
+		});
 }
 
 bool HasFullMessage(not_null<HistoryItem*> item) {
@@ -4799,6 +5906,9 @@ void ApplyMessageData(not_null<HistoryItem*> item) {
 	const auto path = data.value(u"file"_q).toString();
 	const auto mime = data.value(u"fileMime"_q).toString();
 	const auto kind = data.value(u"viewType"_q).toString();
+	if (kind == u"Webxdc"_q && GlobalBridge) {
+		GlobalBridge->fetchWebxdcInfo(int(item->id.bare));
+	}
 	if (const auto media = item->media()) {
 		if (const auto document = media->document();
 			document && document->isVoiceMessage()
@@ -4806,30 +5916,86 @@ void ApplyMessageData(not_null<HistoryItem*> item) {
 			document->setBackendFileLocation(Core::FileLocation(path));
 		}
 	}
-	const auto video = LooksLikeVideo(kind, mime, path);
+	const auto name = data.value(u"fileName"_q).toString();
+	const auto gif = LooksLikeGif(kind, mime, path, name);
+	const auto sticker = !gif && LooksLikeSticker(kind, mime, path, name);
+	const auto video = !gif && !sticker && LooksLikeVideo(kind, mime, path);
 	const auto file = kind == u"File"_q
-		&& !LooksLikeImage(kind, mime, path)
+		&& !gif
+		&& !sticker
+		&& !LooksLikeImage(kind, mime, path, name)
 		&& !LooksLikeVoice(kind, mime, path);
-	if ((video || file)
+	if ((gif || sticker || video || file)
 		&& !path.isEmpty() && QFileInfo::exists(path)) {
 		const auto id = DocumentId(MessageMediaId(int(item->id.bare)));
 		const auto document = item->history()->owner().document(id);
 		if (document->filepath(true) != path) {
-			const auto name = data.value(u"fileName"_q).toString();
-			if (video) {
+			const auto fileName = name.isEmpty() ? QFileInfo(path).fileName() : name;
+			if (sticker) {
+				const auto isTgs = LooksLikeTgs(mime, path, fileName);
+				const auto isWebm = !isTgs && LooksLikeWebmSticker(mime, path, fileName);
+				auto dims = QSize(
+					data.value(u"dimensionsWidth"_q).toInt(),
+					data.value(u"dimensionsHeight"_q).toInt());
+				if (dims.isEmpty() && !isTgs && !isWebm) {
+					dims = QImageReader(path).size();
+				}
+				if (dims.isEmpty()) {
+					dims = QSize(512, 512);
+				}
+				document->setLocalFile(
+					fileName,
+					isTgs
+						? u"application/x-tgsticker"_q
+						: (isWebm
+							? u"video/webm"_q
+							: (mime.isEmpty() ? u"image/webp"_q : mime)));
+				document->setattributes(QVector<MTPDocumentAttribute>{
+					MTP_documentAttributeImageSize(
+						MTP_int(dims.width()),
+						MTP_int(dims.height())),
+					MTP_documentAttributeSticker(
+						MTP_flags(0),
+						MTP_string(QString()),
+						MTP_inputStickerSetEmpty(),
+						MTPMaskCoords()),
+					MTP_documentAttributeFilename(MTP_string(fileName)),
+				});
+				if (const auto info = document->sticker()) {
+					if (isTgs) {
+						info->type = StickerType::Tgs;
+					} else if (isWebm) {
+						info->type = StickerType::Webm;
+					}
+				}
+			} else if (gif) {
+				auto dims = QSize(
+					data.value(u"dimensionsWidth"_q).toInt(),
+					data.value(u"dimensionsHeight"_q).toInt());
+				if (dims.isEmpty()) {
+					dims = QImageReader(path).size();
+				}
+				document->setLocalFile(
+					fileName,
+					mime.isEmpty() ? u"image/gif"_q : mime);
+				document->type = AnimatedDocument;
+				document->dimensions = dims.isEmpty() ? QSize(320, 240) : dims;
+			} else if (video) {
 				document->setLocalVideo(name,
 					mime.isEmpty() ? u"video/mp4"_q : mime,
 					QSize(data.value(u"dimensionsWidth"_q).toInt(),
 						data.value(u"dimensionsHeight"_q).toInt()),
 					data.value(u"duration"_q).toInt());
 			} else {
-				document->setLocalFile(name.isEmpty() ? QFileInfo(path).fileName() : name,
+				document->setLocalFile(fileName,
 					mime.isEmpty() ? u"application/octet-stream"_q : mime);
 			}
 			document->size = QFileInfo(path).size();
 			document->setBackendFileLocation(Core::FileLocation(path));
 		}
-		item->setLocalDocument(document, data.value(u"text"_q).toString());
+		item->setLocalDocument(
+			document,
+			sticker ? QString() : data.value(u"text"_q).toString());
 	}
 	item->history()->owner().notifyItemDataChange(item);
 	item->history()->updateChatListEntry();
@@ -4974,7 +6140,9 @@ bool SendItemText(
 		not_null<HistoryItem*> item,
 		const QString &text,
 		Fn<void(bool)> done) {
-	if (!GlobalBridge || text.trimmed().isEmpty()) {
+	if (!GlobalBridge
+		|| !OwnsSession(&item->history()->session())
+		|| text.trimmed().isEmpty()) {
 		return false;
 	}
 	const auto peer = item->history()->peer;
@@ -5044,7 +6212,7 @@ void RetryPreparedAttachment(not_null<HistoryItem*> item, Fn<void(bool)> done) {
 }
 
 bool SendItemMedia(not_null<HistoryItem*> item, Fn<void(bool)> done) {
-	if (!GlobalBridge) {
+	if (!GlobalBridge || !OwnsSession(&item->history()->session())) {
 		return false;
 	}
 	const auto peer = item->history()->peer;
@@ -5092,7 +6260,15 @@ bool SendItemMedia(not_null<HistoryItem*> item, Fn<void(bool)> done) {
 	const auto caption = item->originalText().text;
 	auto viewType = u"File"_q;
 	const auto lower = path.toLower();
-	if (LooksLikeImage(QString(), QString(), path)) {
+	const auto lowerName = prepared.filename.toLower();
+	if (lower.endsWith(u".xdc"_q) || lowerName.endsWith(u".xdc"_q)) {
+		viewType = u"Webxdc"_q;
+	} else if (LooksLikeTgs(QString(), path, lowerName)
+		|| LooksLikeWebmSticker(QString(), path, lowerName)) {
+		viewType = u"Sticker"_q;
+	} else if (LooksLikeGif(QString(), QString(), path, lowerName)) {
+		viewType = u"Gif"_q;
+	} else if (LooksLikeImage(QString(), QString(), path)) {
 		viewType = u"Image"_q;
 	} else if (LooksLikeVoice(QString(), QString(), path)) {
 		viewType = u"Voice"_q;
@@ -5295,6 +6471,104 @@ void SetChatArchived(
 	GlobalBridge->setChatArchived(self, userId, archived, std::move(done));
 }
 
+void SetChatPinned(
+		bool self,
+		int userId,
+		bool pinned,
+		Fn<void(QString)> done) {
+	if (!GlobalBridge) {
+		if (done) {
+			done(u"Delta Chat is not running."_q);
+		}
+		return;
+	}
+	GlobalBridge->setChatPinned(self, userId, pinned, std::move(done));
+}
+
+void SendGifFile(
+		not_null<PeerData*> peer,
+		const QString &path,
+		const QString &filename,
+		Fn<void(QString)> done) {
+	if (!GlobalBridge) {
+		if (done) {
+			done(u"Delta Chat is not running."_q);
+		}
+		return;
+	}
+	if (!peer->isUser()) {
+		if (done) {
+			done(u"Cannot send GIF to this chat."_q);
+		}
+		return;
+	}
+	const auto userId = peer->isSelf()
+		? kSelfUserId
+		: int(peerToUser(peer->id).bare);
+	GlobalBridge->sendFile(
+		userId,
+		path,
+		QString(),
+		u"Gif"_q,
+		0,
+		[done = std::move(done)](int id, QString error) {
+			if (done) {
+				done(id > 0 && error.isEmpty()
+					? QString()
+					: (error.isEmpty() ? u"Could not send GIF."_q : error));
+			}
+		},
+		filename);
+}
+
+void SendStickerFile(
+		not_null<PeerData*> peer,
+		const QString &path,
+		const QString &filename,
+		Fn<void(QString)> done) {
+	if (!GlobalBridge) {
+		if (done) {
+			done(u"Delta Chat is not running."_q);
+		}
+		return;
+	}
+	if (!peer->isUser()) {
+		if (done) {
+			done(u"Cannot send sticker to this chat."_q);
+		}
+		return;
+	}
+	const auto userId = peer->isSelf()
+		? kSelfUserId
+		: int(peerToUser(peer->id).bare);
+	GlobalBridge->sendFile(
+		userId,
+		path,
+		QString(),
+		u"Sticker"_q,
+		0,
+		[done = std::move(done)](int id, QString error) {
+			if (done) {
+				done(id > 0 && error.isEmpty()
+					? QString()
+					: (error.isEmpty() ? u"Could not send sticker."_q : error));
+			}
+		},
+		filename);
+}
+
+QString CurrentAccountStickersDir() {
+	const auto root = ResolveCoreAccountsPath();
+	if (root.isEmpty()) {
+		return QString();
+	}
+	const auto accountId = GlobalBridge ? GlobalBridge->_accountId : 0;
+	if (accountId <= 0) {
+		return QString();
+	}
+	return root + '/' + QString::number(accountId) + u"/stickers"_q;
+}
+
 void EditMessageText(int messageId, const QString &text, Fn<void(QString)> done) {
 	if (!GlobalBridge) {
 		if (done) {
@@ -5440,8 +6714,26 @@ bool RegisterContactForProfile(const ContactRow &contact) {
 		stored.name = u"Unknown sender"_q;
 	}
 	SenderContacts.insert(*peerId, stored);
-	const auto user = GlobalBridge->_session->data().user(UserId(*peerId));
+	RememberSubtitle(int(*peerId), stored.lastSeen, stored.address);
+	auto &owner = GlobalBridge->_session->data();
+	owner.processUsers(MTP_vector<MTPUser>(
+		1,
+		MakeUser(*peerId, stored.name, false, stored.avatar)));
+	const auto user = owner.user(UserId(*peerId));
 	user->setName(stored.name, QString(), QString(), QString());
+	const auto bridge = GlobalBridge;
+	const auto guard = bridge->_alive;
+	const auto epoch = bridge->_dialogsEpoch;
+	const auto targetPeerId = *peerId;
+	bridge->call(u"get_contact"_q, { bridge->_accountId, contact.id }, [=](QJsonObject reply) {
+		if (guard.expired() || epoch != bridge->_dialogsEpoch || HasError(reply)) {
+			return;
+		}
+		const auto status = reply.value(u"result"_q).toObject().value(u"status"_q).toString().trimmed();
+		if (const auto loaded = bridge->_session->data().peerLoaded(peerFromUser(UserId(targetPeerId)))) {
+			loaded->setAbout(status);
+		}
+	});
 	return true;
 }
 
@@ -5514,10 +6806,16 @@ void MoveProfileToTop(int accountId, Fn<void(QString)> done) {
 
 void ListProfiles(Fn<void(QJsonArray)> done) {
 	if (!GlobalBridge) {
-		done({});
+		if (done) {
+			done({});
+		}
 		return;
 	}
 	GlobalBridge->listProfiles(std::move(done));
+}
+
+QJsonArray CachedProfiles() {
+	return GlobalBridge ? GlobalBridge->cachedProfiles() : QJsonArray();
 }
 
 rpl::producer<int> ProfileUnreadCountValue(int accountId) {

@@ -8,11 +8,13 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "delta/startup_state.h"
 #include "base/object_ptr.h"
 #include "base/unique_qptr.h"
+#include "ui/effects/animations.h"
 #include "ui/rp_widget.h"
 
 #include <QImage>
 #include <QJsonArray>
 #include <QList>
+#include <QPixmap>
 
 #include <memory>
 
@@ -52,6 +54,7 @@ public:
 
 	void setInnerFocus();
 	void setFinishedCallback(Fn<void()> callback);
+	void animateInFrom(QPixmap fromCache);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -78,6 +81,9 @@ private:
 
 	void showWelcome();
 	void showProfile();
+	void startPageTransition(Page target, bool forward);
+	void finishPageTransition();
+	void setTransitionChildrenHidden(bool hidden);
 	void activatePrimary();
 	void syncStartupUi(const QString &status);
 	void showMenu();
@@ -132,6 +138,10 @@ private:
 	Page _page = Page::Welcome;
 	QImage _cover;
 	QImage _avatar;
+	QPixmap _transitionFrom;
+	QPixmap _transitionTo;
+	bool _transitionForward = true;
+	Ui::Animations::Simple _pageTransition;
 
 	object_ptr<Ui::FlatLabel> _title = { nullptr };
 	object_ptr<Ui::FlatLabel> _description = { nullptr };

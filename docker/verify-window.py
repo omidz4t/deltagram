@@ -82,20 +82,33 @@ def screenshot(name):
     pathlib.Path("/screens/" + name).write_bytes(png)
 screenshot("keyboard-before.png")
 x.XDestroyImage(image)
-image = x.XGetImage(display, root, 0, 0, 1100, 850, c.c_ulong(-1).value, 2)
-# The final tall blue segment at the window's horizontal center is the
-# onboarding Create New Profile button.
-segments, start = [], None
-for row in range(py.value, min(850, py.value + height.value)):
-    color = x.XGetPixel(image, px.value + width.value // 2 - 110, row)
-    red, green, blue = (color >> 16) & 255, (color >> 8) & 255, color & 255
-    if red < 110 and green > 90 and blue > 150:
-        if start is None: start = row
-    elif start is not None:
-        if row - start >= 20: segments.append((start, row))
-        start = None
-x.XDestroyImage(image)
-assert segments, 'Could not find the profile creation button'
+def find_blue_segments():
+    snap = x.XGetImage(display, root, 0, 0, 1100, 850, c.c_ulong(-1).value, 2)
+    found_segments, seg_start = [], None
+    for row in range(py.value, min(850, py.value + height.value)):
+        color = x.XGetPixel(snap, px.value + width.value // 2 - 110, row)
+        red, green, blue = (color >> 16) & 255, (color >> 8) & 255, color & 255
+        if red < 110 and green > 90 and blue > 150:
+            if seg_start is None: seg_start = row
+        elif seg_start is not None:
+            if row - seg_start >= 20: found_segments.append((seg_start, row))
+            seg_start = None
+    x.XDestroyImage(snap)
+    return found_segments
+
+segments = find_blue_segments()
+assert segments, 'Could not find the account/profile button'
+# Fresh launches show "Choose an account type" with Chatmail above Telegram;
+# select Chatmail first to reach the Create New Profile onboarding screen.
+if len(segments) >= 2:
+    chatmail_y = sum(segments[0]) // 2
+    test.XTestFakeMotionEvent(display, -1, px.value + width.value // 2, chatmail_y, 0)
+    test.XTestFakeButtonEvent(display, 1, 1, 0)
+    test.XTestFakeButtonEvent(display, 1, 0, 0)
+    x.XFlush(display)
+    time.sleep(1.5)
+    segments = find_blue_segments()
+    assert segments, 'Could not find the profile creation button after selecting Chatmail'
 button_y = sum(segments[-1]) // 2
 print("Window and button geometry:", px.value, py.value, width.value, height.value, button_y, flush=True)
 test.XTestFakeMotionEvent(display, -1, px.value + width.value // 2, button_y, 0)

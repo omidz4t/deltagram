@@ -1449,6 +1449,10 @@ AttachSelectorResult AttachSelectorToMenu(
 			return AttachSelectorResult::Skipped;
 		}
 		const auto compactWidth = menu->menu()->width();
+		const auto pillWidth = std::max(
+			compactWidth,
+			style::ConvertScale(320));
+		const auto extraWidth = std::max(0, pillWidth - compactWidth);
 		auto recent = std::vector<EmojiPtr>();
 		for (const auto &text : { u"👍"_q, u"👎"_q, u"❤️"_q, u"😂"_q,
 				u"😮"_q, u"😢"_q, u"🎉"_q, u"🙏"_q }) {
@@ -1484,8 +1488,8 @@ AttachSelectorResult AttachSelectorToMenu(
 		}, picker->lifetime());
 		picker->expandedValue() | rpl::on_next([=](bool expanded) {
 			const auto height = expanded ? picker->totalExpandedHeight() : picker->totalCollapsedHeight();
-			menu->setForceWidth(expanded ? style::ConvertScale(320) : compactWidth);
-			menu->setAdditionalMenuPadding({ 0, height, 0, 0 }, {});
+			menu->setForceWidth(compactWidth);
+			menu->setAdditionalMenuPadding({ 0, height, extraWidth, 0 }, {});
 			if (!menu->prepareGeometryFor(desiredPosition)) {
 				menu->hideMenu();
 				return;
