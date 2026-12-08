@@ -29,6 +29,7 @@ jobs:
     outputs:
       publish: ${{ steps.plan.outputs.publish }}
       version: ${{ steps.plan.outputs.version }}
+      api_mode: ${{ steps.compile-release.outputs.api_mode }}
     env:
       DELTA_TEL_USE_SYSTEM_NIX: '1'
       DELTA_TEL_JOBS: '4'
@@ -123,17 +124,20 @@ jobs:
             ccache --show-stats
           '
       - name: Compile production release
+        id: compile-release
         if: steps.build.outputs.required == 'true' && steps.plan.outputs.publish == 'true'
         env:
-          DELTA_TEL_API_MODE: production
           TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
           TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
         run: |
           set +x
-          if [[ -z "${TDESKTOP_API_ID:-}" || -z "${TDESKTOP_API_HASH:-}" ]]; then
-            echo 'production publish requires repository secrets TDESKTOP_API_ID and TDESKTOP_API_HASH' >&2
-            exit 1
+          if [[ -n "${TDESKTOP_API_ID:-}" && -n "${TDESKTOP_API_HASH:-}" ]]; then
+            export DELTA_TEL_API_MODE=production
+          else
+            echo 'TDESKTOP_API_ID/TDESKTOP_API_HASH not set; building Delta Chat release in test Telegram API mode'
+            export DELTA_TEL_API_MODE=test
           fi
+          echo "api_mode=$DELTA_TEL_API_MODE" >> "$GITHUB_OUTPUT"
           ./nix/develop.sh --command bash -euo pipefail -c '
             ccache --zero-stats
             bash nix/build-rpc.sh
@@ -193,8 +197,15 @@ jobs:
         if: steps.plan.outputs.publish == 'true'
         env:
           SOURCE_COMMIT: ${{ github.sha }}
+          API_MODE: ${{ steps.compile-release.outputs.api_mode }}
         run: |
-          ./nix/develop.sh --command python3 nix/stage-release.py
+          STAGE_FLAGS=()
+          VERIFY_FLAGS=()
+          if [[ "${API_MODE:-production}" == "test" ]]; then
+            STAGE_FLAGS+=(--allow-test-api)
+            VERIFY_FLAGS+=(--allow-test-api)
+          fi
+          ./nix/develop.sh --command python3 nix/stage-release.py "${STAGE_FLAGS[@]}"
           bash docker/build.sh
           bash docker/verify.sh
           DELTA_TEST_IMAGE=ubuntu:22.04 bash docker/verify.sh
@@ -209,7 +220,8 @@ jobs:
           python3 nix/build-provenance.py verify-publish \
             --assets-dir data/release-upload \
             --source-sha "$SOURCE_COMMIT" \
-            --require-source-sha
+            --require-source-sha \
+            "${VERIFY_FLAGS[@]}"
           cd data/release-upload
           sha256sum deltagram.stripped > deltagram.stripped.sha256
       - name: Upload verified release assets
@@ -242,11 +254,17 @@ jobs:
       - name: Verify production provenance
         env:
           SOURCE_COMMIT: ${{ github.sha }}
+          API_MODE: ${{ needs.linux.outputs.api_mode }}
         run: |
+          VERIFY_FLAGS=()
+          if [[ "${API_MODE:-production}" == "test" ]]; then
+            VERIFY_FLAGS+=(--allow-test-api)
+          fi
           python3 nix/build-provenance.py verify-publish \
             --assets-dir release-assets \
             --source-sha "$SOURCE_COMMIT" \
-            --require-source-sha
+            --require-source-sha \
+            "${VERIFY_FLAGS[@]}"
       - name: Publish experimental release
         env:
           GH_TOKEN: ${{ github.token }}

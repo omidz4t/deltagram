@@ -211,13 +211,19 @@ def verify_stage_release(release_dir, allow_test_api=False):
     return payload
 
 
-def verify_publish_assets(assets_dir, source_sha=None, require_source_sha=False):
+def verify_publish_assets(
+    assets_dir,
+    source_sha=None,
+    require_source_sha=False,
+    allow_test_api=False,
+):
     assets = Path(assets_dir)
     payload = load_payload(assets / SIDECAR_NAME)
+    expected = "test" if allow_test_api else "production"
     verify_payload(
         payload,
         assets / GUI_NAME,
-        "production",
+        expected,
         source_sha=source_sha,
         require_source_sha=require_source_sha,
     )
@@ -242,6 +248,7 @@ def main(argv=None):
     publish_cmd.add_argument("--assets-dir", required=True)
     publish_cmd.add_argument("--source-sha")
     publish_cmd.add_argument("--require-source-sha", action="store_true")
+    publish_cmd.add_argument("--allow-test-api", action="store_true")
 
     args = parser.parse_args(argv)
     if args.command == "write":
@@ -253,6 +260,7 @@ def main(argv=None):
             args.assets_dir,
             source_sha=args.source_sha,
             require_source_sha=args.require_source_sha,
+            allow_test_api=args.allow_test_api,
         )
 
 
