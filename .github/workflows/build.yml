@@ -94,23 +94,9 @@ jobs:
             compile-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/build-release.sh', 'nix/telegram-api-config.sh') }}-
             compile-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/context-sources.sh', 'nix/build-release.sh', 'nix/build-rpc.sh', 'nix/telegram-api-config.sh') }}-
             compile-v2-${{ runner.os }}-${{ runner.arch }}-
-      - name: Restore pinned Core and Rust cache
-        id: rust-cache
+      - name: Initialize dependency shell
         if: steps.build.outputs.required == 'true'
-        uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
-        with:
-          path: |
-            data/cargo-home/registry
-            data/cargo-home/git
-            data/cargo-target
-          key: rust-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/context-sources.sh', 'nix/build-rpc.sh') }}
-          restore-keys: |
-            compile-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/context-sources.sh', 'nix/build-release.sh', 'nix/build-rpc.sh', 'nix/telegram-api-config.sh') }}-
-      - name: Initialize Core and dependency shell
-        if: steps.build.outputs.required == 'true'
-        run: |
-          bash nix/init-context.sh
-          ./nix/develop.sh --command true
+        run: ./nix/develop.sh --command true
       - name: Compile and smoke-test
         if: steps.build.outputs.required == 'true' && steps.plan.outputs.publish != 'true'
         env:
@@ -167,15 +153,6 @@ jobs:
           path: data/validation-artifacts/*
           if-no-files-found: error
           retention-days: 3
-      - name: Save pinned Core compilation before packaging
-        if: steps.build.outputs.required == 'true' && steps.rust-cache.outputs.cache-primary-key != '' && steps.rust-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
-        uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
-        with:
-          path: |
-            data/cargo-home/registry
-            data/cargo-home/git
-            data/cargo-target
-          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
       - name: Verify manual validation packages
         if: github.event_name == 'workflow_dispatch' && inputs.verify_packages && steps.plan.outputs.publish != 'true'
         run: |

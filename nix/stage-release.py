@@ -62,28 +62,26 @@ def stage(allow_test_api=False, fast=False):
     # CMake cache flipped to OFF is not evidence that the binary is production.
     PROVENANCE.verify_stage_release(RELEASE, allow_test_api=allow_test_api)
     gui = RELEASE / "bin/deltagram.stripped"
-    core_lib = TARGET / "debug/libdeltachat.so"
+    core_rpc = TARGET / "debug/deltachat-rpc-server"
     sidecar = RELEASE / "bin" / PROVENANCE.SIDECAR_NAME
-    for required in (gui, core_lib, RELEASE / "bin/deltagram.version", sidecar):
+    for required in (gui, core_rpc, RELEASE / "bin/deltagram.version", sidecar):
         if not required.is_file():
             raise SystemExit(f"Missing release input: {required}. Build the release first.")
     lib = DEST / "telegram-lib"
     if (fast and (DEST / ".staged-ready").is_file() and lib.is_dir()
-            and (lib / "libdeltachat.so").is_file() and not (lib / "rpc-rt").exists()):
+            and (DEST / "deltachat-rpc-server").is_file() and not (lib / "rpc-rt").exists()):
         copy(gui, DEST / "Telegram")
         copy(RELEASE / "bin/deltagram.version", DEST / "deltagram.version")
         copy(sidecar, DEST / PROVENANCE.SIDECAR_NAME)
-        copy(core_lib, lib / "libdeltachat.so")
+        copy(core_rpc, DEST / "deltachat-rpc-server")
+        (DEST / "deltachat-rpc-server").chmod(0o755)
         stickers_src = ROOT / "assets/built-in-stickers"
         if not stickers_src.is_dir():
             stickers_src = ROOT / "context/dcd/crates/ui/assets/stickers"
         stickers_dst = DEST / "built-in-stickers"
         if stickers_src.is_dir() and not stickers_dst.is_dir():
             shutil.copytree(stickers_src, stickers_dst, symlinks=False)
-        import concurrent.futures
-        with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
-            list(pool.map(lambda p: finalize_staged_elf(p, lib),
-                          [DEST / "Telegram", lib / "libdeltachat.so"]))
+        finalize_staged_elf(DEST / "Telegram", lib)
         print(f"Fast-staged current release in {DEST}")
         return
     # This directory is disposable packaging output, never an incremental tree.
@@ -102,8 +100,8 @@ def stage(allow_test_api=False, fast=False):
     dependencies(gui, lib)
     loader = Path(output("patchelf", "--print-interpreter", str(gui)))
     copy(loader, lib / "ld-linux-x86-64.so.2.real")
-    copy(core_lib, lib / "libdeltachat.so")
-    dependencies(core_lib, lib)
+    copy(core_rpc, DEST / "deltachat-rpc-server")
+    (DEST / "deltachat-rpc-server").chmod(0o755)
     subprocess.run(["cc", "-shared", "-fPIC", "-Os", str(ROOT / "nix/spawnfix.c"),
                     "-ldl", "-o", str(lib / "libspawnfix.so")], check=True)
     dependencies(lib / "libspawnfix.so", lib)
@@ -144,12 +142,15 @@ def stage(allow_test_api=False, fast=False):
     # Keep license notices alongside the embedded components.
     copy(ROOT / "tdesktop/LICENSE", DEST / "licenses/Telegram-LICENSE")
     copy(ROOT / "tdesktop/LEGAL", DEST / "licenses/Telegram-LEGAL")
-    copy(ROOT / "context/core/LICENSE", DEST / "licenses/Core-LICENSE")
+    core_license = ROOT / "licenses/Core-LICENSE"
+    if not core_license.is_file():
+        core_license = ROOT / "context/core/LICENSE"
+    copy(core_license, DEST / "licenses/Core-LICENSE")
     copy(ROOT / "licenses/ZXing-LICENSE", DEST / "licenses/ZXing-LICENSE")
     copy(ROOT / "licenses/TDLib-LICENSE", DEST / "licenses/TDLib-LICENSE")
     elf_binaries = []
     for binary in DEST.rglob("*"):
-        if not binary.is_file():
+        if not binary.is_file() or binary.name == "deltachat-rpc-server":
             continue
         with binary.open("rb") as stream:
             if stream.read(4) == b"\x7fELF":

@@ -16,6 +16,8 @@ def copy(origin, target):
     target.chmod(target.stat().st_mode | 0o200)
 
 def finalize_elf(path):
+    if path.name == 'deltachat-rpc-server':
+        return
     path.chmod(path.stat().st_mode | 0o200)
     subprocess.run(['/build/debian/usr/bin/strip', '--strip-unneeded', path], check=True)
     if path.name.startswith('ld-linux'):
@@ -25,29 +27,31 @@ def finalize_elf(path):
 
 appdir_stamp = pathlib.Path('/build/.appdir-ready')
 if (os.environ.get('DELTA_FAST_SQUASHFS') == '1' and appdir_stamp.is_file() and app.is_dir()
-        and (lib / 'libdeltachat.so').is_file()
+        and (app / 'deltachat-rpc-server').is_file()
         and (app / 'telegram-plugins/tls/libqopensslbackend.so').is_file()
         and not (lib / 'rpc-rt').exists()):
     print('Fast packaging: updating app binaries in cached /build/AppDir')
     stale = app / '.runtime-ready'
     if stale.exists():
         stale.unlink()
-    for name in ('Telegram', 'deltagram.version'):
+    for name in ('Telegram', 'deltagram.version', 'deltachat-rpc-server'):
         copy(source / name, app / name)
+    (app / 'deltachat-rpc-server').chmod(0o755)
     copy('/builder/AppRun', app / 'AppRun')
     (app / 'AppRun').chmod(0o755)
-    copy(source / 'telegram-lib/libdeltachat.so', lib / 'libdeltachat.so')
+    if (lib / 'libdeltachat.so').exists():
+        (lib / 'libdeltachat.so').unlink()
     if (source / 'built-in-stickers').is_dir() and not (app / 'built-in-stickers').is_dir():
         shutil.copytree(source / 'built-in-stickers', app / 'built-in-stickers', symlinks=False)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
-        list(pool.map(finalize_elf, [app / 'Telegram', lib / 'libdeltachat.so']))
+    finalize_elf(app / 'Telegram')
     raise SystemExit(0)
 
 if app.exists(): shutil.rmtree(app)  # Only this disposable packaging stage.
 lib.mkdir(parents=True)
 
-for name in ('Telegram', 'deltagram.version'):
+for name in ('Telegram', 'deltagram.version', 'deltachat-rpc-server'):
     copy(source / name, app / name)
+(app / 'deltachat-rpc-server').chmod(0o755)
 if (source / 'built-in-stickers').is_dir():
     shutil.copytree(source / 'built-in-stickers', app / 'built-in-stickers', symlinks=False)
 shutil.copytree(source / 'licenses', app / 'licenses', symlinks=False)
@@ -165,6 +169,7 @@ for notice in (debian / 'usr/share/doc').glob('*/copyright'):
 elf_targets = [
     path for path in app.rglob('*')
     if path.is_file() and path.read_bytes()[:4] == b'\x7fELF'
+    and path.name != 'deltachat-rpc-server'
 ]
 with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
     list(pool.map(finalize_elf, elf_targets))

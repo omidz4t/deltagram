@@ -47,6 +47,32 @@ QJsonObject CoreCall(DeltaRpc &rpc, const QString &method, const QJsonArray &par
 	return reply;
 }
 
+void SeedSelfTransports(DeltaRpc &rpc, const QString &program, const QString &accountsPath) {
+	rpc.stop();
+	QProcess proc;
+	proc.start(u"python3"_s, {
+		u"-c"_s,
+		u"import glob, sqlite3, sys\n"
+		"for db in glob.glob(sys.argv[1] + '/**/dc.db', recursive=True):\n"
+		"    c = sqlite3.connect(db)\n"
+		"    if not c.execute('SELECT 1 FROM transports LIMIT 1').fetchone():\n"
+		"        c.execute(\"INSERT INTO transports (addr, entered_param, configured_param) VALUES ('self@example.test', '{}', '{}')\")\n"
+		"        c.commit()\n"
+		"    c.close()\n"_s,
+		accountsPath,
+	});
+	QVERIFY(proc.waitForFinished(10000));
+	QCOMPARE(proc.exitCode(), 0);
+	rpc.start(program, accountsPath);
+}
+
+int CreateUnwritableTestChat(DeltaRpc &rpc, int account) {
+	const auto message = CoreCall(rpc, u"add_device_message"_s,
+		{account, u"unwritable-fixture"_s, QJsonObject{{u"text"_s, u"Unwritable test chat"_s}}})[u"result"_s].toInt();
+	if (message <= 0) return 0;
+	return CoreCall(rpc, u"get_message"_s, {account, message})[u"result"_s].toObject()[u"chatId"_s].toInt();
+}
+
 int BackupCalls(DeltaRpc &rpc, const QString &method, int account = 0) {
 	const auto calls = CoreCall(rpc, u"backup_calls"_s, {})[u"result"_s].toArray();
 	auto count = 0;
@@ -401,11 +427,17 @@ private slots:
 		auto chats = std::vector<int>();
 		for (auto i = 0; i != 2; ++i) {
 			const auto account = CoreCall(*rpc, u"add_account"_s, {})[u"result"_s].toInt();
+			QVERIFY(account > 0);
+			accounts.push_back(account);
+		}
+		SeedSelfTransports(*rpc, program, directory.path());
+		for (auto i = 0; i != 2; ++i) {
+			const auto account = accounts[i];
 			const auto contact = CoreCall(*rpc, u"create_contact"_s,
 				{account, u"blocking-fixture@example.test"_s, u"Disposable contact"_s})[u"result"_s].toInt();
 			const auto chat = CoreCall(*rpc, u"create_chat_by_contact_id"_s, {account, contact})[u"result"_s].toInt();
-			QVERIFY(account > 0 && contact > 9 && chat > 0);
-			accounts.push_back(account); contacts.push_back(contact); chats.push_back(chat);
+			QVERIFY(contact > 9 && chat > 0);
+			contacts.push_back(contact); chats.push_back(chat);
 			QVERIFY(!CoreCall(*rpc, u"misc_set_draft"_s,
 				{account, chat, u"Keep profile draft %1"_s.arg(i), QJsonValue(), QJsonValue(), QJsonValue(), QJsonValue()}).contains(u"error"_s));
 		}
@@ -761,6 +793,7 @@ private slots:
 		auto rpc = std::make_shared<DeltaRpc>();
 		rpc->start(program, directory.path());
 		const auto account = CoreCall(*rpc, u"add_account"_s, {})[u"result"_s].toInt();
+		SeedSelfTransports(*rpc, program, directory.path());
 		const auto chat = CoreCall(*rpc, u"create_chat_by_contact_id"_s, {account, 1})[u"result"_s].toInt();
 		QVERIFY(account > 0 && chat > 0);
 		QVERIFY(!CoreCall(*rpc, u"misc_set_draft"_s,
@@ -851,6 +884,7 @@ private slots:
 		auto rpc = std::make_shared<DeltaRpc>();
 		rpc->start(program, directory.path());
 		const auto account = CoreCall(*rpc, u"add_account"_s, {})[u"result"_s].toInt();
+		SeedSelfTransports(*rpc, program, directory.path());
 		const auto chat = CoreCall(*rpc, u"create_chat_by_contact_id"_s, {account, 1})[u"result"_s].toInt();
 		QVERIFY(account > 0 && chat > 0);
 		const auto set = CoreCall(*rpc, u"set_chat_mute_duration"_s,
@@ -930,6 +964,7 @@ private slots:
 		const auto first = CoreCall(*rpc, u"add_account"_s, {})[u"result"_s].toInt();
 		const auto second = CoreCall(*rpc, u"add_account"_s, {})[u"result"_s].toInt();
 		QVERIFY(first > 0 && second > 0 && first != second);
+		SeedSelfTransports(*rpc, program, directory.path());
 		const auto chatA = CoreCall(*rpc, u"create_chat_by_contact_id"_s, {first, 1})[u"result"_s].toInt();
 		const auto chatB = CoreCall(*rpc, u"create_chat_by_contact_id"_s, {second, 1})[u"result"_s].toInt();
 		QVERIFY(chatA > 0 && chatB > 0);
@@ -1417,7 +1452,8 @@ private slots:
 		auto rpc = std::make_shared<DeltaRpc>();
 		rpc->start(program, accounts);
 		const auto account = CoreCall(*rpc, u"add_account"_s, {})[u"result"_s].toInt();
-		const auto chat = CoreCall(*rpc, u"create_chat_by_contact_id"_s, {account, 1})[u"result"_s].toInt();
+		SeedSelfTransports(*rpc, program, accounts);
+		const auto chat = CreateUnwritableTestChat(*rpc, account);
 		QVERIFY(account > 0 && chat > 0);
 		auto queues = std::make_shared<Delta::ComposeQueueStore>(rpc);
 		auto batch = Delta::ComposeBatch::Create(queues, account, chat, 1, {});
@@ -2238,7 +2274,8 @@ private slots:
 		const auto accounts = temporary.filePath(u"accounts"_s);
 		rpc->start(program, accounts);
 		const auto account = CoreCall(*rpc, u"add_account"_s, {})[u"result"_s].toInt();
-		const auto chat = CoreCall(*rpc, u"create_chat_by_contact_id"_s, {account, 1})[u"result"_s].toInt();
+		SeedSelfTransports(*rpc, program, accounts);
+		const auto chat = CreateUnwritableTestChat(*rpc, account);
 		QVERIFY(account > 0 && chat > 0);
 		auto queues = std::make_shared<Delta::ComposeQueueStore>(rpc);
 		auto drafts = std::make_shared<Delta::DraftStore>(rpc, [](QString) {});
@@ -2678,6 +2715,7 @@ private slots:
 		const auto accounts = temporary.filePath(u"accounts"_s);
 		rpc->start(program, accounts);
 		const auto account = CoreCall(*rpc, u"add_account"_s, {})[u"result"_s].toInt();
+		SeedSelfTransports(*rpc, program, accounts);
 		const auto chat = CoreCall(*rpc, u"create_chat_by_contact_id"_s, {account, 1})[u"result"_s].toInt();
 		QVERIFY(account > 0 && chat > 0);
 		auto queues = std::make_shared<Delta::ComposeQueueStore>(rpc);
@@ -3143,7 +3181,8 @@ private slots:
 		const auto accounts = temporary.filePath(u"accounts"_s);
 		rpc->start(program, accounts);
 		const auto account = CoreCall(*rpc, u"add_account"_s, {})[u"result"_s].toInt();
-		const auto chat = CoreCall(*rpc, u"create_chat_by_contact_id"_s, {account, 1})[u"result"_s].toInt();
+		SeedSelfTransports(*rpc, program, accounts);
+		const auto chat = CreateUnwritableTestChat(*rpc, account);
 		QVERIFY(account > 0 && chat > 0);
 		Delta::DraftStore drafts(rpc, [](QString) { QFAIL("Unexpected draft failure"); });
 		auto completed = false;
@@ -3180,7 +3219,8 @@ private slots:
 		const auto accounts = temporary.filePath(u"accounts"_s);
 		rpc->start(program, accounts);
 		const auto account = CoreCall(*rpc, u"add_account"_s, {})[u"result"_s].toInt();
-		const auto chat = CoreCall(*rpc, u"create_chat_by_contact_id"_s, {account, 1})[u"result"_s].toInt();
+		SeedSelfTransports(*rpc, program, accounts);
+		const auto chat = CreateUnwritableTestChat(*rpc, account);
 		QVERIFY(account > 0 && chat > 0);
 		Delta::DraftStore drafts(rpc, [](QString) { QFAIL("Unexpected draft failure"); });
 		auto completed = false;
@@ -4558,6 +4598,7 @@ private slots:
 		QVERIFY(inventory->error.isEmpty());
 		QVERIFY(inventory->configured.empty());
 		QCOMPARE(inventory->unconfigured, first);
+		SeedSelfTransports(*rpc, program, temporary.filePath(u"accounts"_s));
 		const auto chatA = CoreCall(*rpc, u"create_chat_by_contact_id"_s, {first, 1})[u"result"_s].toInt();
 		const auto chatB = CoreCall(*rpc, u"create_chat_by_contact_id"_s, {second, 1})[u"result"_s].toInt();
 		QVERIFY(chatA > 0);
