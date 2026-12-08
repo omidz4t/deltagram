@@ -2525,7 +2525,7 @@ void Message::paintCommentsButton(
 }
 
 bool Message::hasFullMessageFooter() const {
-	return Delta::HasFullMessage(data());
+	return Delta::HasWebxdc(data()) || Delta::HasFullMessage(data());
 }
 
 int Message::fullMessageFooterHeight() const {
@@ -2560,7 +2560,14 @@ ClickHandlerPtr Message::fullMessageLink() const {
 			return;
 		}
 		const auto item = controller->session().data().message(fullId);
-		if (!item || !Delta::HasFullMessage(item)) {
+		if (!item) {
+			return;
+		}
+		if (Delta::HasWebxdc(item)) {
+			Delta::OpenWebxdcItem(controller, item);
+			return;
+		}
+		if (!Delta::HasFullMessage(item)) {
 			return;
 		}
 		Delta::ShowFullMessage(controller, item);
@@ -2586,12 +2593,15 @@ void Message::paintFullMessageFooter(
 	const auto available = std::max(
 		g.width() - (left - g.left()) - st::historyCommentsSkipLeft,
 		0);
+	const auto footerLabel = Delta::HasWebxdc(data())
+		? u"Start"_q
+		: tr::lng_full_message_show(tr::now);
 	p.drawTextLeft(
 		left,
 		textTop,
 		g.width(),
 		st::semiboldFont->elided(
-			tr::lng_full_message_show(tr::now),
+			footerLabel,
 			available));
 }
 

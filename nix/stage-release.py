@@ -45,33 +45,61 @@ def dependencies(binary, destination):
         copy(path, destination / path.name)
 
 
-def stage(allow_test_api=False):
+def finalize_staged_elf(binary, lib):
+    subprocess.run(["strip", "--strip-unneeded", str(binary)], check=True)
+    if binary.name.startswith("ld-linux"):
+        return
+    for needed in output("patchelf", "--print-needed", str(binary)).splitlines():
+        if needed.startswith("/"):
+            subprocess.run(["patchelf", "--replace-needed", needed,
+                            Path(needed).name, str(binary)], check=True)
+    relative = os.path.relpath(lib, binary.parent)
+    subprocess.run(["patchelf", "--set-rpath", "$ORIGIN/" + relative, str(binary)], check=True)
+
+
+def stage(allow_test_api=False, fast=False):
     # Bind packaging to the GUI that was actually stripped in this mode. A
     # CMake cache flipped to OFF is not evidence that the binary is production.
     PROVENANCE.verify_stage_release(RELEASE, allow_test_api=allow_test_api)
     gui = RELEASE / "bin/deltagram.stripped"
-    rpc = TARGET / "debug/deltachat-rpc-server"
+    core_lib = TARGET / "debug/libdeltachat.so"
     sidecar = RELEASE / "bin" / PROVENANCE.SIDECAR_NAME
-    for required in (gui, rpc, RELEASE / "bin/deltagram.version", sidecar):
+    for required in (gui, core_lib, RELEASE / "bin/deltagram.version", sidecar):
         if not required.is_file():
             raise SystemExit(f"Missing release input: {required}. Build the release first.")
+    lib = DEST / "telegram-lib"
+    if (fast and (DEST / ".staged-ready").is_file() and lib.is_dir()
+            and (lib / "libdeltachat.so").is_file() and not (lib / "rpc-rt").exists()):
+        copy(gui, DEST / "Telegram")
+        copy(RELEASE / "bin/deltagram.version", DEST / "deltagram.version")
+        copy(sidecar, DEST / PROVENANCE.SIDECAR_NAME)
+        copy(core_lib, lib / "libdeltachat.so")
+        stickers_src = ROOT / "assets/built-in-stickers"
+        stickers_dst = DEST / "built-in-stickers"
+        if stickers_src.is_dir() and not stickers_dst.is_dir():
+            shutil.copytree(stickers_src, stickers_dst, symlinks=False)
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+            list(pool.map(lambda p: finalize_staged_elf(p, lib),
+                          [DEST / "Telegram", lib / "libdeltachat.so"]))
+        print(f"Fast-staged current release in {DEST}")
+        return
     # This directory is disposable packaging output, never an incremental tree.
     if DEST.exists():
         writable_tree(DEST)
         shutil.rmtree(DEST)
-    lib = DEST / "telegram-lib"
     lib.mkdir(parents=True)
     copy(gui, DEST / "Telegram")
     copy(RELEASE / "bin/deltagram.version", DEST / "deltagram.version")
     copy(sidecar, DEST / PROVENANCE.SIDECAR_NAME)
+    stickers_src = ROOT / "assets/built-in-stickers"
+    if stickers_src.is_dir():
+        shutil.copytree(stickers_src, DEST / "built-in-stickers", symlinks=False)
     dependencies(gui, lib)
     loader = Path(output("patchelf", "--print-interpreter", str(gui)))
     copy(loader, lib / "ld-linux-x86-64.so.2.real")
-    copy(rpc, lib / "deltachat-rpc-server")
-    rpc_lib = lib / "rpc-rt"
-    rpc_lib.mkdir()
-    dependencies(rpc, rpc_lib)
-    copy(output("patchelf", "--print-interpreter", str(rpc)), rpc_lib / "ld-linux-x86-64.so.2")
+    copy(core_lib, lib / "libdeltachat.so")
+    dependencies(core_lib, lib)
     subprocess.run(["cc", "-shared", "-fPIC", "-Os", str(ROOT / "nix/spawnfix.c"),
                     "-ldl", "-o", str(lib / "libspawnfix.so")], check=True)
     dependencies(lib / "libspawnfix.so", lib)
@@ -83,7 +111,9 @@ def stage(allow_test_api=False):
         "DELTA_TEL_EXTRA_QT_PLUGIN_ROOTS", "").split(":") if p]
     for plugin_root in plugin_roots:
         for category in ("platforms", "platforminputcontexts", "xcbglintegrations",
-                         "imageformats", "iconengines", "styles", "multimedia"):
+                         "wayland-shell-integration", "wayland-decoration-client",
+                         "wayland-graphics-integration-client",
+                         "imageformats", "iconengines", "styles", "multimedia", "tls"):
             for plugin in sorted((plugin_root / category).glob("*.so")):
                 # Use one camera backend rather than bundling a second media stack.
                 if category == "multimedia" and plugin.name != "libffmpegmediaplugin.so":
@@ -92,6 +122,8 @@ def stage(allow_test_api=False):
                 dependencies(plugin, lib)
     if not (DEST / "telegram-plugins/multimedia/libffmpegmediaplugin.so").is_file():
         raise SystemExit("Required Qt camera backend missing")
+    if not (DEST / "telegram-plugins/tls/libqopensslbackend.so").is_file():
+        raise SystemExit("Required Qt TLS backend missing")
     for name in ("jpeg", "webp", "svg"):
         if not (DEST / f"telegram-plugins/imageformats/libq{name}.so").is_file():
             raise SystemExit(f"Required Qt image codec missing: {name}")
@@ -111,22 +143,17 @@ def stage(allow_test_api=False):
     copy(ROOT / "context/core/LICENSE", DEST / "licenses/Core-LICENSE")
     copy(ROOT / "licenses/ZXing-LICENSE", DEST / "licenses/ZXing-LICENSE")
     copy(ROOT / "licenses/TDLib-LICENSE", DEST / "licenses/TDLib-LICENSE")
+    elf_binaries = []
     for binary in DEST.rglob("*"):
         if not binary.is_file():
             continue
         with binary.open("rb") as stream:
-            elf = stream.read(4) == b"\x7fELF"
-        if not elf:
-            continue
-        subprocess.run(["strip", "--strip-unneeded", str(binary)], check=True)
-        if binary.name.startswith("ld-linux"):
-            continue
-        for needed in output("patchelf", "--print-needed", str(binary)).splitlines():
-            if needed.startswith("/"):
-                subprocess.run(["patchelf", "--replace-needed", needed,
-                                Path(needed).name, str(binary)], check=True)
-        relative = os.path.relpath(rpc_lib if "rpc-rt" in binary.parts else lib, binary.parent)
-        subprocess.run(["patchelf", "--set-rpath", "$ORIGIN/" + relative, str(binary)], check=True)
+            if stream.read(4) == b"\x7fELF":
+                elf_binaries.append(binary)
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        list(pool.map(lambda p: finalize_staged_elf(p, lib), elf_binaries))
+    (DEST / ".staged-ready").write_text("ok\n")
     print(f"Staged current release in {DEST}")
 
 
@@ -137,5 +164,10 @@ if __name__ == "__main__":
         action="store_true",
         help="Stage a test-API validation package. Publish paths must not set this.",
     )
+    parser.add_argument(
+        "--fast",
+        action="store_true",
+        help="Reuse cached runtime libraries in release-stage and only refresh app binaries.",
+    )
     args = parser.parse_args()
-    stage(allow_test_api=args.allow_test_api)
+    stage(allow_test_api=args.allow_test_api, fast=args.fast)

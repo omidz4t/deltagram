@@ -6,16 +6,30 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "base/weak_ptr.h"
 #include "data/data_peer.h"
 #include "data/data_peer_id.h"
+#include "data/data_user.h"
 #include "delta/delta_bridge.h"
+#include "info/info_controller.h"
+#include "info/info_memento.h"
 #include "lang/lang_keys.h"
+#include "main/main_session.h"
+#include "settings/settings_common_session.h"
+#include "styles/style_boxes.h"
+#include "styles/style_layers.h"
+#include "styles/style_menu_icons.h"
+#include "styles/style_settings.h"
+#include "styles/style_widgets.h"
 #include "ui/layers/generic_box.h"
+#include "ui/vertical_list.h"
+#include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
+#include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
-#include "styles/style_boxes.h"
-#include "styles/style_layers.h"
-#include "styles/style_widgets.h"
+
+#include <QtCore/QStringList>
+#include <QtGui/QClipboard>
+#include <QtGui/QGuiApplication>
 
 namespace Delta {
 namespace {
@@ -88,21 +102,87 @@ void WatchAccount(not_null<Ui::RpWidget*> widget, const std::shared_ptr<AccountS
 	return lines.join('\n');
 }
 
-[[nodiscard]] style::margins EncryptionInfoLabelPadding() {
-	const auto padding = st::boxPadding;
-	return QMargins(padding.left(), 0, padding.right(), padding.bottom());
+struct CoreInfoDetailData {
+	QString title;
+	QString heading;
+	QString body;
+	QString copyText;
+};
+
+CoreInfoDetailData &PendingCoreInfoDetail() {
+	static CoreInfoDetailData storage;
+	return storage;
 }
 
-[[nodiscard]] object_ptr<Ui::GenericBox> MakeEncryptionInfoBox(QString text) {
-	return Box([text = std::move(text)](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Encryption info"_q));
-		box->setMaxHeight(st::boxMaxListHeight);
-		const auto label = box->addRow(
-			object_ptr<Ui::FlatLabel>(box, text, st::boxLabel),
-			EncryptionInfoLabelPadding());
+class CoreInfoDetail final : public Settings::Section<CoreInfoDetail> {
+public:
+	CoreInfoDetail(
+		QWidget *parent,
+		not_null<Window::SessionController*> controller)
+	: Section(parent, controller)
+	, _detail(PendingCoreInfoDetail()) {
+		setupContent();
+	}
+
+	[[nodiscard]] rpl::producer<QString> title() override {
+		return rpl::single(_detail.title);
+	}
+
+private:
+	void setupContent() {
+		const auto content = Ui::CreateChild<Ui::VerticalLayout>(this);
+		const auto controller = this->controller();
+		const auto side = st::defaultSubsectionTitlePadding.left();
+		const auto skip = st::defaultVerticalListSkip;
+
+		Ui::AddSkip(content);
+		if (!_detail.heading.isEmpty()) {
+			Ui::AddSubsectionTitle(content, rpl::single(_detail.heading));
+		}
+		const auto label = content->add(
+			object_ptr<Ui::FlatLabel>(content, _detail.body, st::boxLabel),
+			style::margins(side, skip, side, skip * 2));
 		label->setSelectable(true);
-		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-	});
+
+		if (!_detail.copyText.isEmpty()) {
+			Ui::AddSkip(content);
+			Ui::AddDivider(content);
+			Ui::AddSkip(content);
+			const auto copyBtn = content->add(
+				object_ptr<Ui::SettingsButton>(
+					content,
+					rpl::single(u"Copy"_q),
+					st::settingsButton));
+			Settings::AddButtonIcon(
+				copyBtn,
+				st::settingsButton,
+				{ &st::menuIconCopy });
+			const auto copyText = _detail.copyText;
+			const auto weakController = base::make_weak(controller);
+			copyBtn->setClickedCallback([=] {
+				if (const auto clipboard = QGuiApplication::clipboard()) {
+					clipboard->setText(copyText);
+				}
+				if (weakController) {
+					weakController->showToast(u"Copied to clipboard."_q);
+				}
+			});
+		}
+
+		Ui::AddSkip(content);
+		Ui::ResizeFitChild(this, content);
+	}
+
+	CoreInfoDetailData _detail;
+};
+
+void ShowCoreInfoDetailPage(
+		not_null<Window::SessionController*> controller,
+		CoreInfoDetailData detail) {
+	PendingCoreInfoDetail() = std::move(detail);
+	controller->showSection(std::make_shared<Info::Memento>(
+		Info::Settings::Tag{ controller->session().user() },
+		Info::Section(CoreInfoDetail::Id())));
 }
 
 void ShowEncryptionBox(
@@ -111,32 +191,16 @@ void ShowEncryptionBox(
 		std::optional<int> contactId,
 		std::optional<int> chatId) {
 	const auto current = CaptureAccountGuard();
-	const auto consumed = std::make_shared<bool>(false);
-	const auto loading = controller->show(Box([scope, consumed](
-			not_null<Ui::GenericBox*> box) {
-		box->boxClosing() | rpl::on_next([consumed] {
-			*consumed = true;
-		}, box->lifetime());
-		box->setTitle(rpl::single(u"Encryption info"_q));
-		box->addRow(
-			object_ptr<Ui::FlatLabel>(box, u"Loading…"_q, st::boxLabel),
-			EncryptionInfoLabelPadding());
-		WatchAccount(box, scope);
-		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-	}));
-	const auto abandoned = [=] {
-		return *consumed || !loading;
-	};
 	const auto present = crl::guard(controller, [=](QString text) {
-		if (abandoned()) {
-			return;
-		}
-		*consumed = true;
-		loading->closeBox();
 		if (current && !current()) {
 			return;
 		}
-		controller->show(MakeEncryptionInfoBox(std::move(text)));
+		ShowCoreInfoDetailPage(controller, CoreInfoDetailData{
+			.title = u"Encryption info"_q,
+			.heading = u"End-to-End Encryption"_q,
+			.body = text,
+			.copyText = text,
+		});
 	});
 	ReadCoreEncryptionInfo(
 		LiveProfileRpc(current),
@@ -144,13 +208,8 @@ void ShowEncryptionBox(
 		kLiveAccount,
 		contactId,
 		chatId,
-		crl::guard(controller, [=](CoreProfileResult result) {
-			if (abandoned()) {
-				return;
-			}
+		crl::guard(controller, [=, scope = scope](CoreProfileResult result) {
 			if (current && !current()) {
-				*consumed = true;
-				loading->closeBox();
 				return;
 			}
 			if (result.outcome != CoreProfileOutcome::Verified) {
@@ -170,13 +229,8 @@ void ShowEncryptionBox(
 				kLiveAccount,
 				contactId,
 				std::nullopt,
-				crl::guard(controller, [=](CoreProfileResult contact) {
-					if (abandoned()) {
-						return;
-					}
+				crl::guard(controller, [=, scope = scope](CoreProfileResult contact) {
 					if (current && !current()) {
-						*consumed = true;
-						loading->closeBox();
 						return;
 					}
 					if (CoreProfileSucceeded(contact)) {
@@ -186,6 +240,114 @@ void ShowEncryptionBox(
 					} else {
 						present(text);
 					}
+				}));
+		}));
+}
+
+[[nodiscard]] QStringList ExtractRelaysFromEncryptionInfo(const QString &info) {
+	QStringList relays;
+	const auto marker = u"\nRelays:"_q;
+	auto idx = info.indexOf(marker);
+	if (idx < 0 && info.startsWith(u"Relays:"_q)) {
+		idx = 0;
+	}
+	if (idx < 0) {
+		return relays;
+	}
+	const auto tail = info.mid(idx + (idx == 0 ? 7 : marker.size()));
+	for (const auto &rawLine : tail.split('\n')) {
+		const auto line = rawLine.trimmed();
+		if (line.isEmpty()) {
+			if (!relays.isEmpty()) {
+				break;
+			}
+			continue;
+		}
+		if (!relays.contains(line, Qt::CaseInsensitive)) {
+			relays.push_back(line);
+		}
+	}
+	return relays;
+}
+
+void ShowConnectionBox(
+		not_null<Window::SessionController*> controller,
+		const std::shared_ptr<AccountScope> &scope,
+		std::optional<int> contactId,
+		std::optional<int> chatId) {
+	const auto current = CaptureAccountGuard();
+	const auto present = crl::guard(controller, [=](QString address, QStringList relays) {
+		if (current && !current()) {
+			return;
+		}
+		QStringList lines;
+		if (!relays.isEmpty()) {
+			for (const auto &relay : relays) {
+				const auto at = relay.indexOf('@');
+				const auto host = (at >= 0) ? relay.mid(at + 1) : QString();
+				lines.push_back(host.isEmpty()
+					? (u"• "_q + relay)
+					: u"• %1 (%2)"_q.arg(host, relay));
+			}
+		} else if (!address.isEmpty()) {
+			const auto at = address.indexOf('@');
+			const auto host = (at >= 0) ? address.mid(at + 1) : QString();
+			lines.push_back(host.isEmpty()
+				? (u"• "_q + address)
+				: u"• %1 (%2)"_q.arg(host, address));
+		} else {
+			lines.push_back(u"No relays available yet."_q);
+		}
+		const auto copyList = !relays.isEmpty()
+			? relays.join('\n')
+			: address;
+		ShowCoreInfoDetailPage(controller, CoreInfoDetailData{
+			.title = u"Connection info"_q,
+			.heading = (relays.size() > 1) ? u"Relays"_q : u"Relay"_q,
+			.body = lines.join('\n'),
+			.copyText = copyList,
+		});
+	});
+	ReadCoreEncryptionInfo(
+		LiveProfileRpc(current),
+		*scope,
+		kLiveAccount,
+		contactId,
+		chatId,
+		crl::guard(controller, [=, scope = scope](CoreProfileResult result) {
+			if (current && !current()) {
+				return;
+			}
+			auto relays = (result.outcome == CoreProfileOutcome::Verified)
+				? ExtractRelaysFromEncryptionInfo(result.text)
+				: QStringList();
+			ResolveCoreProfileContact(
+				LiveProfileRpc(current),
+				*scope,
+				kLiveAccount,
+				contactId,
+				chatId,
+				crl::guard(controller, [=, scope = scope, relays = std::move(relays)](CoreProfileResult contact) mutable {
+					if (current && !current()) {
+						return;
+					}
+					if (!CoreProfileSucceeded(contact) || contact.contact.id <= 0) {
+						present(QString(), std::move(relays));
+						return;
+					}
+					AccountRequest(
+						u"get_contact"_q,
+						{ contact.contact.id },
+						crl::guard(controller, [=, relays = std::move(relays)](QJsonValue value, QString) mutable {
+							if (current && !current()) {
+								return;
+							}
+							const auto addr = value.toObject().value(u"address"_q).toString().trimmed();
+							if (!addr.isEmpty() && !relays.contains(addr, Qt::CaseInsensitive)) {
+								relays.prepend(addr);
+							}
+							present(addr, std::move(relays));
+						}));
 				}));
 		}));
 }
@@ -237,6 +399,42 @@ void ShowCorePeerEncryptionInfo(
 	}
 	if (const auto chat = ProfileChatId(userId)) {
 		ShowEncryptionBox(
+			controller,
+			std::make_shared<AccountScope>(),
+			std::nullopt,
+			chat);
+		return;
+	}
+	controller->showToast(kCoreEncryptionUnavailable);
+}
+
+void ShowCorePeerConnectionInfo(
+		Window::SessionController *controller,
+		std::uint64_t userId) {
+	if (!controller) {
+		return;
+	}
+	if (!OwnsSession(&controller->session())
+		|| IsSystemUser(userId)
+		|| IsGroup(userId)) {
+		controller->showToast(kCoreEncryptionUnavailable);
+		return;
+	}
+	const auto current = CaptureAccountGuard();
+	if (!current || !current()) {
+		controller->showToast(kCoreEncryptionUnreadable);
+		return;
+	}
+	if (const auto contact = SenderContactId(userId)) {
+		ShowConnectionBox(
+			controller,
+			std::make_shared<AccountScope>(),
+			contact,
+			std::nullopt);
+		return;
+	}
+	if (const auto chat = ProfileChatId(userId)) {
+		ShowConnectionBox(
 			controller,
 			std::make_shared<AccountScope>(),
 			std::nullopt,

@@ -6,7 +6,13 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "core/launcher.h"
+#include "delta/delta_rpc.h"
+#include "delta/delta_updater.h"
 
+#include <cstring>
+#include <cstdio>
+
+#include <QCoreApplication>
 #include <QFile>
 #include <QGuiApplication>
 #include <QOpenGLContext>
@@ -69,7 +75,7 @@ static void deltaTelGlProbeOrContinue() {
 		return;
 	}
 	int argc = 1;
-	char name[] = "delta-tel-gl-probe";
+	char name[] = "deltagram-gl-probe";
 	char *argv[] = { name, nullptr };
 	QSurfaceFormat format;
 	format.setVersion(4, 3);
@@ -88,13 +94,49 @@ static void deltaTelGlProbeOrContinue() {
 }
 
 int main(int argc, char *argv[]) {
-	deltaTelGlProbeOrContinue();
 	// OpenSSL's own atexit handler runs OPENSSL_cleanup() on the main thread
 	// and frees the library globals while detached background tasks can still
 	// be inside OpenSSL, so an ordinary quit can fault on a worker thread.
 	// Suppressing that registration leaves the library state alive until the
 	// process exits, which is the trade we want: the OS reclaims it anyway.
 	OPENSSL_init_crypto(OPENSSL_INIT_NO_ATEXIT, nullptr);
+	if (argc >= 2 && std::strcmp(argv[1], "--bundle-rpc") == 0) {
+		return DeltaRpc::RunStdioServer(argc - 2, argv + 2);
+	}
+	if (argc >= 2 && std::strcmp(argv[1], "--check-update") == 0) {
+		const auto download = (argc >= 3 && std::strcmp(argv[2], "--download") == 0);
+		QCoreApplication app(argc, argv);
+		auto &updater = Delta::Updater::Instance();
+		rpl::lifetime life;
+		auto lastPct = -1;
+		updater.statusValue() | rpl::on_next([&](const Delta::UpdateStatus &s) {
+			using State = Delta::UpdateState;
+			if (s.state == State::Downloading && s.percent != lastPct && s.percent % 10 == 0) {
+				lastPct = s.percent;
+				std::fprintf(stdout, "DOWNLOADING %s %d%%\n",
+					s.latestVersion.toUtf8().constData(), s.percent);
+				std::fflush(stdout);
+			} else if (s.state == State::UpToDate) {
+				std::fprintf(stdout, "UP_TO_DATE %s\n", s.currentVersion.toUtf8().constData());
+				std::fflush(stdout);
+				app.exit(0);
+			} else if (s.state == State::Ready) {
+				std::fprintf(stdout, "READY %s %s %s\n",
+					s.latestVersion.toUtf8().constData(),
+					s.readyFilePath.toUtf8().constData(),
+					s.releaseUrl.toUtf8().constData());
+				std::fflush(stdout);
+				app.exit(0);
+			} else if (s.state == State::Failed) {
+				std::fprintf(stderr, "FAILED %s\n", s.error.toUtf8().constData());
+				std::fflush(stderr);
+				app.exit(1);
+			}
+		}, life);
+		updater.checkNow(download);
+		return app.exec();
+	}
+	deltaTelGlProbeOrContinue();
 
 	const auto launcher = Core::Launcher::Create(argc, argv);
 	return launcher ? launcher->exec() : 1;

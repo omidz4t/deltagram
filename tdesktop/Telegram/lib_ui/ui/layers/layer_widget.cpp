@@ -19,6 +19,7 @@
 #include "styles/style_widgets.h"
 #include "styles/palette.h"
 
+#include <QtGui/QPainterPath>
 #include <QtGui/QtEvents>
 
 namespace Ui {
@@ -41,11 +42,22 @@ public:
 	[[nodiscard]] bool hasBodyCache() const;
 	void refreshBodyCache(QPixmap &&bodyCache);
 	void startAnimation(Action action, crl::time duration = 0);
+	void startLayerTransition(
+		QPixmap &&fromCache,
+		QRect fromBox,
+		QPixmap &&toCache,
+		QRect toBox,
+		bool forward,
+		bool toSpecial = false,
+		crl::time duration = 0);
 	void skipAnimation(Action action, crl::time duration = 0);
 	void finishAnimating();
 
 	bool animating() const {
-		return _a_mainMenuShown.animating() || _a_specialLayerShown.animating() || _a_layerShown.animating();
+		return _a_mainMenuShown.animating()
+			|| _a_specialLayerShown.animating()
+			|| _a_layerShown.animating()
+			|| _a_layerTransition.animating();
 	}
 
 protected:
@@ -67,19 +79,24 @@ private:
 	int _mainMenuCacheWidth = 0;
 	QPixmap _specialLayerCache;
 	QPixmap _layerCache;
+	QPixmap _fromLayerCache;
+	QPixmap _toLayerCache;
 
 	Fn<void()> _doneCallback;
 
 	bool _wasAnimating = false;
 	bool _inPaintEvent = false;
 	bool _repaintIssued = false;
+	bool _transitionForward = true;
 	Ui::Animations::Simple _a_shown;
 	Ui::Animations::Simple _a_mainMenuShown;
 	Ui::Animations::Simple _a_specialLayerShown;
 	Ui::Animations::Simple _a_layerShown;
+	Ui::Animations::Simple _a_layerTransition;
 
 	QRect _specialLayerBox, _specialLayerCacheBox;
 	QRect _layerBox, _layerCacheBox;
+	QRect _fromLayerBox, _toLayerBox;
 	int _mainMenuRight = 0;
 
 	bool _mainMenuShown = false;
@@ -124,6 +141,8 @@ void LayerStackWidget::BackgroundWidget::refreshBodyCache(
 void LayerStackWidget::BackgroundWidget::startAnimation(
 		Action action,
 		crl::time duration) {
+	_a_layerTransition.stop();
+	_fromLayerCache = _toLayerCache = QPixmap();
 	_duration = (duration > 0) ? duration : st::boxDuration;
 	if (action == Action::ShowMainMenu) {
 		setMainMenuShown(true);
@@ -148,6 +167,44 @@ void LayerStackWidget::BackgroundWidget::startAnimation(
 	checkIfDone();
 }
 
+void LayerStackWidget::BackgroundWidget::startLayerTransition(
+		QPixmap &&fromCache,
+		QRect fromBox,
+		QPixmap &&toCache,
+		QRect toBox,
+		bool forward,
+		bool toSpecial,
+		crl::time duration) {
+	_fromLayerCache = std::move(fromCache);
+	_toLayerCache = std::move(toCache);
+	_fromLayerBox = fromBox;
+	_toLayerBox = toBox;
+	_transitionForward = forward;
+	_layerCache = QPixmap();
+	_specialLayerCache = QPixmap();
+	_a_layerShown.stop();
+	_a_specialLayerShown.stop();
+	if (toSpecial) {
+		_layerShown = false;
+		_specialLayerShown = true;
+		_layerBox = QRect();
+		_specialLayerBox = toBox;
+	} else {
+		_layerShown = true;
+		_layerBox = toBox;
+	}
+	_repaintIssued = false;
+	_wasAnimating = true;
+	_duration = (duration > 0) ? duration : st::boxDuration;
+	_a_layerTransition.start(
+		[this] { animationCallback(); },
+		0.,
+		1.,
+		_duration,
+		anim::easeOutCubic);
+	update();
+}
+
 void LayerStackWidget::BackgroundWidget::skipAnimation(
 		Action action,
 		crl::time duration) {
@@ -162,6 +219,7 @@ void LayerStackWidget::BackgroundWidget::checkIfDone() {
 	}
 	_wasAnimating = false;
 	_mainMenuCache = _specialLayerCache = _layerCache = QPixmap();
+	_fromLayerCache = _toLayerCache = QPixmap();
 	removeBodyCache();
 	if (_doneCallback) {
 		_doneCallback();
@@ -316,19 +374,62 @@ void LayerStackWidget::BackgroundWidget::paintEvent(QPaintEvent *e) {
 		auto cacheTop = specialLayerBox.y() - (specialLayerBox.y() > 0 ? st::boxRoundShadow.extend.top() : 0);
 		p.drawPixmapLeft(cacheLeft, cacheTop, width(), _specialLayerCache);
 	}
-	if (!layerBox.isEmpty()) {
-		if (!_specialLayerCache.isNull()) {
-			p.setOpacity(overSpecialOpacity);
-			p.fillRect(specialLayerBox, st::layerBg);
+	const auto transitionActive = _a_layerTransition.animating()
+		&& !_fromLayerCache.isNull()
+		&& !_toLayerCache.isNull();
+	if (transitionActive) {
+		const auto progress = _a_layerTransition.value(1.);
+		const auto curRect = QRect(
+			anim::interpolate(_fromLayerBox.x(), _toLayerBox.x(), progress),
+			anim::interpolate(_fromLayerBox.y(), _toLayerBox.y(), progress),
+			anim::interpolate(_fromLayerBox.width(), _toLayerBox.width(), progress),
+			anim::interpolate(_fromLayerBox.height(), _toLayerBox.height(), progress));
+		p.setOpacity(1.);
+		Ui::Shadow::paint(p, curRect, width(), st::boxRoundShadow);
+		{
+			auto hq = PainterHighQualityEnabler(p);
+			auto clipPath = QPainterPath();
+			clipPath.addRoundedRect(curRect, st::boxRadius, st::boxRadius);
+			p.save();
+			p.setClipPath(clipPath);
+			p.fillRect(curRect, st::boxBg);
+
+			const auto slide = st::boxRadius * 3;
+			const auto dir = _transitionForward ? 1 : -1;
+			const auto fromAlpha = std::clamp(1. - progress * 1.8, 0., 1.);
+			const auto toAlpha = std::clamp((progress - 0.12) / 0.88, 0., 1.);
+
+			if (fromAlpha > 0.) {
+				p.setOpacity(fromAlpha);
+				const auto fromOffset = QPoint(
+					-dir * int(std::round(slide * progress)),
+					0);
+				p.drawPixmap(curRect.topLeft() + fromOffset, _fromLayerCache);
+			}
+			if (toAlpha > 0.) {
+				p.setOpacity(toAlpha);
+				const auto toOffset = QPoint(
+					dir * int(std::round(slide * (1. - progress))),
+					0);
+				p.drawPixmap(curRect.topLeft() + toOffset, _toLayerCache);
+			}
+			p.restore();
 		}
-		if (_layerCache.isNull()) {
+	} else {
+		if (!layerBox.isEmpty()) {
+			if (!_specialLayerCache.isNull()) {
+				p.setOpacity(overSpecialOpacity);
+				p.fillRect(specialLayerBox, st::layerBg);
+			}
+			if (_layerCache.isNull()) {
+				p.setOpacity(layerOpacity);
+				Ui::Shadow::paint(p, layerBox, width(), st::boxRoundShadow);
+			}
+		}
+		if (!_layerCache.isNull() && layerOpacity > 0) {
 			p.setOpacity(layerOpacity);
-			Ui::Shadow::paint(p, layerBox, width(), st::boxRoundShadow);
+			p.drawPixmapLeft(layerBox.topLeft() - QPoint(st::boxRoundShadow.extend.left(), st::boxRoundShadow.extend.top()), width(), _layerCache);
 		}
-	}
-	if (!_layerCache.isNull() && layerOpacity > 0) {
-		p.setOpacity(layerOpacity);
-		p.drawPixmapLeft(layerBox.topLeft() - QPoint(st::boxRoundShadow.extend.left(), st::boxRoundShadow.extend.top()), width(), _layerCache);
 	}
 	if (!_mainMenuCache.isNull() && mainMenuRight > 0) {
 		p.setOpacity(1.);
@@ -348,6 +449,7 @@ void LayerStackWidget::BackgroundWidget::finishAnimating() {
 	_a_mainMenuShown.stop();
 	_a_specialLayerShown.stop();
 	_a_layerShown.stop();
+	_a_layerTransition.stop();
 	checkIfDone();
 }
 
@@ -437,6 +539,34 @@ void LayerStackWidget::hideCurrent(anim::type animated) {
 }
 
 void LayerStackWidget::hideLayers(anim::type animated) {
+	if (animated != anim::type::instant
+		&& !anim::Disabled()
+		&& !_background->animating()
+		&& currentLayer()
+		&& _specialLayer
+		&& currentLayer()->isVisible()
+		&& !currentLayer()->geometry().isEmpty()) {
+		auto fromCache = Ui::GrabWidget(currentLayer());
+		const auto fromBox = currentLayer()->geometry();
+		clearLayers();
+		if (_specialLayer) {
+			_specialLayer->parentResized();
+			if (!_specialLayer->geometry().isEmpty()) {
+				auto toCache = Ui::GrabWidget(_specialLayer);
+				const auto toBox = _specialLayer->geometry();
+				_specialLayer->hide();
+				_background->startLayerTransition(
+					std::move(fromCache),
+					fromBox,
+					std::move(toCache),
+					toBox,
+					false,
+					true,
+					_specialLayer->animationDuration());
+				return;
+			}
+		}
+	}
 	const auto duration = (animated == anim::type::normal && currentLayer())
 		? currentLayer()->animationDuration()
 		: 0;
@@ -597,12 +727,34 @@ void LayerStackWidget::closeLayer(not_null<LayerWidget*> layer) {
 		if (_layers.size() == 1) {
 			hideCurrent(anim::type::normal);
 		} else {
+			auto fromCache = QPixmap();
+			auto fromBox = QRect();
+			const auto animateTransition = !_background->animating()
+				&& !anim::Disabled()
+				&& layer->isVisible()
+				&& !layer->geometry().isEmpty();
+			if (animateTransition) {
+				fromCache = Ui::GrabWidget(layer);
+				fromBox = layer->geometry();
+			}
 			const auto taken = std::move(_layers.back());
 			_layers.pop_back();
 
 			layer = currentLayer();
 			layer->parentResized();
-			if (!_background->animating()) {
+			if (animateTransition && !layer->geometry().isEmpty()) {
+				auto toCache = Ui::GrabWidget(layer);
+				const auto toBox = layer->geometry();
+				layer->hide();
+				_background->startLayerTransition(
+					std::move(fromCache),
+					fromBox,
+					std::move(toCache),
+					toBox,
+					false,
+					false,
+					layer->animationDuration());
+			} else if (!_background->animating()) {
 				layer->show();
 				showFinished();
 			}
@@ -768,8 +920,12 @@ void LayerStackWidget::animationDone() {
 		hidden = false;
 	}
 	if (_specialLayer) {
-		integration.setCrashAnnotation("ShowingWidget", u"SpecialLayer"_q);
-		_specialLayer->show();
+		if (!currentLayer()) {
+			integration.setCrashAnnotation("ShowingWidget", u"SpecialLayer"_q);
+			_specialLayer->show();
+		} else {
+			_specialLayer->hide();
+		}
 		hidden = false;
 	}
 	if (auto layer = currentLayer()) {
@@ -812,6 +968,34 @@ void LayerStackWidget::showFinished() {
 void LayerStackWidget::showSpecialLayer(
 		object_ptr<LayerWidget> layer,
 		anim::type animated) {
+	if (_specialLayer
+		&& _specialLayer->isVisible()
+		&& !_layers.size()
+		&& !_mainMenu
+		&& animated != anim::type::instant
+		&& !anim::Disabled()
+		&& !_background->animating()
+		&& !_specialLayer->geometry().isEmpty()) {
+		auto fromCache = Ui::GrabWidget(_specialLayer);
+		const auto fromBox = _specialLayer->geometry();
+		_specialLayer.destroy();
+		_specialLayer = std::move(layer);
+		initChildLayer(_specialLayer);
+		if (!_specialLayer->geometry().isEmpty()) {
+			auto toCache = Ui::GrabWidget(_specialLayer);
+			const auto toBox = _specialLayer->geometry();
+			_specialLayer->hide();
+			_background->startLayerTransition(
+				std::move(fromCache),
+				fromBox,
+				std::move(toCache),
+				toBox,
+				true,
+				true,
+				_specialLayer->animationDuration());
+			return;
+		}
+	}
 	startAnimation([&] {
 		_specialLayer.destroy();
 		_specialLayer = std::move(layer);
@@ -879,18 +1063,50 @@ LayerWidget *LayerStackWidget::pushLayer(
 		std::unique_ptr<LayerWidget> layer,
 		anim::type animated) {
 	const auto oldLayer = currentLayer();
+	const auto fromWidget = oldLayer
+		? oldLayer
+		: (_specialLayer && _specialLayer->isVisible() ? _specialLayer.data() : nullptr);
+	auto fromCache = QPixmap();
+	auto fromBox = QRect();
+	const auto animateTransition = (fromWidget != nullptr)
+		&& (animated != anim::type::instant)
+		&& !anim::Disabled()
+		&& !_background->animating()
+		&& fromWidget->isVisible()
+		&& !fromWidget->geometry().isEmpty();
+	if (animateTransition) {
+		fromCache = Ui::GrabWidget(fromWidget);
+		fromBox = fromWidget->geometry();
+	}
 	if (oldLayer) {
 		if (Ui::InFocusChain(oldLayer)) {
 			setFocus();
 		}
 		oldLayer->hide();
+	} else if (animateTransition && _specialLayer) {
+		if (Ui::InFocusChain(_specialLayer)) {
+			setFocus();
+		}
+		_specialLayer->hide();
 	}
 	_layers.push_back(std::move(layer));
 	const auto raw = _layers.back().get();
 	initChildLayer(raw);
 
-	if (_layers.size() > 1) {
-		if (!_background->animating()) {
+	if (_layers.size() > 1 || (animateTransition && _specialLayer)) {
+		if (animateTransition && !raw->geometry().isEmpty()) {
+			auto toCache = Ui::GrabWidget(raw);
+			const auto toBox = raw->geometry();
+			raw->hide();
+			_background->startLayerTransition(
+				std::move(fromCache),
+				fromBox,
+				std::move(toCache),
+				toBox,
+				true,
+				false,
+				raw->animationDuration());
+		} else if (!_background->animating()) {
 			raw->setVisible(true);
 			showFinished();
 		}

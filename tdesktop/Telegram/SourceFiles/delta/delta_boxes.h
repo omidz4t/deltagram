@@ -5,6 +5,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 
 #include "ui/rp_widget.h"
 
+#include <QJsonObject>
 #include <QString>
 
 #include <memory>
@@ -50,6 +51,10 @@ void ShowInviteQr(not_null<Window::SessionController*> controller);
 void ShowSecondDevice(not_null<Window::SessionController*> controller);
 void ShowBackupExport(not_null<Window::SessionController*> controller);
 void ShowRelays(not_null<Window::SessionController*> controller);
+void ShowRelayEditor(
+	not_null<Window::SessionController*> controller,
+	QJsonObject transport,
+	Fn<void()> refreshed = nullptr);
 void ShowApps(not_null<Main::Session*> session);
 [[nodiscard]] QString AppPickerUrl();
 void SetAppPickerUrl(const QString &url);
@@ -75,6 +80,12 @@ void ShowGroupInfo(not_null<Window::SessionController*> controller, int userId,
 	not_null<Window::SessionController*> controller,
 	not_null<PeerData*> peer,
 	const Window::SectionShow &params);
-void ShowChannelInvite(not_null<Main::Session*> session, int userId);
+void ShowChannelInvite(
+	not_null<Main::Session*> session,
+	int userId,
+	Fn<void()> onShown = nullptr);
+void ShowCoreShareContactBox(
+	not_null<Window::SessionController*> controller,
+	std::uint64_t userId);
 
 } // namespace Delta

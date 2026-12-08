@@ -3282,6 +3282,12 @@ void ActionsFiller::fillUserActions(not_null<UserData*> user) {
 				rpl::single(true),
 				[=] { Delta::ShowCorePeerEncryptionInfo(controller, id); },
 				&st::infoIconInformation);
+			AddActionButton(
+				_wrap,
+				rpl::single(u"Connection info"_q),
+				rpl::single(true),
+				[=] { Delta::ShowCorePeerConnectionInfo(controller, id); },
+				&st::infoIconInformation);
 		}
 	}
 	if (CanReportBot(user)) {

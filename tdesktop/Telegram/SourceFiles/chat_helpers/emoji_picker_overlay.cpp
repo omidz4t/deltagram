@@ -64,6 +64,7 @@ private:
 	struct Cell {
 		EmojiPtr emoji = nullptr;
 		QRect rect;
+		Ui::Animations::Simple hoverAnim;
 	};
 
 	[[nodiscard]] int cellAtPoint(QPoint p) const;
@@ -95,6 +96,7 @@ private:
 	struct Cell {
 		EmojiPtr emoji = nullptr;
 		QRect rect;
+		Ui::Animations::Simple hoverAnim;
 	};
 
 	[[nodiscard]] int cellAtPoint(QPoint p) const;
@@ -117,14 +119,16 @@ void DrawEmojiCell(
 		const QRect &cell,
 		EmojiPtr emoji,
 		bool selected,
-		bool hovered) {
+		float64 hoverProgress) {
 	if (selected) {
 		p.setPen(Qt::NoPen);
 		p.setBrush(st::stickersEmojiPickerSelectedBg);
 		p.drawEllipse(cell);
-	} else if (hovered) {
+	} else if (hoverProgress > 0.) {
 		p.setPen(Qt::NoPen);
-		p.setBrush(anim::with_alpha(st::windowSubTextFg->c, 0.12));
+		p.setBrush(anim::with_alpha(
+			st::windowSubTextFg->c,
+			0.12 * hoverProgress));
 		p.drawEllipse(cell);
 	}
 	if (!emoji) {
@@ -132,26 +136,28 @@ void DrawEmojiCell(
 	}
 	const auto esize = Ui::Emoji::GetSizeLarge();
 	const auto dpr = style::DevicePixelRatio();
-	const auto pixelSize = esize / dpr;
-	const auto drawSize = std::min(
+	const auto pixelSize = float64(esize) / dpr;
+	const auto baseDraw = std::min(
 		pixelSize,
-		st::stickersEmojiPickerItemSize - 4);
-	const auto x = cell.x() + (cell.width() - drawSize) / 2;
-	const auto y = cell.y() + (cell.height() - drawSize) / 2;
-	if (drawSize == pixelSize) {
+		float64(st::stickersEmojiPickerItemSize - 4));
+	const auto scale = (baseDraw / pixelSize) * (1. + 0.16 * hoverProgress);
+	const auto cx = cell.x() + cell.width() * 0.5;
+	const auto cy = cell.y() + cell.height() * 0.5;
+	if (std::abs(scale - 1.) < 0.001) {
+		const auto x = int(std::round(cx - pixelSize * 0.5));
+		const auto y = int(std::round(cy - pixelSize * 0.5));
 		Ui::Emoji::Draw(p, emoji, esize, x, y);
 	} else {
-		const auto target = QRect(x, y, drawSize, drawSize);
-		auto buffer = QImage(
-			QSize(pixelSize, pixelSize) * dpr,
-			QImage::Format_ARGB32_Premultiplied);
-		buffer.fill(Qt::transparent);
-		buffer.setDevicePixelRatio(dpr);
-		{
-			auto q = QPainter(&buffer);
-			Ui::Emoji::Draw(q, emoji, esize, 0, 0);
-		}
-		p.drawImage(target, buffer);
+		p.save();
+		p.translate(cx, cy);
+		p.scale(scale, scale);
+		Ui::Emoji::Draw(
+			p,
+			emoji,
+			esize,
+			-int(std::round(pixelSize * 0.5)),
+			-int(std::round(pixelSize * 0.5)));
+		p.restore();
 	}
 }
 
@@ -199,7 +205,10 @@ void EmojiPickerOverlay::Strip::refresh() {
 	auto x = 0;
 	const auto y = (height() - item) / 2;
 	for (const auto emoji : order) {
-		_cells.push_back({ emoji, QRect(x, y, item, item) });
+		auto cell = Cell();
+		cell.emoji = emoji;
+		cell.rect = QRect(x, y, item, item);
+		_cells.push_back(std::move(cell));
 		x += item + skip;
 	}
 	_hover = -1;
@@ -220,7 +229,27 @@ void EmojiPickerOverlay::Strip::updateHover(int index) {
 	if (_hover == index) {
 		return;
 	}
+	const auto prev = _hover;
 	_hover = index;
+	constexpr auto kHoverDuration = crl::time(130);
+	if (prev >= 0 && prev < int(_cells.size())) {
+		const auto from = _cells[prev].hoverAnim.value(1.);
+		_cells[prev].hoverAnim.start(
+			[=] { update(); },
+			from,
+			0.,
+			kHoverDuration,
+			anim::easeOutCubic);
+	}
+	if (_hover >= 0 && _hover < int(_cells.size())) {
+		const auto from = _cells[_hover].hoverAnim.value(0.);
+		_cells[_hover].hoverAnim.start(
+			[=] { update(); },
+			from,
+			1.,
+			kHoverDuration,
+			anim::easeOutBack);
+	}
 	update();
 }
 
@@ -234,7 +263,8 @@ void EmojiPickerOverlay::Strip::paintEvent(QPaintEvent *e) {
 				_owner->_selectedList.begin(),
 				_owner->_selectedList.end(),
 				cell.emoji);
-		DrawEmojiCell(p, cell.rect, cell.emoji, selected, i == _hover);
+		const auto hover = cell.hoverAnim.value(i == _hover ? 1. : 0.);
+		DrawEmojiCell(p, cell.rect, cell.emoji, selected, hover);
 	}
 }
 
@@ -341,7 +371,7 @@ void EmojiPickerOverlay::Grid::paintEvent(QPaintEvent *e) {
 				_owner->_selectedList.begin(),
 				_owner->_selectedList.end(),
 				cell.emoji);
-		DrawEmojiCell(p, cell.rect, cell.emoji, selected, i == _hover);
+		DrawEmojiCell(p, cell.rect, cell.emoji, selected, (i == _hover) ? 1. : 0.);
 	}
 }
 

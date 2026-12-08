@@ -1187,22 +1187,12 @@ bool Account::persistBackendTag(Main::AccountBackend backend) {
 }
 
 void Account::applyBackendMigration(Main::AccountBackendRecordKind record) {
-	const auto identity = backendStoreIdentity();
-	const auto path = backendStorePath();
-	const auto store = Main::ReadAccountBackendStore(path, identity);
-	const auto evidence = Main::MakeAccountBackendMigrationEvidence(
-		record,
-		store,
-		_owner->hasStoredMtpAuthorizationKeys(),
-		false);
-	const auto migration = Main::ResolveStoredAccountBackend(evidence);
-	if (!Main::IsBoundAccountBackend(migration.backend)) {
-		return;
-	}
-	const auto result = _owner->bindBackend(migration.backend);
+	(void)record;
+	// Deltagram is Delta Chat (Chatmail Core) only: always bind every account to Core.
+	const auto result = _owner->bindBackend(Main::AccountBackend::Core);
 	if (result == Main::AccountBackendBindResult::RejectedPersistFailed) {
 		LOG(("App Error: account backend metadata persist failed; "
-			"leaving Unspecified."));
+			"continuing with Core backend."));
 	}
 }
 

@@ -59,6 +59,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/settings_faq_suggestions.h"
 #include "settings/sections/settings_credits.h"
 #include "settings/sections/settings_folders.h"
+#include "settings/sections/settings_connectivity.h"
+#include "settings/sections/settings_relays.h"
 #include "settings/sections/settings_information.h"
 #include "settings/sections/settings_notifications.h"
 #include "settings/settings_power_saving.h"
@@ -112,7 +114,8 @@ public:
 	Cover(
 		QWidget *parent,
 		not_null<Window::SessionController*> controller,
-		not_null<UserData*> user);
+		not_null<UserData*> user,
+		Fn<void(Type)> showOther);
 	~Cover();
 
 	[[nodiscard]] not_null<Ui::UserpicButton*> userpic() const {
@@ -130,6 +133,7 @@ private:
 
 	const not_null<Window::SessionController*> _controller;
 	const not_null<UserData*> _user;
+	Fn<void(Type)> _showOther;
 	Info::Profile::EmojiStatusPanel _emojiStatusPanel;
 	Info::Profile::Badge _badge;
 
@@ -145,7 +149,8 @@ private:
 Cover::Cover(
 	QWidget *parent,
 	not_null<Window::SessionController*> controller,
-	not_null<UserData*> user)
+	not_null<UserData*> user,
+	Fn<void(Type)> showOther)
 : FixedHeightWidget(
 	parent,
 	st::settingsPhotoTop
@@ -153,6 +158,7 @@ Cover::Cover(
 		+ st::settingsPhotoBottom)
 , _controller(controller)
 , _user(user)
+, _showOther(std::move(showOther))
 , _badge(
 	this,
 	st::settingsCoverBadge,
@@ -346,11 +352,16 @@ void Cover::initViewers() {
 			return;
 		}
 		const auto count = addrs.size();
+		Settings::SetCachedRelays(addrs);
 		_username->setMarkedText(Ui::Text::Link((count == 1)
 			? u"1 relay"_q
 			: u"%1 relays"_q.arg(count), 1));
 		_username->setLink(1, std::make_shared<LambdaClickHandler>([=] {
-			Delta::ShowRelays(controller);
+			if (_showOther) {
+				_showOther(Settings::RelaysId());
+			} else {
+				controller->showSettings(Settings::RelaysId());
+			}
 		}));
 		_username->show();
 		refreshUsernameGeometry(width());
@@ -417,102 +428,6 @@ void Cover::refreshQrButtonGeometry(int newWidth) {
 	_qrButton->moveToRight(buttonRight - inset, buttonTop, newWidth);
 }
 
-class ConnectivityHtml final : public Ui::RpWidget {
-public:
-	using RpWidget::RpWidget;
-
-	void setHtml(const QString &html) {
-		_html = html;
-		resizeToWidth(std::max(width(), 1));
-		update();
-	}
-
-protected:
-	int resizeGetHeight(int newWidth) override {
-		const auto color = st::boxTextFg->c.name();
-		_doc.setDefaultFont(st::boxTextFont);
-		_doc.setDefaultStyleSheet(
-			u"body, h3, ul, li, p { color: %1; background: transparent; }"
-			u".bar, .dot { border-color: %1; }"_q.arg(color));
-		_doc.setTextWidth(std::max(newWidth, 1));
-		_doc.setHtml(_html);
-		return std::max(
-			int(std::ceil(_doc.size().height())),
-			st::boxPadding.top());
-	}
-
-	void paintEvent(QPaintEvent *event) override {
-		auto p = QPainter(this);
-		_doc.drawContents(&p, event->rect());
-	}
-
-private:
-	QString _html;
-	QTextDocument _doc;
-
-};
-
-void ConnectivityBox(
-		not_null<Ui::GenericBox*> box,
-		not_null<Window::SessionController*> controller) {
-	const auto session = &controller->session();
-	box->setTitle(rpl::single(u"Connectivity"_q));
-	const auto view = box->addRow(
-		object_ptr<ConnectivityHtml>(box),
-		st::boxRowPadding);
-	if (!Delta::OwnsSession(session)) {
-		view->setHtml(u"Connectivity is not available."_q);
-		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-		return;
-	}
-	const auto window = base::make_weak(controller);
-	const auto weakSession = base::make_weak(session);
-	const auto generation = Delta::AccountGeneration();
-	const auto current = Delta::CaptureAccountGuard();
-	const auto reload = [=] {
-		if (!window
-			|| !weakSession
-			|| (current && !current())
-			|| generation != Delta::AccountGeneration()
-			|| !Delta::OwnsSession(weakSession.get())) {
-			return;
-		}
-		Delta::FetchConnectivityHtml(
-			weakSession.get(),
-			crl::guard(view, [=](QString html) {
-				if (!window
-					|| !weakSession
-					|| (current && !current())
-					|| generation != Delta::AccountGeneration()
-					|| !Delta::OwnsSession(weakSession.get())) {
-					return;
-				}
-				view->setHtml(html.isEmpty()
-					? u"Connectivity is not available."_q
-					: html);
-			}));
-	};
-	reload();
-	Delta::Connectivity(
-		session
-	) | rpl::skip(1) | rpl::on_next([=](int) {
-		if (!window
-			|| !weakSession
-			|| (current && !current())
-			|| generation != Delta::AccountGeneration()
-			|| !Delta::OwnsSession(weakSession.get())) {
-			return;
-		}
-		reload();
-	}, box->lifetime());
-	Delta::AccountViewResets(
-	) | rpl::on_next([=](int) {
-		box->closeBox();
-	}, box->lifetime());
-	style::PaletteChanged(
-	) | rpl::on_next(reload, box->lifetime());
-	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-}
 
 void BuildSectionButtons(SectionBuilder &builder) {
 	const auto session = builder.session();
@@ -620,7 +535,7 @@ void BuildSectionButtons(SectionBuilder &builder) {
 				if (!Delta::OwnsSession(session)) {
 					return;
 				}
-				controller->show(Box(ConnectivityBox, controller));
+				showOther(ConnectivityId());
 			},
 			.keywords = { u"connectivity"_q, u"imap"_q, u"smtp"_q, u"network"_q },
 		});
@@ -697,140 +612,18 @@ void BuildInterfaceScale(SectionBuilder &builder) {
 }
 
 void BuildPremiumSection(SectionBuilder &builder) {
-	const auto session = builder.session();
-	const auto controller = builder.controller();
-	const auto showOther = builder.showOther();
-
-	if (Delta::UsesCoreBackend(session)) {
-		return;
-	}
-	if (!session->premiumPossible()) {
-		return;
-	}
-
-	builder.addDivider();
-	builder.addSkip();
-
-	builder.addPremiumButton({
-		.id = u"main/premium"_q,
-		.title = tr::lng_premium_summary_title(),
-		.onClick = [=] {
-			controller->setPremiumRef("settings");
-			showOther(PremiumId());
-		},
-		.keywords = { u"subscription"_q },
-	});
-
-	session->credits().load();
-	builder.addPremiumButton({
-		.id = u"main/credits"_q,
-		.title = tr::lng_settings_credits(),
-		.label = session->credits().balanceValue(
-		) | rpl::map([](CreditsAmount c) {
-			return c
-				? Lang::FormatCreditsAmountToShort(c).string
-				: QString();
-		}),
-		.credits = true,
-		.onClick = [=] {
-			controller->setPremiumRef("settings");
-			showOther(CreditsId());
-		},
-		.keywords = { u"stars"_q, u"balance"_q },
-	});
-
-	session->credits().tonLoad();
-	builder.addButton({
-		.id = u"main/currency"_q,
-		.title = tr::lng_settings_currency(),
-		.icon = { &st::menuIconTon },
-		.label = session->credits().tonBalanceValue(
-		) | rpl::map([](CreditsAmount c) {
-			return c ? Lang::FormatCreditsAmountToShort(c).string : u""_q;
-		}),
-		.onClick = [=] {
-			controller->setPremiumRef("settings");
-			showOther(CurrencyId());
-		},
-		.keywords = { u"ton"_q, u"crypto"_q, u"wallet"_q },
-		.shown = session->credits().tonBalanceValue(
-		) | rpl::map([](CreditsAmount c) { return !c.empty(); }),
-	});
-
-	builder.addButton({
-		.id = u"main/business"_q,
-		.title = tr::lng_business_title(),
-		.icon = { .icon = &st::menuIconShop },
-		.onClick = [=] { showOther(BusinessId()); },
-		.keywords = { u"work"_q, u"company"_q },
-	});
-
-	if (session->premiumCanBuy()) {
-		builder.addButton({
-			.id = u"main/send-gift"_q,
-			.title = tr::lng_settings_gift_premium(),
-			.icon = { .icon = &st::menuIconGiftPremium, .newBadge = true },
-			.onClick = [=] { Ui::ChooseStarGiftRecipient(controller); },
-			.keywords = { u"present"_q, u"send"_q },
-		});
-	}
-
-	builder.addSkip();
+	(void)builder;
+	return;
 }
 
 void BuildHelpSection(SectionBuilder &builder) {
-	if (Delta::UsesCoreBackend(builder.session())) {
-		return;
-	}
-	builder.addDivider();
-	builder.addSkip();
-
-	const auto controller = builder.controller();
-	builder.addButton({
-		.id = u"main/faq"_q,
-		.title = tr::lng_settings_faq(),
-		.icon = { &st::menuIconFaq },
-		.onClick = [=] { OpenFaq(controller); },
-		.keywords = { u"help"_q, u"support"_q, u"questions"_q },
-	});
-
-	builder.addButton({
-		.id = u"main/features"_q,
-		.title = tr::lng_settings_features(),
-		.icon = { &st::menuIconEmojiObjects },
-		.onClick = [] {
-			UrlClickHandler::Open(tr::lng_telegram_features_url(tr::now));
-		},
-		.keywords = { u"tips"_q, u"tutorial"_q },
-	});
-
-	builder.addButton({
-		.id = u"main/ask-question"_q,
-		.title = tr::lng_settings_ask_question(),
-		.icon = { &st::menuIconDiscussion },
-		.onClick = [=] { OpenAskQuestionConfirm(controller); },
-		.keywords = { u"contact"_q, u"feedback"_q },
-	});
-
-	builder.addSkip();
+	(void)builder;
+	return;
 }
 
 void BuildValidationSuggestions(SectionBuilder &builder) {
-	builder.add([](const WidgetContext &ctx) {
-		const auto controller = ctx.controller.get();
-		const auto showOther = ctx.showOther;
-		auto wrap = object_ptr<Ui::VerticalLayout>(ctx.container);
-		SetupValidatePhoneNumberSuggestion(controller, wrap.data(), showOther);
-		return SectionBuilder::WidgetToAdd{ .widget = std::move(wrap) };
-	});
-
-	builder.add([](const WidgetContext &ctx) {
-		const auto controller = ctx.controller.get();
-		const auto showOther = ctx.showOther;
-		auto wrap = object_ptr<Ui::VerticalLayout>(ctx.container);
-		SetupValidatePasswordSuggestion(controller, wrap.data(), showOther);
-		return SectionBuilder::WidgetToAdd{ .widget = std::move(wrap) };
-	});
+	(void)builder;
+	return;
 }
 
 class Main final : public Section<Main> {
@@ -895,7 +688,8 @@ void Main::setupContent() {
 	const auto cover = content->add(object_ptr<Cover>(
 		content,
 		window,
-		session->user()));
+		session->user(),
+		showOtherMethod()));
 	_userpic = cover->userpic();
 
 	const SectionBuildMethod buildMethod = [](
@@ -1383,55 +1177,14 @@ Type MainId() {
 
 void OpenFaq(base::weak_ptr<Window::SessionController> weak) {
 	if (const auto controller = weak.get()) {
-		if (Delta::UsesCoreBackend(&controller->session())) {
-			controller->showSettings(MainId());
-			return;
-		}
+		controller->showSettings(MainId());
+		return;
 	}
-	UrlClickHandler::Open(
-		tr::lng_settings_faq_link(tr::now),
-		QVariant::fromValue(ClickHandlerContext{
-			.sessionWindow = weak,
-		}));
+	UrlClickHandler::Open(u"https://delta.chat/en/help"_q);
 }
 
 void OpenAskQuestionConfirm(not_null<Window::SessionController*> window) {
-	if (!Delta::UsesTelegramBackend(&window->session())) {
-		window->showSettings(MainId());
-		return;
-	}
-	const auto requestId = std::make_shared<mtpRequestId>();
-	const auto sure = [=](Fn<void()> close) {
-		if (*requestId) {
-			return;
-		}
-		*requestId = window->session().api().request(
-			MTPhelp_GetSupport()
-		).done(crl::guard(window, [=](const MTPhelp_Support &result) {
-			*requestId = 0;
-			result.match([&](const MTPDhelp_support &data) {
-				auto &owner = window->session().data();
-				if (const auto user = owner.processUser(data.vuser())) {
-					window->showPeerHistory(user);
-				}
-			});
-			close();
-		})).fail([=] {
-			*requestId = 0;
-			close();
-		}).send();
-	};
-	window->show(Ui::MakeConfirmBox({
-		.text = tr::lng_settings_ask_sure(),
-		.confirmed = sure,
-		.cancelled = [=](Fn<void()> close) {
-			OpenFaq(window);
-			close();
-		},
-		.confirmText = tr::lng_settings_ask_ok(),
-		.cancelText = tr::lng_settings_faq_button(),
-		.strictCancel = true,
-	}));
+	window->showSettings(MainId());
 }
 
 } // namespace Settings

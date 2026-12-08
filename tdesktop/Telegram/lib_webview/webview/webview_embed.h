@@ -88,6 +88,7 @@ public:
 	void setAsyncDialogHandler(AsyncDialogHandler handler);
 	void setDataRequestHandler(Fn<DataResult(DataRequest)> handler);
 	void init(const QByteArray &js);
+	void initAllFrames(const QByteArray &js);
 	void eval(const QByteArray &js);
 
 	void focus();

@@ -7,6 +7,7 @@
 #include "account_scope.h"
 #include "account_inventory.h"
 #include "message_order.h"
+#include "history_sync.h"
 #include "message_visibility.h"
 #include "message_download.h"
 #include "message_capabilities.h"
@@ -4665,6 +4666,41 @@ private slots:
 		QCOMPARE(*Delta::HistoryPage(ids, 20, -3, 2), (std::vector<int>{}));
 		QCOMPARE(*Delta::HistoryPage(ids, 10, 0, 2), (std::vector<int>{}));
 		QVERIFY(!Delta::HistoryPage(ids, 999, 0, 2));
+	}
+
+	void coreHistoryTailSync() {
+		const auto ids = std::vector<int>{10, 80, 12, 65, 20};
+		const auto noneDeleted = [](int) { return false; };
+		// Non-monotonic Core IDs after attached anchor 12 -> append [65, 20] in Core order.
+		const auto attached12 = [](int id) { return id == 10 || id == 80 || id == 12; };
+		const auto tail1 = Delta::CoreHistoryTailToAppend(ids, attached12, noneDeleted);
+		QVERIFY(tail1.has_value());
+		QCOMPARE(*tail1, (std::vector<int>{65, 20}));
+		// Already up to date -> empty tail.
+		const auto attachedAll = [](int id) { return id == 20; };
+		const auto tail2 = Delta::CoreHistoryTailToAppend(ids, attachedAll, noneDeleted);
+		QVERIFY(tail2.has_value());
+		QCOMPARE(*tail2, (std::vector<int>{}));
+		// Deleted tail entry skipped cleanly.
+		const auto tail3 = Delta::CoreHistoryTailToAppend(
+			ids, attached12, [](int id) { return id == 20; });
+		QVERIFY(tail3.has_value());
+		QCOMPARE(*tail3, (std::vector<int>{65}));
+		// Missing anchor or exceeded maxTail -> nullopt (triggers bottom reload).
+		const auto tail4 = Delta::CoreHistoryTailToAppend(
+			ids, [](int) { return false; }, noneDeleted);
+		QVERIFY(!tail4.has_value());
+		const auto tail5 = Delta::CoreHistoryTailToAppend(
+			ids, [](int id) { return id == 10; }, noneDeleted, 2);
+		QVERIFY(!tail5.has_value());
+		// Confirmed-empty chat tail sync preserves non-monotonic Core order and skips deleted/invalid IDs.
+		const auto empty1 = Delta::CoreHistoryEmptyTailToAppend(
+			std::vector<int>{0, 10, 80, -1, 12},
+			[](int id) { return id == 80; });
+		QVERIFY(empty1.has_value());
+		QCOMPARE(*empty1, (std::vector<int>{10, 12}));
+		const auto empty2 = Delta::CoreHistoryEmptyTailToAppend(ids, noneDeleted, 3);
+		QVERIFY(!empty2.has_value());
 	}
 
 	void startupFailureCompletesPendingRequests() {

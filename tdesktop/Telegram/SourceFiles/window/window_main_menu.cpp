@@ -566,7 +566,9 @@ MainMenu::MainMenu(
 		.append(tr::link(tr::lng_menu_about(tr::now), 2))); // Link 2.
 	_version->setLink(
 		1,
-		std::make_shared<UrlClickHandler>(Core::App().changelogLink()));
+		std::make_shared<LambdaClickHandler>([=] {
+			controller->show(Box(AboutBox));
+		}));
 	_version->setLink(
 		2,
 		std::make_shared<LambdaClickHandler>([=] {
@@ -579,9 +581,6 @@ MainMenu::MainMenu(
 	) | rpl::on_next([=] {
 		moveBadge();
 	}, lifetime());
-	_badge->setPremiumClickCallback([=] {
-		chooseEmojiStatus();
-	});
 
 	_controller->session().downloaderTaskFinished(
 	) | rpl::on_next([=] {
@@ -770,13 +769,39 @@ void MainMenu::fillProfiles() {
 		return;
 	}
 	const auto inner = _accounts->entity();
-	if (_profileList) {
-		delete _profileList;
-		_profileList = nullptr;
-	}
-	_profileList = inner->add(object_ptr<Ui::VerticalLayout>(inner));
-	const auto list = _profileList;
-	Delta::ListProfiles(crl::guard(list, [=](QJsonArray accounts) {
+	const auto makeKey = [](const QJsonArray &accounts) {
+		auto parts = QStringList();
+		for (const auto &value : accounts) {
+			const auto account = value.toObject();
+			if (account.value(u"kind"_q).toString() != u"Configured"_q) {
+				continue;
+			}
+			parts.push_back(QString::number(account.value(u"id"_q).toInt())
+				+ u'\x1f'
+				+ account.value(u"displayName"_q).toString().trimmed()
+				+ u'\x1f'
+				+ account.value(u"privateTag"_q).toString().trimmed()
+				+ u'\x1f'
+				+ account.value(u"color"_q).toString()
+				+ u'\x1f'
+				+ account.value(u"profileImage"_q).toString()
+				+ u'\x1f'
+				+ (account.value(u"selected"_q).toBool() ? u"1"_q : u"0"_q));
+		}
+		return parts.join(u'\x1e');
+	};
+	const auto render = [=](const QJsonArray &accounts) {
+		const auto key = makeKey(accounts);
+		if (_profileList && key == _renderedProfilesKey) {
+			return;
+		}
+		_renderedProfilesKey = key;
+		if (_profileList) {
+			delete _profileList;
+			_profileList = nullptr;
+		}
+		_profileList = inner->add(object_ptr<Ui::VerticalLayout>(inner));
+		const auto list = _profileList;
 		for (const auto &value : accounts) {
 			const auto account = value.toObject();
 			const auto id = account.value(u"id"_q).toInt();
@@ -851,52 +876,23 @@ void MainMenu::fillProfiles() {
 		}
 		list->add(Settings::CreateButtonWithIcon(
 			list,
-			rpl::single(u"Add profile"_q),
+			rpl::single(u"Add Profile"_q),
 			st::mainMenuButton,
-			{ &st::menuIconAdd }
+			{ &st::settingsIconAdd }
 		))->setClickedCallback([=] {
 			const auto controller = _controller;
 			closeLayer();
 			controller->widget()->showDeltaAddProfile();
 		});
-		for (const auto &account : Core::App().domain().orderedAccounts()) {
-			if (!account->sessionExists()
-				|| Delta::UsesCoreBackend(account)) {
-				continue;
-			}
-			const auto user = account->session().user();
-			const auto raw = account.get();
-			list->add(Settings::CreateButtonWithIcon(
-				list,
-				rpl::single(user->name()),
-				st::mainMenuButton,
-				{ &st::menuIconProfile }
-			))->setClickedCallback([=] {
-				const auto controller = _controller;
-				closeLayer();
-				if (const auto window = Core::App().separateWindowFor(
-						not_null(raw))) {
-					window->activate();
-				} else {
-					Core::App().domain().maybeActivate(raw);
-				}
-			});
-		}
-		list->add(Settings::CreateButtonWithIcon(
-			list,
-			tr::lng_menu_add_account(),
-			st::mainMenuButton,
-			{ &st::menuIconAdd }
-		))->setClickedCallback([=] {
-			const auto controller = _controller;
-			closeLayer();
-			controller->window().preventOrInvoke([=] {
-				Core::App().setActivePrimaryWindow(&controller->window());
-				controller->session().domain().addActivated(
-					MTP::Environment::Production);
-			});
-		});
 		inner->resizeToWidth(inner->width());
+	};
+	// Render cached profiles immediately so opening the drawer has zero delay,
+	// then refresh in the background and only rebuild if anything changed.
+	if (const auto cached = Delta::CachedProfiles(); !cached.isEmpty()) {
+		render(cached);
+	}
+	Delta::ListProfiles(crl::guard(this, [=](QJsonArray accounts) {
+		render(accounts);
 	}));
 }
 
@@ -938,13 +934,7 @@ void MainMenu::setupAccountsToggle() {
 }
 
 void MainMenu::setupSetEmojiStatus() {
-	if (!Delta::UsesTelegramBackend(&_controller->session())) {
-		_setEmojiStatus->hide();
-		return;
-	}
-	_setEmojiStatus->overrideLinkClickHandler([=] {
-		chooseEmojiStatus();
-	});
+	_setEmojiStatus->hide();
 }
 
 void MainMenu::parentResized() {
@@ -977,7 +967,6 @@ void MainMenu::setupMenu() {
 			std::move(descriptor));
 	};
 	const auto owningCore = Delta::OwnsSession(&controller->session());
-	const auto telegram = Delta::UsesTelegramBackend(&controller->session());
 	if (owningCore) {
 		addAction(
 			rpl::single(u"Contacts"_q),
@@ -1010,89 +999,6 @@ void MainMenu::setupMenu() {
 			)->setClickedCallback([=] {
 				controller->hideLayer();
 				controller->show(Box<GroupInfoBox>(controller, GroupInfoBox::Type::Channel));
-			});
-			addAction(
-				tr::lng_saved_messages(),
-				{ &st::menuIconSavedMessages }
-			)->setClickedCallback([=] {
-				controller->showPeerHistory(controller->session().user());
-			});
-		} else {
-			addAction(
-				rpl::single(u"New Contact"_q),
-				{ &st::menuIconQrCode }
-			)->setClickedCallback([=] {
-				controller->showAddContact();
-			});
-			addAction(
-				rpl::single(u"Fix chats order"_q),
-				{ &st::menuIconPin }
-			)->toggleOn(rpl::single(
-				_controller->session().settings().supportFixChatsOrder()
-			))->toggledChanges(
-			) | rpl::on_next([=](bool fix) {
-				_controller->session().settings().setSupportFixChatsOrder(fix);
-				_controller->session().saveSettings();
-			}, _menu->lifetime());
-			addAction(
-				rpl::single(u"Reload templates"_q),
-				{ &st::menuIconRestore }
-			)->setClickedCallback([=] {
-				_controller->session().supportTemplates().reload();
-			});
-		}
-		addAction(
-			rpl::single(u"Saved replies"_q),
-			{ &st::menuIconRestore }
-		)->setClickedCallback([=] {
-			controller->hideLayer();
-			Delta::ShowSavedReplies(controller);
-		});
-	} else if (telegram) {
-		addAction(
-			tr::lng_menu_my_profile(),
-			{ &st::menuIconProfile }
-		)->setClickedCallback([=] {
-			closeLayer();
-			controller->showPeerInfo(controller->session().user());
-		});
-		SetupMenuBots(_menu, controller);
-		if (!_controller->session().supportMode()) {
-			AddMyChannelsBox(
-				addAction(
-					tr::lng_create_group_title(),
-					{ &st::menuIconGroups }),
-				controller,
-				true
-			)->setClickedCallback([=] {
-				controller->hideLayer();
-				controller->show(Box<GroupInfoBox>(
-					controller,
-					GroupInfoBox::Type::Group));
-			});
-			AddMyChannelsBox(
-				addAction(
-					tr::lng_create_channel_title(),
-					{ &st::menuIconChannel }),
-				controller,
-				false
-			)->setClickedCallback([=] {
-				controller->hideLayer();
-				controller->show(Box<GroupInfoBox>(
-					controller,
-					GroupInfoBox::Type::Channel));
-			});
-			addAction(
-				tr::lng_menu_contacts(),
-				{ &st::menuIconProfile }
-			)->setClickedCallback([=] {
-				controller->show(PrepareContactsBox(controller));
-			});
-			addAction(
-				tr::lng_menu_calls(),
-				{ &st::menuIconPhone }
-			)->setClickedCallback([=] {
-				Calls::ShowCallsBox(controller);
 			});
 			addAction(
 				tr::lng_saved_messages(),

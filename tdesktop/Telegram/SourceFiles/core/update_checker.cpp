@@ -1496,7 +1496,7 @@ FlatpakLoader::~FlatpakLoader() {
 } // namespace
 
 bool UpdaterDisabled() {
-	return UpdaterIsDisabled;
+	return true;
 }
 
 void SetUpdaterDisabledAtStartup() {
@@ -1691,6 +1691,11 @@ void Updater::stop() {
 }
 
 void Updater::start(bool forceWait) {
+	(void)forceWait;
+	// Deltagram never checks or installs Telegram Desktop updates.
+	_timer.cancel();
+	_retryTimer.cancel();
+	return;
 	if (cExeName().isEmpty()) {
 		return;
 	}
@@ -1804,9 +1809,7 @@ void Updater::checkerFail(not_null<Implementation*> which) {
 }
 
 void Updater::test() {
-	_testing = true;
-	cSetLastUpdateCheck(0);
-	start(false);
+	return;
 }
 
 void Updater::setMtproto(base::weak_ptr<Main::Session> session) {
@@ -1991,6 +1994,11 @@ bool UpdateChecker::percent() const {
 //}
 
 bool checkReadyUpdate() {
+	return false;
+}
+
+#if 0
+bool checkReadyUpdateLegacy() {
 #if !defined Q_OS_WIN && !defined Q_OS_MAC
 	if (!KSandbox::isInside()) {
 		const auto packagePresent = Platform::ReadyUpdatePackagePresent(
@@ -2172,45 +2180,9 @@ bool checkReadyUpdate() {
 	return true;
 }
 
+#endif
 void UpdateApplication() {
-	if (UpdaterDisabled()) {
-		const auto url = [&] {
-#ifdef OS_WIN_STORE
-			return "https://www.microsoft.com/en-us/store/p/telegram-desktop/9nztwsqntd0s";
-#elif defined OS_MAC_STORE // OS_WIN_STORE
-			return "https://itunes.apple.com/ae/app/telegram-desktop/id946399090";
-#else // OS_WIN_STORE || OS_MAC_STORE
-			if (KSandbox::isFlatpak()) {
-				return "https://flathub.org/apps/details/org.telegram.desktop";
-			} else if (KSandbox::isSnap()) {
-				return "https://snapcraft.io/telegram-desktop";
-			}
-			return "https://desktop.telegram.org";
-#endif // OS_WIN_STORE || OS_MAC_STORE
-		}();
-		UrlClickHandler::Open(url);
-	} else {
-		cSetAutoUpdate(true);
-		const auto window = Core::IsAppLaunched()
-			? Core::App().activePrimaryWindow()
-			: nullptr;
-		if (window) {
-			if (const auto controller = window->sessionController()) {
-				controller->showSection(
-					std::make_shared<Info::Memento>(
-						Info::Settings::Tag{ controller->session().user() },
-						::Settings::AdvancedId()),
-					Window::SectionShow());
-			} else {
-				window->widget()->showSpecialLayer(
-					Box<::Settings::LayerWidget>(window),
-					anim::type::normal);
-			}
-			window->widget()->showFromTray();
-		}
-		cSetLastUpdateCheck(0);
-		Core::UpdateChecker().start();
-	}
+	// Deltagram never opens Telegram Desktop update pages or triggers Telegram auto-updates.
 }
 
 QString countAlphaVersionSignature(uint64 version) { // duplicated in packer.cpp

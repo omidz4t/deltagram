@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/sections/settings_chat.h"
 
 #include "delta/account_backend.h"
+#include "delta/delta_gif.h"
 
 #include "settings/settings_common_session.h"
 
@@ -1309,6 +1310,72 @@ void BuildSupportSection(SectionBuilder &builder) {
 	builder.addSkip();
 }
 
+void BuildGifSearchSection(SectionBuilder &builder) {
+	const auto controller = builder.controller();
+
+	builder.add([controller](const WidgetContext &ctx) {
+		const auto container = ctx.container;
+		Ui::AddDivider(container);
+		Ui::AddSkip(container);
+		Ui::AddSubsectionTitle(container, rpl::single(u"GIF Search"_q));
+
+		const auto toggle = container->add(
+			object_ptr<Ui::SettingsButton>(
+				container,
+				rpl::single(u"Search GIFs Online"_q),
+				st::settingsButtonNoIcon));
+		const auto syncToggle = toggle->lifetime().make_state<rpl::event_stream<>>();
+		toggle->toggleOn(
+			rpl::merge(
+				rpl::single(rpl::empty),
+				Delta::GifSettingsChanged(),
+				syncToggle->events())
+			| rpl::map([] {
+				return Delta::HasKlipyApiKey() && Delta::GifSearchEnabled();
+			}));
+		toggle->toggledChanges(
+		) | rpl::on_next([=](bool checked) {
+			if (checked && !Delta::HasKlipyApiKey()) {
+				syncToggle->fire({});
+				Delta::ShowKlipyApiKeyBox(controller->uiShow(), [] {
+					if (Delta::HasKlipyApiKey()) {
+						Delta::SetGifSearchEnabled(true);
+					}
+				});
+				return;
+			}
+			Delta::SetGifSearchEnabled(checked);
+		}, toggle->lifetime());
+
+		auto keyLabel = rpl::single(rpl::empty)
+			| rpl::then(Delta::GifSettingsChanged())
+			| rpl::map([] {
+				const auto masked = Delta::MaskedKlipyApiKey();
+				return masked.isEmpty() ? u"Not set"_q : masked;
+			});
+		AddButtonWithLabel(
+			container,
+			rpl::single(u"KLIPY API Key"_q),
+			std::move(keyLabel),
+			st::settingsButtonNoIcon
+		)->addClickHandler([=] {
+			Delta::ShowKlipyApiKeyBox(controller->uiShow());
+		});
+
+		Ui::AddSkip(container);
+		Ui::AddDividerText(
+			container,
+			rpl::single(u"When enabled, GIF searches, trending requests, and previews are sent to KLIPY only while the GIF tab is open. No account ID or analytics are sent."_q));
+		return SectionBuilder::WidgetToAdd{};
+	}, [] {
+		return SearchEntry{
+			.id = u"chat/gif-search"_q,
+			.title = u"GIF Search (KLIPY API Key)"_q,
+			.keywords = { u"gif"_q, u"klipy"_q, u"api"_q, u"key"_q, u"search"_q },
+		};
+	});
+}
+
 void BuildChatSectionContent(SectionBuilder &builder) {
 	BuildThemeOptionsSection(builder);
 	BuildThemeSettingsSection(builder);
@@ -1318,6 +1385,9 @@ void BuildChatSectionContent(SectionBuilder &builder) {
 	BuildChatBackgroundSection(builder);
 	BuildChatListQuickActionSection(builder);
 	BuildStickersEmojiSection(builder);
+	if (Delta::UsesCoreBackend(builder.session())) {
+		BuildGifSearchSection(builder);
+	}
 	BuildMessagesSection(builder);
 	if (Delta::UsesTelegramBackend(builder.session())) {
 		BuildSensitiveContentSection(builder);

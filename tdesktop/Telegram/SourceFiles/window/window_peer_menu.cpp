@@ -449,6 +449,31 @@ void TogglePinnedThread(
 
 	owner->setChatPinned(entry, FilterId(), isPinned);
 	if (const auto history = entry->asHistory()) {
+		if (Delta::UsesCoreBackend(&history->session())) {
+			const auto peer = history->peer;
+			const auto weak = base::make_weak(controller);
+			Delta::SetChatPinned(
+				peer->isSelf(),
+				int(peerToUser(peer->id).bare),
+				isPinned,
+				[=](QString error) {
+					if (!weak) {
+						return;
+					}
+					if (!error.isEmpty()) {
+						owner->setChatPinned(entry, FilterId(), !isPinned);
+						return;
+					}
+					owner->notifyPinnedDialogsOrderUpdated();
+					if (onToggled) {
+						onToggled();
+					}
+				});
+			if (isPinned) {
+				controller->content()->dialogsToUp();
+			}
+			return;
+		}
 		const auto flags = isPinned
 			? MTPmessages_ToggleDialogPin::Flag::f_pinned
 			: MTPmessages_ToggleDialogPin::Flag(0);
@@ -2039,8 +2064,16 @@ void Filler::fillProfileActions() {
 				&& !Delta::IsGroup(id)) {
 				const auto controller = _controller;
 				_addAction(
+					u"Share contact"_q,
+					[=] { Delta::ShowCoreShareContactBox(controller, id); },
+					&st::menuIconShare);
+				_addAction(
 					u"Encryption info"_q,
 					[=] { Delta::ShowCorePeerEncryptionInfo(controller, id); },
+					&st::menuIconInfo);
+				_addAction(
+					u"Connection info"_q,
+					[=] { Delta::ShowCorePeerConnectionInfo(controller, id); },
 					&st::menuIconInfo);
 			}
 		}

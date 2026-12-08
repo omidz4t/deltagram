@@ -1887,6 +1887,10 @@ void History::addNewerSlice(const QVector<MTPMessage> &slice) {
 		}
 
 		addToSharedMedia(added);
+		if (Delta::UsesCoreBackend(&session()) && loadedAtBottom()) {
+			setLastMessage(added.back());
+			owner().notifyHistoryChangeDelayed(this);
+		}
 	} else {
 		_loadedAtBottom = true;
 		setLastMessage(lastAvailableMessage());
@@ -3000,6 +3004,11 @@ bool History::isReadyFor(MsgId msgId) {
 	if (msgId < 0 && -msgId < ServerMaxMsgId && peer->migrateFrom()) {
 		// Old group history.
 		return owner().history(peer->migrateFrom()->id)->isReadyFor(-msgId);
+	}
+	if (Delta::UsesCoreBackend(&session())
+		&& isEmpty()
+		&& lastMessage() != nullptr) {
+		return false;
 	}
 
 	if (msgId == ShowAtTheEndMsgId) {

@@ -7,6 +7,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "chat_helpers/tabbed_selector.h"
 
+#include "delta/account_backend.h"
+#include "delta/delta_bridge.h"
+#include "delta/delta_gif.h"
+#include "delta/delta_stickers.h"
+
 #include "chat_helpers/emoji_list_widget.h"
 #include "chat_helpers/stickers_list_widget.h"
 #include "chat_helpers/gifs_list_widget.h"
@@ -465,7 +470,7 @@ TabbedSelector::TabbedSelector(
 	}
 
 	rpl::merge(
-		(hasStickersTab()
+		((hasStickersTab() && !Delta::UsesCoreBackend(&session()))
 			? stickers()->scrollUpdated() | rpl::map_to(0)
 			: rpl::never<int>() | rpl::type_erased),
 		_scroll->scrollTopChanges()
@@ -493,7 +498,7 @@ TabbedSelector::TabbedSelector(
 		}, lifetime());
 	}
 
-	if (hasStickersTab()) {
+	if (hasStickersTab() && !Delta::UsesCoreBackend(&session())) {
 		session().data().stickers().stickerSetInstalled(
 		) | rpl::on_next([=](uint64 setId) {
 			if (_tabsSlider) {
@@ -667,6 +672,13 @@ TabbedSelector::Tab TabbedSelector::createTab(SelectorTab type, int index) {
 			});
 		}
 		case SelectorTab::Stickers: {
+			if (Delta::UsesCoreBackend(&session())) {
+				return object_ptr<Delta::StickerPickerWidget>(
+					this,
+					_show,
+					paused,
+					_st);
+			}
 			using StickersMode = StickersListWidget::Mode;
 			using Descriptor = StickersListDescriptor;
 			return object_ptr<StickersListWidget>(this, Descriptor{
@@ -681,6 +693,13 @@ TabbedSelector::Tab TabbedSelector::createTab(SelectorTab type, int index) {
 			});
 		}
 		case SelectorTab::Gifs: {
+			if (Delta::UsesCoreBackend(&session())) {
+				return object_ptr<Delta::GifPickerWidget>(
+					this,
+					_show,
+					paused,
+					_st);
+			}
 			using Descriptor = GifsListDescriptor;
 			return object_ptr<GifsListWidget>(this, Descriptor{
 				.show = _show,
@@ -745,39 +764,66 @@ rpl::producer<FileChosen> TabbedSelector::fileChosen() const {
 	auto never = rpl::never<FileChosen>(
 	) | rpl::type_erased;
 	return rpl::merge(
-		hasStickersTab() ? stickers()->chosen() : never,
-		hasGifsTab() ? gifs()->fileChosen() : never,
+		(hasStickersTab() && !Delta::UsesCoreBackend(&session()))
+			? stickers()->chosen()
+			: never,
+		(hasGifsTab() && !Delta::UsesCoreBackend(&session()))
+			? gifs()->fileChosen()
+			: never,
 		hasMasksTab() ? masks()->chosen() : never);
 }
 
 rpl::producer<PhotoChosen> TabbedSelector::photoChosen() const {
-	return hasGifsTab() ? gifs()->photoChosen() : nullptr;
+	return (hasGifsTab() && !Delta::UsesCoreBackend(&session()))
+		? gifs()->photoChosen()
+		: rpl::never<PhotoChosen>();
 }
 
 auto TabbedSelector::inlineResultChosen() const
 -> rpl::producer<InlineChosen> {
-	return hasGifsTab() ? gifs()->inlineResultChosen() : nullptr;
+	return (hasGifsTab() && !Delta::UsesCoreBackend(&session()))
+		? gifs()->inlineResultChosen()
+		: rpl::never<InlineChosen>();
 }
 
 rpl::producer<> TabbedSelector::photoRequests() const {
-	return hasStickersTab() ? stickers()->photoRequests() : rpl::never<>();
+	return (hasStickersTab() && !Delta::UsesCoreBackend(&session()))
+		? stickers()->photoRequests()
+		: rpl::never<>();
 }
 
 auto TabbedSelector::choosingStickerUpdated() const
 -> rpl::producer<TabbedSelector::Action>{
-	return hasStickersTab()
+	return (hasStickersTab() && !Delta::UsesCoreBackend(&session()))
 		? stickers()->choosingUpdated()
 		: rpl::never<Action>();
 }
 
 rpl::producer<> TabbedSelector::cancelled() const {
-	return hasGifsTab() ? gifs()->cancelRequests() : nullptr;
+	if (Delta::UsesCoreBackend(&session())) {
+		auto never = rpl::never<>();
+		return rpl::merge(
+			hasGifsTab()
+				? static_cast<Delta::GifPickerWidget*>(
+					getTab(indexByType(SelectorTab::Gifs))->widget())->cancelRequests()
+				: never,
+			hasStickersTab()
+				? static_cast<Delta::StickerPickerWidget*>(
+					getTab(indexByType(SelectorTab::Stickers))->widget())->cancelRequests()
+				: never);
+	}
+	if (!hasGifsTab()) {
+		return nullptr;
+	}
+	return gifs()->cancelRequests();
 }
 
 rpl::producer<> TabbedSelector::checkForHide() const {
 	auto never = rpl::never<>();
 	return rpl::merge(
-		hasStickersTab() ? stickers()->checkForHide() : never,
+		(hasStickersTab() && !Delta::UsesCoreBackend(&session()))
+			? stickers()->checkForHide()
+			: never,
 		hasMasksTab() ? masks()->checkForHide() : never,
 		hasEmojiTab() ? emoji()->checkForHide() : never);
 }
@@ -1003,9 +1049,14 @@ int TabbedSelector::scrollBottom() const {
 
 void TabbedSelector::refreshStickers() {
 	if (hasStickersTab()) {
-		stickers()->refreshStickers();
-		if (isHidden() || _currentTabType != SelectorTab::Stickers) {
-			stickers()->preloadImages();
+		if (Delta::UsesCoreBackend(&session())) {
+			static_cast<Delta::StickerPickerWidget*>(
+				getTab(indexByType(SelectorTab::Stickers))->widget())->refreshRecent();
+		} else {
+			stickers()->refreshStickers();
+			if (isHidden() || _currentTabType != SelectorTab::Stickers) {
+				stickers()->preloadImages();
+			}
 		}
 	}
 	if (hasMasksTab()) {
@@ -1024,7 +1075,9 @@ void TabbedSelector::refreshStickers() {
 }
 
 bool TabbedSelector::preventAutoHide() const {
-	return (hasStickersTab() && stickers()->preventAutoHide())
+	return (hasStickersTab()
+			&& !Delta::UsesCoreBackend(&session())
+			&& stickers()->preventAutoHide())
 		|| (hasMasksTab() && masks()->preventAutoHide())
 		|| (hasEmojiTab() && emoji()->preventAutoHide())
 		|| hasMenu();
@@ -1120,7 +1173,12 @@ void TabbedSelector::afterShown() {
 
 void TabbedSelector::setCurrentPeer(PeerData *peer) {
 	if (hasGifsTab()) {
-		gifs()->setInlineQueryPeer(peer);
+		if (Delta::UsesCoreBackend(&session())) {
+			static_cast<Delta::GifPickerWidget*>(
+				getTab(indexByType(SelectorTab::Gifs))->widget())->setTargetPeer(peer);
+		} else {
+			gifs()->setInlineQueryPeer(peer);
+		}
 	}
 	_currentPeer = peer;
 	checkRestrictedPeer();
@@ -1128,7 +1186,12 @@ void TabbedSelector::setCurrentPeer(PeerData *peer) {
 		emoji()->showMegagroupSet(peer ? peer->asMegagroup() : nullptr);
 	}
 	if (hasStickersTab()) {
-		stickers()->showMegagroupSet(peer ? peer->asMegagroup() : nullptr);
+		if (Delta::UsesCoreBackend(&session())) {
+			static_cast<Delta::StickerPickerWidget*>(
+				getTab(indexByType(SelectorTab::Stickers))->widget())->setTargetPeer(peer);
+		} else {
+			stickers()->showMegagroupSet(peer ? peer->asMegagroup() : nullptr);
+		}
 	}
 	setAllowEmojiWithoutPremium(
 		peer && Data::AllowEmojiWithoutPremium(peer));

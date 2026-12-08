@@ -10,4 +10,4 @@ fi
 cd "$ROOT/context/core"
 export OPENSSL_NO_VENDOR=1
 export CMAKE_BUILD_PARALLEL_LEVEL="$(nproc)"
-cargo build --locked -j "$(nproc)" -p deltachat-rpc-server
+cargo build --locked -j "$(nproc)" -p deltachat_ffi -p deltachat-rpc-server

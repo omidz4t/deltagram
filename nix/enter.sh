@@ -34,12 +34,13 @@ for d in bin boot etc home lib lib64 opt root sbin srv usr; do
     mount --bind "/$d" "$NEW/$d"
   fi
 done
-mkdir -p "$NEW/var" "$NEW/nix" "$NEW/tmp" "$NEW/dev" "$NEW/run" "$NEW/proc"
+mkdir -p "$NEW/var" "$NEW/nix" "$NEW/tmp" "$NEW/dev" "$NEW/run" "$NEW/proc" "$NEW/sys"
 mount --bind "$NIX_ROOT" "$NEW/nix"
 mount --bind /tmp "$NEW/tmp"
 mount --bind /proc "$NEW/proc"
+mount --rbind /sys "$NEW/sys" 2>/dev/null || true
 mount -t tmpfs tmpfs "$NEW/run"
-for n in null zero random urandom tty; do
+for n in null zero full random urandom tty; do
   touch "$NEW/dev/$n"
   mount --bind "/dev/$n" "$NEW/dev/$n"
 done

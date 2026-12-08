@@ -1784,14 +1784,8 @@ void RegisterSettingsHandlers(Router &router) {
 		.path = u"features"_q,
 		.action = CodeBlock{ [](const Context &ctx) {
 			if (ctx.controller) {
-				if (Delta::UsesCoreBackend(&ctx.controller->session())) {
-					return RedirectToSettings(ctx, ::Settings::MainId());
-				}
-				if (!Delta::UsesTelegramBackend(&ctx.controller->session())) {
-					return Result::Handled;
-				}
+				return RedirectToSettings(ctx, ::Settings::MainId());
 			}
-			UrlClickHandler::Open(tr::lng_telegram_features_url(tr::now));
 			return Result::Handled;
 		}},
 		.requiresAuth = false,

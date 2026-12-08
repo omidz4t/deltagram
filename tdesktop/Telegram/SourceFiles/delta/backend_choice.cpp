@@ -11,12 +11,14 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "styles/style_intro.h"
 #include "styles/style_window.h"
 
+#include <QKeyEvent>
 #include <algorithm>
 
 namespace Delta {
 
-BackendChoice::BackendChoice(QWidget *parent)
+BackendChoice::BackendChoice(QWidget *parent, bool allowBack)
 : RpWidget(parent)
+, _back(allowBack ? object_ptr<Ui::IconButton>(this, st::introBackButton) : nullptr)
 , _title(
 	this,
 	tr::lng_delta_account_choice_title(),
@@ -48,6 +50,12 @@ BackendChoice::BackendChoice(QWidget *parent)
 	_telegram->setClickedCallback([=] {
 		_chosen.fire_copy(Main::AccountBackend::Telegram);
 	});
+	if (_back) {
+		_back->setClickedCallback([=] {
+			_backClicks.fire({});
+		});
+		_back->raise();
+	}
 }
 
 BackendChoice::~BackendChoice() = default;
@@ -64,6 +72,18 @@ void BackendChoice::showError(const QString &text) {
 
 rpl::producer<Main::AccountBackend> BackendChoice::chosen() const {
 	return _chosen.events();
+}
+
+rpl::producer<> BackendChoice::backClicks() const {
+	return _backClicks.events();
+}
+
+void BackendChoice::keyPressEvent(QKeyEvent *e) {
+	if (_back && e->key() == Qt::Key_Escape) {
+		_backClicks.fire({});
+		return;
+	}
+	RpWidget::keyPressEvent(e);
 }
 
 void BackendChoice::paintEvent(QPaintEvent *e) {
@@ -100,6 +120,9 @@ void BackendChoice::updateControlsGeometry() {
 		preferredTop,
 		height() - contentBottom - st::introLinkTop);
 	const auto left = (width() - columnWidth) / 2;
+	if (_back) {
+		_back->moveToLeft(0, 0);
+	}
 	_title->moveToLeft(left, top + st::introCoverTitleTop);
 	_description->moveToLeft(left, top + descriptionTop);
 	_core->moveToLeft(left, top + coreTop);

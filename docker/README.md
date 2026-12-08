@@ -52,8 +52,9 @@ system is not guaranteed; record tested distributions in
 [VALIDATION.md](../docs/VALIDATION.md).
 
 The GUI work directory defaults to `~/.local/share/deltagram/desktop`;
-`DELTA_TEL_WORKDIR` overrides it. Core accounts keep the existing default
-`~/.local/share/delta-tel/accounts` (or the configured account path).
+`DELTAGRAM_WORKDIR` / `DELTA_TEL_WORKDIR` overrides it. Core accounts default to
+`~/.local/share/deltagram/accounts` (or the configured account path in
+`~/.config/deltagram/accounts_path`).
 `--delta-accounts PATH` selects a different account directory.
 Close other processes using the same profiles;
 never remove `accounts.lock` to bypass a running process.

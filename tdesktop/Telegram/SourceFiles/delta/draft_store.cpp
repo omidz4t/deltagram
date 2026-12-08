@@ -239,6 +239,7 @@ QString DraftStore::attachmentName(int accountId, int chatId) const {
 
 void DraftStore::startDiscard(Key key) {
 	auto &entry = _entries[key];
+	if (!entry.send) return;
 	entry.send->started = true;
 	auto target = entry.value;
 	target.file.clear();
@@ -285,6 +286,7 @@ void DraftStore::beginSend(Key key, ComposeDraft draft, SendCallback done,
 
 void DraftStore::startSend(Key key) {
 	auto &entry = _entries[key];
+	if (!entry.send) return;
 	if (!entry.value.file.isEmpty() && entry.send->draft.file != entry.value.file) {
 		finishSend(key, 0, u"This chat already has an attachment draft. It was preserved; review or remove it before sending another message."_s);
 		return;
@@ -306,25 +308,37 @@ void DraftStore::startSend(Key key) {
 		target.file.isEmpty() ? QJsonValue() : QJsonValue(target.file),
 		target.filename.isEmpty() ? QJsonValue() : QJsonValue(target.filename),
 		quote > 0 ? QJsonValue(quote) : QJsonValue(),
-		target.viewType.isEmpty() ? (target.file.isEmpty() ? u"Text"_s : u"File"_s) : target.viewType},
+		target.viewType.isEmpty()
+			? (target.file.isEmpty()
+				? u"Text"_s
+				: ((target.file.endsWith(u".xdc"_s, Qt::CaseInsensitive)
+					|| target.filename.endsWith(u".xdc"_s, Qt::CaseInsensitive))
+					? u"Webxdc"_s
+					: u"File"_s))
+			: target.viewType},
 		[=, this](QJsonObject reply) {
 			if (guard.expired()) return;
+			auto &current = _entries[key];
+			if (!current.send) return;
 			const auto saveError = reply.contains(u"error"_s) ? Failure(reply) : QString();
-			if (!saveError.isEmpty() && !_entries[key].send->preparedCallback && !_entries[key].send->checkpoint) {
+			if (!saveError.isEmpty() && !current.send->preparedCallback && !current.send->checkpoint) {
 				finishSend(key, 0, Failure(reply));
 				return;
 			}
-			_entries[key].value = target;
+			current.value = target;
 			confirmDraft(key, saveError);
 		});
 }
 
 void DraftStore::confirmDraft(Key key, QString saveError) {
-	const auto target = _entries[key].send->draft;
-	const auto knownId = _entries[key].send->knownDraftId;
+	auto &initial = _entries[key];
+	if (!initial.send) return;
+	const auto target = initial.send->draft;
+	const auto knownId = initial.send->knownDraftId;
 	const auto guard = std::weak_ptr<bool>(_alive);
 	_rpc->call(u"get_draft"_s, {key.first, key.second}, [=, this](QJsonObject read) {
 		if (guard.expired()) return;
+		if (!_entries[key].send) return;
 		const auto draft = read.value(u"result"_s).toObject();
 		const auto id = draft.value(u"id"_s).toInt();
 		const auto file = draft.value(u"file"_s).toString();
@@ -349,7 +363,7 @@ void DraftStore::confirmDraft(Key key, QString saveError) {
 		entry.send->prepared = true;
 		const auto prepared = entry.send->preparedCallback;
 		if (prepared) prepared(entry.value);
-		if (guard.expired()) return;
+		if (guard.expired() || !_entries[key].send) return;
 		if (!saveError.isEmpty()) {
 			// A reconciled save error permits recovery, not an automatic send.
 			finishSend(key, 0, saveError);
@@ -394,6 +408,7 @@ void DraftStore::sendSavedDraft(Key key, int id) {
 
 void DraftStore::finishSend(Key key, int messageId, QString error) {
 	auto &entry = _entries[key];
+	if (!entry.send) return;
 	const auto done = std::move(entry.send->done);
 	entry.send.reset();
 	if (messageId > 0) entry.value = {};

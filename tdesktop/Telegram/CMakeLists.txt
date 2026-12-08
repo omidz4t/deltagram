@@ -1481,8 +1481,16 @@ PRIVATE
     delta/prepared_attachment.h
     delta/delta_boxes.cpp
     delta/delta_boxes.h
+    delta/delta_gif.cpp
+    delta/delta_gif.h
+    delta/delta_stickers.cpp
+    delta/delta_stickers.h
+    delta/delta_updater.cpp
+    delta/delta_updater.h
     delta/delta_bridge.cpp
     delta/delta_bridge.h
+    delta/delta_webxdc.cpp
+    delta/delta_webxdc.h
     delta/welcome.cpp
     delta/welcome.h
     iv/iv_cached_media.cpp
@@ -1938,6 +1946,10 @@ PRIVATE
     settings/settings_experimental.h
     settings/sections/settings_folders.cpp
     settings/sections/settings_folders.h
+    settings/sections/settings_relays.cpp
+    settings/sections/settings_relays.h
+    settings/sections/settings_connectivity.cpp
+    settings/sections/settings_connectivity.h
     settings/sections/settings_global_ttl.cpp
     settings/sections/settings_global_ttl.h
     settings/sections/settings_information.cpp

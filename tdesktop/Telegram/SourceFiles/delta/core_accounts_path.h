@@ -12,7 +12,7 @@ namespace Delta {
 
 [[nodiscard]] inline QString CoreAccountsPathFile() {
 	return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
-		+ QStringLiteral("/delta-tel/accounts_path");
+		+ QStringLiteral("/deltagram/accounts_path");
 }
 
 [[nodiscard]] inline QString ResolveCoreAccountsPath() {
@@ -23,7 +23,8 @@ namespace Delta {
 			return args[i + 1];
 		}
 	}
-	const auto env = qEnvironmentVariable("DELTA_TEL_ACCOUNTS");
+	const auto env = qEnvironmentVariable("DELTAGRAM_ACCOUNTS",
+		qEnvironmentVariable("DELTA_TEL_ACCOUNTS"));
 	if (!env.isEmpty()) {
 		return env;
 	}
@@ -34,8 +35,12 @@ namespace Delta {
 			return saved;
 		}
 	}
-	return qEnvironmentVariable("DC_ACCOUNTS_PATH",
-		QDir::homePath() + QStringLiteral("/.local/share/delta-tel/accounts"));
+	const auto dataRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+	const auto defaultPath = (dataRoot.isEmpty()
+		? (QDir::homePath() + QStringLiteral("/.local/share"))
+		: dataRoot)
+		+ QStringLiteral("/deltagram/accounts");
+	return qEnvironmentVariable("DC_ACCOUNTS_PATH", defaultPath);
 }
 
 } // namespace Delta

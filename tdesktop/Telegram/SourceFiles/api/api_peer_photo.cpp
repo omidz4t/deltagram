@@ -341,31 +341,61 @@ void PeerPhoto::upload(
 		Fn<void()> done) {
 	peer = peer->migrateToOrMe();
 	if (Delta::UsesCoreBackend(&peer->session()) && peer->isSelf()) {
-		const auto file = std::make_shared<QTemporaryFile>(
-			QDir::temp().filePath(u"delta-tel-avatar-XXXXXX.png"_q));
 		const auto image = photo.image;
-		// PNG is built into Qt; saving the crop must not require a JPEG writer
-		// plugin. Core owns conversion to its stored/distributed avatar format.
-		if (image.isNull() || !file->open()
-			|| !image.save(file.get(), "PNG") || !file->flush()) {
+		if (image.isNull()) {
 			_uploadFailed.fire_copy(peer);
 			Ui::Toast::Show(u"Could not save the cropped profile photo."_q);
 			return;
 		}
-		file->close();
-		_uploadProgress.fire({ peer, 0.2 });
-		Delta::SetSelfAvatar(file->fileName(), [=](QString error) {
-			file->remove();
-			if (!error.isEmpty()) {
-				_uploadFailed.fire_copy(peer);
-				Ui::Toast::Show(u"Could not update the profile photo: "_q + error);
-				return;
+		_uploadProgress.fire({ peer, 0.15 });
+		const auto weak = base::make_weak(_session.get());
+		crl::async([=, done = std::move(done)]() mutable {
+			auto scaled = image;
+			constexpr auto kMaxAvatarDim = 640;
+			if (scaled.width() > kMaxAvatarDim || scaled.height() > kMaxAvatarDim) {
+				scaled = scaled.scaled(
+					kMaxAvatarDim,
+					kMaxAvatarDim,
+					Qt::KeepAspectRatio,
+					Qt::SmoothTransformation);
 			}
-			_uploadProgress.fire({ peer, 1. });
-			_uploadDone.fire_copy(peer);
-			if (done) {
-				done();
+			const auto file = std::make_shared<QTemporaryFile>(
+				QDir::temp().filePath(u"deltagram-avatar-XXXXXX.png"_q));
+			file->setAutoRemove(false);
+			// PNG is built into Qt; saving the crop must not require a JPEG writer
+			// plugin. Core owns conversion to its stored/distributed avatar format.
+			const auto saved = file->open()
+				&& scaled.save(file.get(), "PNG")
+				&& file->flush();
+			const auto tempPath = saved ? file->fileName() : QString();
+			file->close();
+			if (!saved && !file->fileName().isEmpty()) {
+				QFile::remove(file->fileName());
 			}
+			crl::on_main(weak, [=, done = std::move(done)]() mutable {
+				if (!saved || tempPath.isEmpty()) {
+					_uploadFailed.fire_copy(peer);
+					Ui::Toast::Show(u"Could not save the cropped profile photo."_q);
+					return;
+				}
+				_uploadProgress.fire({ peer, 0.55 });
+				Delta::SetSelfAvatar(tempPath, [=, done = std::move(done)](QString error) {
+					QFile::remove(tempPath);
+					if (!weak) {
+						return;
+					}
+					if (!error.isEmpty()) {
+						_uploadFailed.fire_copy(peer);
+						Ui::Toast::Show(u"Could not update the profile photo: "_q + error);
+						return;
+					}
+					_uploadProgress.fire({ peer, 1. });
+					_uploadDone.fire_copy(peer);
+					if (done) {
+						done();
+					}
+				});
+			});
 		});
 		return;
 	}

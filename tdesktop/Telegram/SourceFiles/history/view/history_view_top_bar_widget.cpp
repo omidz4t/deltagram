@@ -635,7 +635,11 @@ void TopBarWidget::paintTopBar(Painter &p) {
 		}
 	} else if (folder
 		|| (peer
-			&& (peer->sharedMediaInfo() || peer->isVerifyCodes())
+			&& (peer->sharedMediaInfo()
+				|| peer->isVerifyCodes()
+				|| (peer->isUser()
+					&& Delta::OwnsSession(&peer->session())
+					&& Delta::IsSystemUser(peerToUser(peer->id).bare)))
 			&& _activeChat.section != Section::SavedSublist)
 		|| (_activeChat.section == Section::Scheduled)
 		|| (_activeChat.section == Section::Pinned)
@@ -703,6 +707,12 @@ void TopBarWidget::paintTopBar(Painter &p) {
 				TopBarNameText(namePeer, _activeChat),
 				Ui::NameTextOptions());
 		}
+		const auto hasStatusLine = (_activeChat.section == Section::SavedSublist)
+			? !_customTitleText.isEmpty()
+			: !_titlePeerText.isEmpty();
+		const auto drawNameTop = hasStatusLine
+			? nametop
+			: ((height() - st::msgNameStyle.font->height) / 2);
 		if (const auto info = namePeer->botVerifyDetails()) {
 			if (!_titleBadge.ready(info)) {
 				_titleBadge.set(
@@ -711,7 +721,7 @@ void TopBarWidget::paintTopBar(Painter &p) {
 						Data::CustomEmojiSizeTag::Isolated),
 					[=] { update(); });
 			}
-			const auto position = QPoint{ nameleft, nametop };
+			const auto position = QPoint{ nameleft, drawNameTop };
 			const auto skip = _titleBadge.drawVerified(p, position, st::dialogsVerifiedColors);
 			nameleft += skip + st::dialogsChatTypeSkip;
 			namewidth -= skip + st::dialogsChatTypeSkip;
@@ -720,7 +730,7 @@ void TopBarWidget::paintTopBar(Painter &p) {
 			.peer = namePeer,
 			.rectForName = QRect(
 				nameleft,
-				nametop,
+				drawNameTop,
 				namewidth,
 				st::msgNameStyle.font->height),
 			.nameWidth = _title.maxWidth(),
@@ -740,7 +750,7 @@ void TopBarWidget::paintTopBar(Painter &p) {
 
 		p.setPen(st::dialogsNameFg);
 		_title.draw(p, {
-			.position = { nameleft, nametop },
+			.position = { nameleft, drawNameTop },
 			.availableWidth = namewidth,
 			.elisionLines = 1,
 		});

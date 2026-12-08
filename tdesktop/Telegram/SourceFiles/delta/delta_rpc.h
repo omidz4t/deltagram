@@ -13,7 +13,9 @@
 
 class QTimer;
 
-// JSON Lines client for deltachat-rpc-server. Stdout is RPC. Stderr is logs.
+// JSON-RPC client for Chatmail Core. Runs embedded in-process via
+// libdeltachat.so by default, or against an explicit subprocess when given a
+// binary path (used by mock/unit tests).
 class DeltaRpc final : public QObject {
 public:
 	using Callback = std::function<void(QJsonObject)>;
@@ -25,17 +27,29 @@ public:
 	void stop();
 
 	[[nodiscard]] bool running() const;
+	[[nodiscard]] bool embedded() const;
 
 	void call(const QString &method, const QJsonArray &params, Callback done,
 		int timeoutMs = -1);
 
 	void setEventHandler(Callback handler);
 
+	// Headless JSON-RPC stdio server powered by the same in-process
+	// libdeltachat.so (used by --bundle-rpc diagnostics).
+	static int RunStdioServer(int argc, char *argv[]);
+
 private:
+	struct EmbeddedState;
 	class DispatchGuard;
 	friend void CallOwnedDeltaRpc(std::shared_ptr<DeltaRpc>, const QString &,
 		const QJsonArray &, Callback, int);
 	void deferOwnedRelease(std::shared_ptr<DeltaRpc> rpc);
+	void startEmbedded(const QString &libraryHint, const QString &accountsPath);
+	void stopEmbedded();
+	void sendEmbedded(const QByteArray &bytes);
+	void onEmbeddedReady(quint64 gen);
+	void onEmbeddedResponse(quint64 gen, const QByteArray &line);
+	void onEmbeddedFailed(quint64 gen, const QString &reason);
 	void onReadyRead();
 	void onFinished(int exitCode, QProcess::ExitStatus status);
 	void failPending(const QString &reason);
@@ -43,8 +57,11 @@ private:
 	void failTransport(const QString &reason);
 
 	QProcess _process;
+	std::shared_ptr<EmbeddedState> _embedded;
+	quint64 _embeddedGen = 0;
 	QByteArray _buffer;
 	QByteArray _stderrTail;
+	std::vector<QByteArray> _queuedWrites;
 	quint64 _nextId = 1;
 	struct Pending {
 		Callback done;

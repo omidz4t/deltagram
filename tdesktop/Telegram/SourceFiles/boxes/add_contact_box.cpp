@@ -304,7 +304,9 @@ AddContactBox::AddContactBox(
 , _phone(
 	this,
 	st::defaultInputField,
-	rpl::single(u"Email address"_q),
+	Delta::OwnsSession(session)
+		? rpl::single(u"Email address"_q)
+		: tr::lng_contact_phone(),
 	phone)
 , _invertOrder(langFirstNameGoesSecond()) {
 	if (!phone.isEmpty()) {
@@ -435,6 +437,7 @@ void AddContactBox::save() {
 	auto lastName = TextUtilities::PrepareForSending(
 		_last->getLastText());
 	const auto phone = _phone->getLastText().trimmed();
+	const auto core = Delta::OwnsSession(_session);
 	if (firstName.isEmpty() && lastName.isEmpty()) {
 		if (_invertOrder) {
 			_last->setFocus();
@@ -444,7 +447,11 @@ void AddContactBox::save() {
 			_first->showError();
 		}
 		return;
-	} else if (!phone.contains('@') || !phone.contains('.')) {
+	} else if (core && (!phone.contains('@') || !phone.contains('.'))) {
+		_phone->setFocus();
+		_phone->showError();
+		return;
+	} else if (!core && !IsValidPhone(phone)) {
 		_phone->setFocus();
 		_phone->showError();
 		return;
@@ -457,28 +464,81 @@ void AddContactBox::save() {
 	const auto session = _session;
 	_sentName = firstName;
 	_contactId = base::RandomValue<uint64>();
-	_addRequest = 1;
-	const auto name = lastName.isEmpty()
-		? firstName
-		: (firstName + ' ' + lastName);
-	Delta::AddContact(name, phone, crl::guard(weak, [=](
-			int userId,
-			QString error) {
-		_addRequest = 0;
-		if (!userId) {
-			_phone->setFocus();
-			_phone->showError();
+	if (core) {
+		_addRequest = 1;
+		const auto name = lastName.isEmpty()
+			? firstName
+			: (firstName + ' ' + lastName);
+		Delta::AddContact(name, phone, crl::guard(weak, [=](
+				int userId,
+				QString error) {
+			_addRequest = 0;
+			if (!userId) {
+				if (!error.isEmpty()) {
+					uiShow()->showBox(Ui::MakeInformBox(error));
+				}
+				_phone->setFocus();
+				_phone->showError();
+				return;
+			}
+			if (const auto user = session->data().userLoaded(UserId(userId))) {
+				if (const auto window = session->tryResolveWindow()) {
+					window->showPeerHistory(user);
+				}
+			}
+			if (weak) {
+				getDelegate()->hideLayer();
+			}
+		}));
+		return;
+	}
+	if (!Delta::UsesTelegramBackend(_session)) {
+		return;
+	}
+	_addRequest = _session->api().request(MTPcontacts_ImportContacts(
+		MTP_vector<MTPInputContact>(
+			1,
+			MTP_inputPhoneContact(
+				MTP_flags(0),
+				MTP_long(_contactId),
+				MTP_string(phone),
+				MTP_string(firstName),
+				MTP_string(lastName),
+				MTPTextWithEntities()))
+	)).done(crl::guard(weak, [=](
+			const MTPcontacts_ImportedContacts &result) {
+		const auto &data = result.data();
+		session->data().processUsers(data.vusers());
+		if (!weak) {
 			return;
 		}
-		if (const auto user = session->data().userLoaded(UserId(userId))) {
-			if (const auto window = session->tryResolveWindow()) {
-				window->showPeerHistory(user);
+		const auto extractUser = [&](const MTPImportedContact &data) {
+			return data.match([&](const MTPDimportedContact &data) {
+				return (data.vclient_id().v == _contactId)
+					? session->data().userLoaded(data.vuser_id())
+					: nullptr;
+			});
+		};
+		const auto &list = data.vimported().v;
+		const auto user = list.isEmpty()
+			? nullptr
+			: extractUser(list.front());
+		if (user) {
+			if (user->isContact() || user->session().supportMode()) {
+				if (const auto window = user->session().tryResolveWindow()) {
+					window->showPeerHistory(user);
+				}
 			}
+			if (weak) {
+				getDelegate()->hideLayer();
+			}
+		} else if (isBoxShown()) {
+			hideChildren();
+			_retrying = true;
+			updateButtons();
+			update();
 		}
-		if (weak) {
-			getDelegate()->hideLayer();
-		}
-	}));
+	})).send();
 }
 
 void AddContactBox::retry() {
@@ -789,14 +849,14 @@ void GroupInfoBox::submit() {
 			}
 			_creationRequestId = 1;
 			const auto navigation = _navigation;
-			Delta::CreateGroup(title, QString(), ids, image.isNull() ? QString() : file->fileName(), [=](int id, QString error) {
+			Delta::CreateGroup(title, description, ids, image.isNull() ? QString() : file->fileName(), [=](int id, QString error) {
 				(void)file;
 				if (!weak) return;
 				_creationRequestId = 0;
 				if (id <= 0 || !error.isEmpty()) { finished(error.isEmpty() ? u"Could not create group."_q : error); return; }
 				const auto proceed = crl::guard(navigation->parentController(), [=] { navigation->showPeerHistory(peerFromUser(UserId(id))); });
-				finished(QString());
 				if (weak) closeBox();
+				finished(QString());
 				QTimer::singleShot(0, proceed);
 			});
 		});
@@ -851,13 +911,15 @@ void GroupInfoBox::createChannel(
 				if (!weak) return;
 				_creationRequestId = 0;
 				if (id <= 0) { uiShow()->showBox(Ui::MakeInformBox(error)); return; }
-				const auto proceed = crl::guard(navigation->parentController(), [=] {
-					navigation->showPeerHistory(peerFromUser(UserId(id)));
-					if (!error.isEmpty()) { Ui::show(Ui::MakeInformBox(error)); return; }
-					Delta::ShowChannelSubscribers(&navigation->session(), id);
+				navigation->showPeerHistory(peerFromUser(UserId(id)));
+				if (!error.isEmpty()) {
+					closeBox();
+					Ui::show(Ui::MakeInformBox(error));
+					return;
+				}
+				Delta::ShowChannelInvite(&navigation->session(), id, [=] {
+					if (weak) closeBox();
 				});
-				closeBox();
-				QTimer::singleShot(0, proceed);
 			});
 		return;
 	} else if (!Delta::UsesTelegramBackend(&_navigation->session())) {

@@ -3303,6 +3303,8 @@ void HistoryWidget::showHistory(
 	_showAtMsgId = showAtMsgId;
 	_showAtMsgParams = params;
 	_historyInited = false;
+	_updateHistoryGeometryRequired = false;
+	_initialHistoryGeometryDeferred = false;
 	_paysStatus = nullptr;
 	_contactStatus = nullptr;
 	_businessBotStatus = nullptr;
@@ -3818,6 +3820,11 @@ void HistoryWidget::clearAllLoadRequests() {
 	if (_firstLoadRequest) {
 		histories.cancelRequest(_firstLoadRequest);
 		_firstLoadRequest = 0;
+		if (Delta::UsesCoreBackend(&session())
+			&& _history->isEmpty()
+			&& _history->loadedAtBottom()) {
+			_history->clear(History::ClearType::Unload);
+		}
 	}
 	if (_preloadRequest) {
 		histories.cancelRequest(_preloadRequest);
@@ -4984,6 +4991,12 @@ void HistoryWidget::messagesFailed(const MTP::Error &error, int requestId) {
 	} else if (_delayedShowAtRequest == requestId) {
 		_delayedShowAtRequest = 0;
 	}
+	if (Delta::UsesCoreBackend(&session())) {
+		LOG(("Delta: msgsFail peer=%1 req=%2 code=%3")
+			.arg(_peer ? _peer->id.value : 0)
+			.arg(requestId)
+			.arg(error.code()));
+	}
 }
 
 void HistoryWidget::messagesReceived(
@@ -5045,6 +5058,15 @@ void HistoryWidget::messagesReceived(
 	} break;
 	}
 
+	const auto reqKind = (_preloadRequest == requestId)
+		? 1
+		: (_preloadDownRequest == requestId)
+		? 2
+		: (_firstLoadRequest == requestId)
+		? 3
+		: (_delayedShowAtRequest == requestId)
+		? 4
+		: 0;
 	if (_preloadRequest == requestId) {
 		addMessagesToFront(peer, *histList);
 		_preloadRequest = 0;
@@ -5110,6 +5132,17 @@ void HistoryWidget::messagesReceived(
 		_delayedShowAtRequest = 0;
 		setMsgId(_delayedShowAtMsgId, _delayedShowAtMsgParams);
 		historyLoaded();
+	}
+	if (Delta::UsesCoreBackend(&session())) {
+		LOG(("Delta: msgsRecv peer=%1 req=%2 kind=%3 count=%4 blocks=%5 top=%6 bot=%7 init=%8")
+			.arg(peer->id.value)
+			.arg(requestId)
+			.arg(reqKind)
+			.arg(int(histList->size()))
+			.arg(int(_history->blocks.size()))
+			.arg(_history->loadedAtTop() ? 1 : 0)
+			.arg(_history->loadedAtBottom() ? 1 : 0)
+			.arg(_historyInited ? 1 : 0));
 	}
 	if (session().supportMode()) {
 		crl::on_main(this, [=] { checkSupportPreload(); });
@@ -5234,6 +5267,15 @@ void HistoryWidget::firstLoadMessages() {
 			finish();
 		}).send();
 	});
+	if (Delta::UsesCoreBackend(&session())) {
+		LOG(("Delta: firstLoad peer=%1 showAt=%2 off=%3 add=%4 lim=%5 req=%6")
+			.arg(history->peer->id.value)
+			.arg(_showAtMsgId.bare)
+			.arg(offsetId.bare)
+			.arg(offset)
+			.arg(loadCount)
+			.arg(_firstLoadRequest));
+	}
 }
 
 void HistoryWidget::loadMessages() {
@@ -6034,7 +6076,21 @@ void HistoryWidget::sendVoice(const VoiceToSend &data) {
 }
 
 void HistoryWidget::send(Api::SendOptions options) {
-	if (deltaRefuseSend()) return;
+	if (Delta::UsesCoreBackend(&session())
+		&& _peer
+		&& !_editMsgId
+		&& !shownRichMessage()
+		&& !_voiceRecordBar->isListenState()
+		&& !readyToForward()) {
+		if (deltaComposerLocked()) return;
+		const auto userId = int(peerToUser(_peer->id).bare);
+		const auto known = Delta::ComposerSendKnown(userId);
+		if ((known.has_value() && !*known) || deltaContactRequest()) {
+			if (deltaRefuseSend()) return;
+		}
+	} else if (deltaRefuseSend()) {
+		return;
+	}
 	if (!_history) {
 		return;
 	} else if (_editMsgId) {
@@ -6262,7 +6318,11 @@ void HistoryWidget::sendTextWithTags(
 	}
 	if (Delta::UsesCoreBackend(&session()) && hasText && !readyToForward()) {
 		const auto userId = int(peerToUser(_peer->id).bare);
-		if (deltaRefuseSend()) return;
+		if (deltaComposerLocked()) return;
+		const auto known = Delta::ComposerSendKnown(userId);
+		if ((known.has_value() && !*known) || deltaContactRequest()) {
+			if (deltaRefuseSend()) return;
+		}
 		const auto history = _history;
 		const auto generation = Delta::AccountGeneration();
 		const auto weak = base::make_weak(this);
@@ -8979,7 +9039,7 @@ void HistoryWidget::updateControlsGeometry() {
 	}
 
 	updateHistoryGeometry(
-		false,
+		!_historyInited && !_firstLoadRequest && _initialHistoryGeometryDeferred,
 		false,
 		{ ScrollChangeAdd, base::take(_topDelta) });
 
@@ -9211,6 +9271,7 @@ void HistoryWidget::updateHistoryGeometry(
 		_itemRevealPending.clear();
 	});
 	if (!_history
+		|| !_list
 		|| (initial && _historyInited)
 		|| (!initial && !_historyInited && !_firstLoadRequest)) {
 		return;
@@ -9284,6 +9345,10 @@ void HistoryWidget::updateHistoryGeometry(
 		}
 	}
 	if (newScrollHeight <= 0) {
+		if (initial) {
+			_updateHistoryGeometryRequired = true;
+			_initialHistoryGeometryDeferred = true;
+		}
 		return;
 	}
 	const auto wasScrollTop = _scroll->scrollTop();
@@ -9331,6 +9396,7 @@ void HistoryWidget::updateHistoryGeometry(
 
 	updateListSize();
 	_updateHistoryGeometryRequired = false;
+	_initialHistoryGeometryDeferred = false;
 
 	auto newScrollTop = 0;
 	if (initial) {

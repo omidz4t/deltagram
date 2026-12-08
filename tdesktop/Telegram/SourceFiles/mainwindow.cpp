@@ -324,135 +324,43 @@ void MainWindow::setupIntro(
 		Intro::EnterPoint point,
 		Main::Account *accountBeforeIntro,
 		QPixmap oldContentCache) {
+	(void)point;
+	(void)accountBeforeIntro;
+	(void)oldContentCache;
 	const auto locked = (_passcodeLock || _setupEmailLock);
-	switch (account().backend()) {
-	case Main::AccountBackend::Telegram: {
-		const auto animated = (_main
-			|| _onboarding
-			|| _backendChoice
-			|| _passcodeLock
-			|| _setupEmailLock);
-		destroyLayer();
-		auto created = object_ptr<Intro::Widget>(
-			bodyWidget(),
-			&controller(),
-			&account(),
-			point,
-			accountBeforeIntro);
-		created->showSettingsRequested(
-		) | rpl::on_next([=] {
-			showSettings();
-		}, created->lifetime());
-		clearWidgets();
-		_intro = std::move(created);
-		DragArea::SetupProxyDropArea(_intro.data(), [](const QString &localUrl) {
-			Core::App().openLocalUrl(localUrl, {});
-		});
-		if (locked) {
-			_intro->hide();
-		} else {
-			_intro->show();
-			updateControlsGeometry();
-			if (animated) {
-				_intro->showAnimated(std::move(oldContentCache));
-			} else {
-				setInnerFocus();
+	if (account().backend() != Main::AccountBackend::Core) {
+		account().rebuildMtpForBackend(Main::AccountBackend::Core);
+	}
+	destroyLayer();
+	clearWidgets();
+	_onboarding.create(bodyWidget(), &controller(), &account());
+	if (const auto fallback = Core::App().domain().maybeLastOrSomeAuthedAccount();
+		fallback && fallback != &account()) {
+		_onboarding->setFinishedCallback([=] {
+			if (const auto last = Core::App().domain().maybeLastOrSomeAuthedAccount()) {
+				Core::App().domain().activate(last);
 			}
-		}
-		fixOrder();
-		return;
+		});
 	}
-	case Main::AccountBackend::Core: {
-		destroyLayer();
-		clearWidgets();
-		_onboarding.create(bodyWidget(), &controller(), &account());
-		if (locked) {
-			_onboarding->hide();
-		} else {
-			_onboarding->show();
-			updateControlsGeometry();
-			setInnerFocus();
-		}
-		fixOrder();
-		return;
+	if (locked) {
+		_onboarding->hide();
+	} else {
+		_onboarding->show();
+		updateControlsGeometry();
+		setInnerFocus();
 	}
-	case Main::AccountBackend::Unspecified: {
-		destroyLayer();
-		auto created = object_ptr<Delta::BackendChoice>(bodyWidget());
-		created->chosen(
-		) | rpl::on_next([=](Main::AccountBackend backend) {
-			crl::on_main(this, [=] { applyBackendChoice(backend); });
-		}, created->lifetime());
-		clearWidgets();
-		_backendChoice = std::move(created);
-		_backendChoiceBusy = false;
-		if (locked) {
-			_backendChoice->hide();
-		} else {
-			_backendChoice->show();
-			updateControlsGeometry();
-			setInnerFocus();
-		}
-		fixOrder();
-		return;
-	}
-	}
+	fixOrder();
 }
 
 void MainWindow::applyBackendChoice(Main::AccountBackend backend) {
-	if (_backendChoiceBusy || !_backendChoice) {
+	(void)backend;
+	if (_backendChoiceBusy) {
 		return;
 	}
-	_backendChoiceBusy = true;
-	auto &account = this->account();
-	auto existingCore = (Main::Account*)nullptr;
-	for (const auto &[index, other] : account.domain().accounts()) {
-		if (other.get() != &account
-			&& other->backend() == Main::AccountBackend::Core) {
-			existingCore = other.get();
-			break;
-		}
+	account().rebuildMtpForBackend(Main::AccountBackend::Core);
+	if (!account().sessionExists()) {
+		setupIntro(Intro::EnterPoint::Start, nullptr, {});
 	}
-	const auto decision = Main::EvaluateAccountBackendChoice({
-		account.backend(),
-		backend,
-		true,
-		account.sessionExists(),
-		account.hasStoredMtpAuthorizationKeys(),
-		existingCore != nullptr,
-	});
-	if (decision.action == Main::AccountBackendChoiceAction::RouteToExistingCore
-		&& existingCore) {
-		_backendChoiceBusy = false;
-		account.domain().activate(existingCore);
-		if (existingCore->sessionExists()) {
-			if (const auto window = Core::App().windowFor(not_null(existingCore))) {
-				window->widget()->showDeltaAddProfile();
-			}
-		}
-		return;
-	}
-	if (decision.action != Main::AccountBackendChoiceAction::BindCurrent) {
-		_backendChoiceBusy = false;
-		_backendChoice->showError(
-			Delta::BackendChoiceErrorText(decision.bind));
-		return;
-	}
-	const auto result = account.rebuildMtpForBackend(backend);
-	if (!Main::AccountBackendChoiceActivates(decision.action, result)) {
-		_backendChoiceBusy = false;
-		if (_backendChoice) {
-			_backendChoice->showError(Delta::BackendChoiceErrorText(result));
-		}
-		return;
-	}
-	if (account.sessionExists()) {
-		return;
-	}
-	const auto point = Core::App().domain().maybeLastOrSomeAuthedAccount()
-		? Intro::EnterPoint::Qr
-		: Intro::EnterPoint::Start;
-	setupIntro(point, nullptr, grabForSlideAnimation());
 }
 
 void MainWindow::showDeltaAddProfile() {
@@ -476,14 +384,22 @@ void MainWindow::showDeltaAddProfile() {
 		}
 		return;
 	}
+	auto oldCache = anim::Disabled() ? QPixmap() : Ui::GrabWidget(bodyWidget());
 	ui_hideSettingsAndLayer(anim::type::instant);
 	_onboarding.create(bodyWidget(), &controller(), &account(), rpc);
 	_onboarding->setFinishedCallback([=] {
+		auto onboardingCache = (!anim::Disabled() && _onboarding)
+			? Ui::GrabWidget(_onboarding.data())
+			: QPixmap();
 		_onboarding.destroy();
 		if (_main) {
 			_main->show();
 			updateControlsGeometry();
-			_main->setInnerFocus();
+			if (!onboardingCache.isNull()) {
+				_main->showAnimated(std::move(onboardingCache), true);
+			} else {
+				_main->setInnerFocus();
+			}
 		}
 	});
 	if (_main) {
@@ -492,6 +408,7 @@ void MainWindow::showDeltaAddProfile() {
 	_onboarding->show();
 	_onboarding->raise();
 	updateControlsGeometry();
+	_onboarding->animateInFrom(std::move(oldCache));
 	_onboarding->setInnerFocus();
 }
 

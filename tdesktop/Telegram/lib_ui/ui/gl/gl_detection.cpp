@@ -63,6 +63,7 @@ bool LastCheckCrashed/* = false*/;
 
 [[nodiscard]] bool GraphicsDisabled() {
 	return ForceDisabled
+		|| (qgetenv("QT_OPENGL") == "software")
 		|| (QGuiApplication::platformName() == "xcb"
 			&& qgetenv("QT_XCB_GL_INTEGRATION") == "none");
 }
