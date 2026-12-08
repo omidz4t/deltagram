@@ -16,8 +16,8 @@ elif [ -z "${QT_QPA_PLATFORM:-}" ]; then
 fi
 export FONTCONFIG_FILE="$HERE/fonts.conf"
 export FONTCONFIG_PATH="$HERE"
-unset DELTA_TEL_RPC
-export DELTAGRAM_CORE_LIB="$HERE/telegram-lib/libdeltachat.so"
+export DELTA_TEL_RPC="$HERE/deltachat-rpc-server"
+unset DELTAGRAM_CORE_LIB
 export DELTA_TEL_WRAPPER="$HERE/AppRun"
 export SSL_CERT_FILE="$HERE/usr/share/ca-bundle.crt"
 export WEBKIT_EXEC_PATH="$HERE/usr/lib/x86_64-linux-gnu/webkitgtk-6.0"
@@ -48,7 +48,11 @@ export WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
 export WEBKIT_SKIA_ENABLE_CPU_RENDERING="${WEBKIT_SKIA_ENABLE_CPU_RENDERING:-1}"
 unset LD_LIBRARY_PATH
 if [ "${1:-}" = --bundle-version ]; then cat "$HERE/deltagram.version"; exit; fi
-if [ "${1:-}" = --bundle-rpc ] || [ "${1:-}" = --check-update ]; then
+if [ "${1:-}" = --bundle-rpc ]; then
+  shift
+  exec "$HERE/deltachat-rpc-server" "$@"
+fi
+if [ "${1:-}" = --check-update ]; then
   exec "$HERE/telegram-lib/ld-linux-x86-64.so.2.real" \
     --library-path "$HERE/telegram-lib:/usr/lib/x86_64-linux-gnu:/usr/lib:/usr/lib64" \
     "$HERE/Telegram" "$@"
