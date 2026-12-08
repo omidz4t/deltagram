@@ -72,10 +72,12 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
 #include <QImageReader>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
 #include <QStandardPaths>
@@ -804,6 +806,24 @@ QHash<QString, PendingUpload> PendingUploads;
 		data.value(u"isEdited"_q).toBool());
 }
 
+[[nodiscard]] MTPMessage MakePreviewMessageFromChatListItem(
+		int peerUser,
+		const QJsonObject &item) {
+	const auto id = item.value(u"lastMessageId"_q).toInt();
+	const auto lastUpdatedMs = item.value(u"lastUpdated"_q).toInteger();
+	const auto date = lastUpdatedMs > 0 ? int(lastUpdatedMs / 1000) : 0;
+	const auto status = item.value(u"summaryStatus"_q).toInt();
+	const auto out = item.value(u"isSelfTalk"_q).toBool()
+		|| (status >= 20 && status <= 28);
+	const auto s1 = item.value(u"summaryText1"_q).toString();
+	const auto s2 = item.value(u"summaryText2"_q).toString();
+	auto text = s1.isEmpty() ? s2 : (s1 + u": "_q + s2);
+	if (text.size() > 160) {
+		text = text.left(160);
+	}
+	return MakeMessage(id, peerUser, out, text, date, MTP_messageMediaEmpty());
+}
+
 [[nodiscard]] MTPDialog MakeDialog(
 		int peerUser,
 		int topMessage,
@@ -1007,9 +1027,24 @@ public:
 			}, [] { ProfileActivityRevision = ProfileActivityRevision.current() + 1; },
 			[=](QString error) { reportError(error); });
 		_reload.setSingleShot(true);
-		_reload.setInterval(150);
+		_reload.setInterval(250);
 		QObject::connect(&_reload, &QTimer::timeout, [=] {
 			loadDialogs();
+		});
+		_partialReload.setSingleShot(true);
+		_partialReload.setInterval(120);
+		QObject::connect(&_partialReload, &QTimer::timeout, [=] {
+			reloadDirtyChats();
+		});
+		_chatlistDiffTimer.setSingleShot(true);
+		_chatlistDiffTimer.setInterval(200);
+		QObject::connect(&_chatlistDiffTimer, &QTimer::timeout, [=] {
+			diffChatlistEntries();
+		});
+		_draftDebounce.setSingleShot(true);
+		_draftDebounce.setInterval(350);
+		QObject::connect(&_draftDebounce, &QTimer::timeout, [=] {
+			flushPendingDraft();
 		});
 	}
 	~Bridge() {
@@ -1059,10 +1094,30 @@ public:
 			}, dates);
 	}
 
+	void flushPendingDraft() {
+		_draftDebounce.stop();
+		if (!_pendingDraft) return;
+		const auto pending = *std::exchange(_pendingDraft, std::nullopt);
+		if (pending.accountId == _accountId && pending.chatId > 0) {
+			_drafts->save(pending.accountId, pending.chatId, pending.text, pending.quotedMessageId);
+		}
+	}
+
 	void saveDraft(int userId, const QString &text, int quotedMessageId) {
 		const auto chatId = chatForPeerUser(userId);
 		if (_queueRuns.contains({ _accountId, chatId }) || _batches.contains({ _accountId, chatId })) return;
-		if (chatId > 0) _drafts->save(_accountId, chatId, text, quotedMessageId);
+		if (chatId <= 0) return;
+		if (_pendingDraft && (_pendingDraft->chatId != chatId || _pendingDraft->accountId != _accountId)) {
+			flushPendingDraft();
+		}
+		if (text.isEmpty() && !quotedMessageId) {
+			_pendingDraft.reset();
+			_draftDebounce.stop();
+			_drafts->save(_accountId, chatId, text, quotedMessageId);
+			return;
+		}
+		_pendingDraft = PendingDraft{ _accountId, chatId, text, quotedMessageId };
+		_draftDebounce.start();
 	}
 
 	void sendNotificationReply(uint64 userId, QString text) {
@@ -1862,6 +1917,201 @@ public:
 		refreshConnectivity();
 		refreshCachedProfiles();
 		pump();
+		if (qEnvironmentVariableIsSet("DELTAGRAM_PERF_BENCH")) {
+			startPerfBench();
+		}
+	}
+
+	struct PerfBenchState {
+		QElapsedTimer phaseTimer;
+		QElapsedTimer tickTimer;
+		QTimer *heartbeat = nullptr;
+		int phase = 0; // 0=open, 1..4=switches, 5=typing, 6=live
+		int stalls16 = 0;
+		int stalls50 = 0;
+		qint64 maxStallMs = 0;
+		qint64 totalStallMs = 0;
+		int typingStep = 0;
+		int liveReceived = 0;
+		int liveTargetChat = 0;
+		QJsonObject report;
+	};
+	std::unique_ptr<PerfBenchState> _perfBench;
+
+	void resetPerfStalls() {
+		if (!_perfBench) return;
+		_perfBench->stalls16 = 0;
+		_perfBench->stalls50 = 0;
+		_perfBench->maxStallMs = 0;
+		_perfBench->totalStallMs = 0;
+		_perfBench->phaseTimer.restart();
+		_perfBench->tickTimer.restart();
+	}
+
+	QJsonObject snapshotPerf(const QString &name) {
+		return QJsonObject{
+			{ u"phase"_q, name },
+			{ u"elapsed_ms"_q, double(_perfBench->phaseTimer.nsecsElapsed()) / 1e6 },
+			{ u"stalls_over_16ms"_q, _perfBench->stalls16 },
+			{ u"stalls_over_50ms"_q, _perfBench->stalls50 },
+			{ u"max_stall_ms"_q, double(_perfBench->maxStallMs) },
+			{ u"total_stall_ms"_q, double(_perfBench->totalStallMs) },
+		};
+	}
+
+	void startPerfBench() {
+		_perfBench = std::make_unique<PerfBenchState>();
+		_perfBench->liveTargetChat = qEnvironmentVariableIntValue("DELTAGRAM_PERF_CHAT");
+		_perfBench->heartbeat = new QTimer(QCoreApplication::instance());
+		_perfBench->heartbeat->setInterval(10);
+		QObject::connect(_perfBench->heartbeat, &QTimer::timeout, QCoreApplication::instance(), [=] {
+			if (!_perfBench) return;
+			const auto dt = _perfBench->tickTimer.restart();
+			const auto stall = dt - 10;
+			if (stall > 16) {
+				++_perfBench->stalls16;
+				_perfBench->totalStallMs += stall;
+			}
+			if (stall > 50) {
+				++_perfBench->stalls50;
+			}
+			if (stall > _perfBench->maxStallMs) {
+				_perfBench->maxStallMs = stall;
+			}
+		});
+		resetPerfStalls();
+		_perfBench->heartbeat->start();
+	}
+
+	void onPerfFinishItems(int entryCount, bool isFullComplete) {
+		if (!_perfBench) return;
+		const auto p = _perfBench->phase;
+		if (p == 0) {
+			if (!_perfBench->report.contains(u"open_account_1_first_paint"_q) && entryCount >= 20) {
+				auto snap = snapshotPerf(u"open_account_1_first_paint"_q);
+				snap.insert(u"entries"_q, entryCount);
+				_perfBench->report.insert(u"open_account_1_first_paint"_q, snap);
+			}
+			if (isFullComplete) {
+				auto snap = snapshotPerf(u"open_account_1"_q);
+				snap.insert(u"entries"_q, int(_knownListedChats.size()));
+				_perfBench->report.insert(u"open_account_1"_q, snap);
+				_perfBench->phase = 1;
+				advancePerfSwitch();
+			}
+		} else if (p >= 1 && p <= 4) {
+			const auto fpKey = u"switch_%1_first_paint"_q.arg(p);
+			if (!_perfBench->report.contains(fpKey) && entryCount >= 20) {
+				auto snap = snapshotPerf(fpKey);
+				snap.insert(u"entries"_q, entryCount);
+				_perfBench->report.insert(fpKey, snap);
+			}
+			if (isFullComplete) {
+				const auto key = u"switch_%1"_q.arg(p);
+				auto snap = snapshotPerf(key);
+				snap.insert(u"entries"_q, int(_knownListedChats.size()));
+				_perfBench->report.insert(key, snap);
+				_perfBench->phase = p + 1;
+				if (_perfBench->phase <= 4) {
+					advancePerfSwitch();
+				} else {
+					startPerfTyping();
+				}
+			}
+		}
+	}
+
+	void advancePerfSwitch() {
+		static constexpr int kTargets[] = { 0, 2, 3, 4, 1 };
+		const auto target = kTargets[_perfBench->phase];
+		QTimer::singleShot(100, QCoreApplication::instance(), [=] {
+			if (!_perfBench) return;
+			resetPerfStalls();
+			switchProfile(target, [=](QString) {});
+		});
+	}
+
+	void startPerfTyping() {
+		const auto chatId = _perfBench->liveTargetChat > 0 ? _perfBench->liveTargetChat : 12;
+		const auto userId = peerUserForChat(chatId);
+		QTimer::singleShot(300, QCoreApplication::instance(), [=] {
+			if (!_perfBench) return;
+			resetPerfStalls();
+			_perfBench->typingStep = 0;
+			auto *typeTimer = new QTimer(QCoreApplication::instance());
+			typeTimer->setInterval(50);
+			QObject::connect(typeTimer, &QTimer::timeout, QCoreApplication::instance(), [=] {
+				if (!_perfBench) {
+					typeTimer->stop();
+					typeTimer->deleteLater();
+					return;
+				}
+				++_perfBench->typingStep;
+				const auto text = u"Typing benchmark message step %1 "_q.arg(_perfBench->typingStep)
+					+ QString(_perfBench->typingStep, QLatin1Char('a'));
+				saveDraft(userId, text, 0);
+				if (_perfBench->typingStep >= 40) {
+					typeTimer->stop();
+					typeTimer->deleteLater();
+					QTimer::singleShot(400, QCoreApplication::instance(), [=] {
+						if (!_perfBench) return;
+						_perfBench->report.insert(u"typing_40_keys"_q, snapshotPerf(u"typing_40_keys"_q));
+						saveDraft(userId, QString(), 0);
+						startPerfLiveBurst();
+					});
+				}
+			});
+			typeTimer->start();
+		});
+	}
+
+	void startPerfLiveBurst() {
+		_perfBench->phase = 6;
+		_perfBench->liveReceived = 0;
+		resetPerfStalls();
+		const auto readyFile = qEnvironmentVariable("DELTAGRAM_PERF_READY_FILE");
+		if (!readyFile.isEmpty()) {
+			QFile f(readyFile);
+			if (f.open(QIODevice::WriteOnly)) {
+				f.write("READY\n");
+			}
+		}
+		QTimer::singleShot(8000, QCoreApplication::instance(), [=] {
+			finishPerfBench();
+		});
+	}
+
+	void onPerfIncomingMsg(int chatId) {
+		if (!_perfBench || _perfBench->phase != 6) return;
+		if (_perfBench->liveTargetChat > 0 && chatId != _perfBench->liveTargetChat) return;
+		++_perfBench->liveReceived;
+		if (_perfBench->liveReceived >= 10) {
+			QTimer::singleShot(500, QCoreApplication::instance(), [=] {
+				finishPerfBench();
+			});
+		}
+	}
+
+	void finishPerfBench() {
+		if (!_perfBench) return;
+		if (_perfBench->heartbeat) {
+			_perfBench->heartbeat->stop();
+		}
+		auto liveSnap = snapshotPerf(u"live_10_msgs"_q);
+		liveSnap.insert(u"received"_q, _perfBench->liveReceived);
+		_perfBench->report.insert(u"live_10_msgs"_q, liveSnap);
+		const auto outFile = qEnvironmentVariable("DELTAGRAM_PERF_OUT");
+		const auto bytes = QJsonDocument(_perfBench->report).toJson(QJsonDocument::Indented);
+		if (!outFile.isEmpty()) {
+			QFile f(outFile);
+			if (f.open(QIODevice::WriteOnly)) {
+				f.write(bytes);
+			}
+		}
+		fprintf(stderr, "PERF_BENCH_RESULT: %s\n", bytes.constData());
+		fflush(stderr);
+		_perfBench.reset();
+		QCoreApplication::quit();
 	}
 
 	void loadSelfAvatar() {
@@ -2705,6 +2955,18 @@ public:
 		_selfAvatar.clear();
 		GlobalSelfAvatarColor = QColor();
 		GlobalSystemUsers.clear();
+		_reload.stop();
+		_partialReload.stop();
+		_chatlistDiffTimer.stop();
+		_draftDebounce.stop();
+		_pendingDraft.reset();
+		_dirtyChats.clear();
+		_dialogsLoaded = false;
+		_fullLoadInFlight = false;
+		_metadataFetched.clear();
+		_chatContacts.clear();
+		_chatKinds.clear();
+		_archivedChats.clear();
 		PeerSubtitles.clear();
 		GroupMemberCounts.clear();
 		ChannelInfos.clear();
@@ -2784,6 +3046,7 @@ public:
 			done(u"A profile switch is already in progress."_q);
 			return;
 		}
+		flushPendingDraft();
 		_switching = true;
 		const auto guard = _alive;
 		call(u"select_account"_q, { accountId }, [=](QJsonObject selected) {
@@ -3874,6 +4137,7 @@ private:
 				return;
 			}
 			_permissions->ensure(_accountScope, _accountId, chatId);
+			ensureChatMetadata(chatId);
 			call(
 				u"get_basic_chat_info"_q,
 				{ _accountId, chatId },
@@ -4333,6 +4597,9 @@ private:
 			const auto chatId = IncomingEventChatId(event);
 			const auto msgId = IncomingEventMsgId(event);
 			if (chatId > 0 && msgId > 0) {
+				if (kind == u"IncomingMsg"_q) {
+					onPerfIncomingMsg(chatId);
+				}
 				addIncoming(chatId, msgId, IncomingEventKindFromName(kind));
 			}
 		}
@@ -4344,10 +4611,23 @@ private:
 			|| kind == u"MsgReadCountChanged"_q
 			|| kind == u"MsgsNoticed"_q
 			|| kind == u"ChatModified"_q
-			|| kind == u"ChatlistChanged"_q
-			|| kind == u"ChatlistItemChanged"_q
-			|| kind == u"ContactsChanged"_q) {
-			_reload.start();
+			|| kind == u"ChatlistItemChanged"_q) {
+			if (eventChat > 0 && _dialogsLoaded) {
+				_dirtyChats.insert(eventChat);
+				if (!_partialReload.isActive()) {
+					_partialReload.start();
+				}
+			} else {
+				_reload.start();
+			}
+		} else if (kind == u"ChatlistChanged"_q) {
+			if (!_dialogsLoaded) {
+				if (!_fullLoadInFlight) {
+					_reload.start();
+				}
+			} else if (!_fullLoadInFlight) {
+				_chatlistDiffTimer.start();
+			}
 		}
 	}
 
@@ -4771,6 +5051,7 @@ private:
 		const auto guard = _alive;
 		const auto epoch = _dialogsEpoch;
 		const auto revision = ++_dialogsRevision;
+		_fullLoadInFlight = true;
 		if (!_selfChat) {
 			ensureSelfChat();
 		}
@@ -4806,6 +5087,9 @@ private:
 				}
 			}
 			if (--fetch->remaining != 0 || fetch->failed) {
+				if (fetch->remaining == 0) {
+					_fullLoadInFlight = false;
+				}
 				return;
 			}
 			auto combined = QJsonArray();
@@ -4827,22 +5111,73 @@ private:
 				}
 			}
 			if (combined.isEmpty()) {
-				applyItems(combined, QJsonObject(), archivedSet, revision);
+				_fullLoadInFlight = false;
+				applyItems(combined, QJsonObject(), archivedSet, revision, false);
 				return;
 			}
-			call(
-				u"get_chatlist_items_by_entries"_q,
-				{ _accountId, combined },
-				[=](QJsonObject items) {
-					if (guard.expired()
-						|| epoch != _dialogsEpoch
-						|| revision != _dialogsRevision
-						|| HasError(items)) {
-						return;
-					}
-					if (!items.value(u"result"_q).isObject()) return;
-					applyItems(combined, items.value(u"result"_q).toObject(), archivedSet, revision);
-				});
+			_archivedChats = archivedSet;
+			// Progressive chunked loading: Stage 1 loads the top 30 visible chats
+			// immediately for fast first paint; remaining chats stream in chunks of 60.
+			struct ChunkLoader {
+				QJsonArray allIds;
+				QSet<int> archivedSet;
+				int offset = 0;
+			};
+			const auto loader = std::make_shared<ChunkLoader>();
+			loader->allIds = combined;
+			loader->archivedSet = archivedSet;
+			auto nextChunk = std::make_shared<Fn<void()>>();
+			*nextChunk = [=] {
+				if (guard.expired() || epoch != _dialogsEpoch || revision != _dialogsRevision) {
+					return;
+				}
+				const auto total = int(loader->allIds.size());
+				const auto chunkSize = (loader->offset == 0) ? 20 : 12;
+				const auto end = std::min(loader->offset + chunkSize, total);
+				QJsonArray slice;
+				for (auto i = loader->offset; i < end; ++i) {
+					slice.append(loader->allIds[i]);
+				}
+				const auto isFirst = (loader->offset == 0);
+				const auto isLast = (end >= total);
+				loader->offset = end;
+				call(
+					u"get_chatlist_items_by_entries"_q,
+					{ _accountId, slice },
+					[=](QJsonObject items) {
+						if (guard.expired()
+							|| epoch != _dialogsEpoch
+							|| revision != _dialogsRevision
+							|| HasError(items)) {
+							if (epoch == _dialogsEpoch && revision == _dialogsRevision) {
+								_fullLoadInFlight = false;
+							}
+							return;
+						}
+						if (!items.value(u"result"_q).isObject()) {
+							_fullLoadInFlight = false;
+							return;
+						}
+						applyItems(
+							slice,
+							items.value(u"result"_q).toObject(),
+							loader->archivedSet,
+							revision,
+							true,
+							isLast ? loader->allIds : QJsonArray());
+						if (isFirst) {
+							_dialogsLoaded = true;
+						}
+						if (isLast) {
+							_fullLoadInFlight = false;
+						} else {
+							QTimer::singleShot(10, QCoreApplication::instance(), [=] {
+								(*nextChunk)();
+							});
+						}
+					});
+			};
+			(*nextChunk)();
 		};
 		// DC_GCL_NO_SPECIALS (2) for normal chats, DC_GCL_ARCHIVED_ONLY (1) for archived chats.
 		call(
@@ -4876,18 +5211,183 @@ private:
 		bool previewFailed = false;
 	};
 
+	void ensureChatMetadata(int chatId) {
+		if (chatId <= 0 || _metadataFetched.contains(chatId)) {
+			return;
+		}
+		_metadataFetched.insert(chatId);
+		const auto guard = _alive;
+		const auto epoch = _dialogsEpoch;
+		const auto accountId = _accountId;
+		const auto contactId = _chatContacts.value(chatId);
+		const auto kind = _chatKinds.value(chatId);
+		if (kind == u"Group"_q) {
+			call(u"get_full_chat_by_id"_q, { accountId, chatId },
+				[=](QJsonObject one) {
+					if (guard.expired() || epoch != _dialogsEpoch || HasError(one)) return;
+					const auto chat = one.value(u"result"_q).toObject();
+					const auto count = int(chat.value(u"contactIds"_q).toArray().size());
+					if (count > 0) {
+						GroupMemberCounts.insert(uint64(chatId), count);
+						if (const auto peer = _session->data().peerLoaded(
+								peerFromUser(UserId(peerUserForChat(chatId))))) {
+							_session->changes().peerUpdated(
+								peer,
+								Data::PeerUpdate::Flag::OnlineStatus);
+						}
+					}
+				});
+		} else if (kind == u"OutBroadcast"_q || kind == u"InBroadcast"_q) {
+			channelRequest(chatId, u"get_full_chat_by_id"_q, {}, [](QJsonValue, QString) {});
+		} else if (contactId > 1) {
+			const auto userId = peerUserForChat(chatId);
+			call(u"get_contact"_q, { accountId, contactId },
+				[=](QJsonObject one) {
+					if (guard.expired() || epoch != _dialogsEpoch || HasError(one)) return;
+					const auto contact = one.value(u"result"_q).toObject();
+					const auto status = contact.value(u"status"_q).toString().trimmed();
+					const auto address = contact.value(u"address"_q).toString();
+					const auto image = contact.value(u"profileImage"_q).toString();
+					if (!GlobalSystemUsers.contains(uint64(chatId)) && contactId != 5) {
+						RememberSubtitle(
+							userId,
+							contact.value(u"lastSeen"_q).toVariant().toLongLong(),
+							!status.isEmpty() ? status : address);
+						if (const auto peer = _session->data().peerLoaded(
+								peerFromUser(UserId(userId)))) {
+							peer->setAbout(status);
+						}
+					}
+					if (!image.isEmpty() && _avatars.value(chatId) != image) {
+						_avatars.insert(chatId, image);
+						const auto name = contact.value(u"displayName"_q).toString();
+						_session->data().processUsers(MTP_vector<MTPUser>(
+							QVector<MTPUser>{ MakeUser(
+								userId,
+								name.isEmpty() ? _names.value(chatId) : name,
+								false,
+								image) }));
+					}
+				});
+		}
+	}
+
+	void diffChatlistEntries() {
+		if (!_dialogsLoaded || _fullLoadInFlight) {
+			return;
+		}
+		const auto guard = _alive;
+		const auto epoch = _dialogsEpoch;
+		const auto accountId = _accountId;
+		struct DiffFetch {
+			QJsonArray normalIds;
+			QJsonArray archivedIds;
+			int remaining = 2;
+			bool failed = false;
+		};
+		const auto fetch = std::make_shared<DiffFetch>();
+		const auto onList = [=](bool archived, QJsonObject reply) {
+			if (guard.expired() || epoch != _dialogsEpoch || _fullLoadInFlight) return;
+			if (HasError(reply) || !reply.value(u"result"_q).isArray()) {
+				fetch->failed = true;
+			} else if (archived) {
+				fetch->archivedIds = reply.value(u"result"_q).toArray();
+			} else {
+				fetch->normalIds = reply.value(u"result"_q).toArray();
+			}
+			if (--fetch->remaining != 0 || fetch->failed) return;
+			QSet<int> newNormal;
+			QSet<int> newArchived;
+			QSet<int> allNow;
+			for (const auto &v : fetch->normalIds) {
+				const auto id = v.toInt();
+				if (id > 0) { newNormal.insert(id); allNow.insert(id); }
+			}
+			for (const auto &v : fetch->archivedIds) {
+				const auto id = v.toInt();
+				if (id > 0) { newArchived.insert(id); allNow.insert(id); }
+			}
+			// Remove any chats that disappeared from Core's chatlist
+			auto &owner = _session->data();
+			auto removed = QSet<int>();
+			for (const auto oldId : _knownListedChats) {
+				if (!allNow.contains(oldId)) {
+					removed.insert(oldId);
+					if (const auto h = owner.historyLoaded(peerFromUser(UserId(peerUserForChat(oldId))))) {
+						owner.removeChatListEntry(h);
+						h->clearFolder();
+					}
+				}
+			}
+			for (const auto oldId : removed) {
+				_knownListedChats.remove(oldId);
+			}
+			// Queue only brand-new chats or chats whose archived status flipped
+			for (const auto id : allNow) {
+				const auto wasArchived = _archivedChats.contains(id);
+				const auto nowArchived = newArchived.contains(id);
+				if (!_knownListedChats.contains(id) || wasArchived != nowArchived) {
+					_dirtyChats.insert(id);
+				}
+			}
+			_archivedChats = newArchived;
+			if (!_dirtyChats.isEmpty() && !_partialReload.isActive()) {
+				_partialReload.start();
+			}
+		};
+		call(u"get_chatlist_entries"_q, { accountId, 2, QJsonValue::Null, QJsonValue::Null },
+			[=](QJsonObject reply) { onList(false, std::move(reply)); });
+		call(u"get_chatlist_entries"_q, { accountId, 1, QJsonValue::Null, QJsonValue::Null },
+			[=](QJsonObject reply) { onList(true, std::move(reply)); });
+	}
+
+	void reloadDirtyChats() {
+		if (_dirtyChats.isEmpty() || !_dialogsLoaded) {
+			return;
+		}
+		auto batchIds = QJsonArray();
+		for (const auto chatId : _dirtyChats) {
+			if (chatId > 0) batchIds.append(chatId);
+		}
+		_dirtyChats.clear();
+		if (batchIds.isEmpty()) {
+			return;
+		}
+		const auto guard = _alive;
+		const auto epoch = _dialogsEpoch;
+		const auto accountId = _accountId;
+		call(
+			u"get_chatlist_items_by_entries"_q,
+			{ accountId, batchIds },
+			[=](QJsonObject items) {
+				if (guard.expired() || epoch != _dialogsEpoch || HasError(items)) {
+					return;
+				}
+				const auto map = items.value(u"result"_q).toObject();
+				applyItems(batchIds, map, _archivedChats, _dialogsRevision, true);
+			});
+	}
+
 	void applyItems(
 			const QJsonArray &ids,
 			const QJsonObject &map,
 			const QSet<int> &archivedIds,
-			uint64 revision) {
+			uint64 revision,
+			bool partial = false,
+			const QJsonArray &fullListedIds = QJsonArray()) {
 		const auto epoch = _dialogsEpoch;
+		if (!partial) {
+			_archivedChats = archivedIds;
+		}
 		struct State {
 			std::vector<Entry> entries;
+			QHash<int, int> indexByChat;
 			std::vector<MTPMessage> messages;
 			int remaining = 0;
 		};
 		const auto state = std::make_shared<State>();
+		state->entries.reserve(ids.size());
+		std::vector<int> draftChats;
 		for (const auto &idValue : ids) {
 			const auto item = map.value(
 				QString::number(idValue.toInt())).toObject();
@@ -4908,6 +5408,8 @@ private:
 			entry.contactId = item.value(u"dmChatContact"_q).toInt();
 			const auto type = item.value(u"chatType"_q).toString();
 			RememberCoreChat(uint64(entry.chatId), item);
+			_chatContacts.insert(entry.chatId, entry.contactId);
+			_chatKinds.insert(entry.chatId, type);
 			entry.group = (type == u"Group"_q);
 			entry.channel = (type == u"OutBroadcast"_q || type == u"InBroadcast"_q);
 			if (entry.channel) {
@@ -4917,193 +5419,81 @@ private:
 			}
 			if (entry.selfTalk) {
 				_selfChat = entry.chatId;
+				_permissions->ensure(_accountScope, _accountId, entry.chatId);
 			}
 			_names.insert(entry.chatId, entry.name);
 			_avatars.insert(entry.chatId, entry.avatar);
-			if (state->entries.size() < 40 || entry.selfTalk) {
-				_permissions->ensure(_accountScope, _accountId, entry.chatId);
+			const auto idx = int(state->entries.size());
+			state->indexByChat.insert(entry.chatId, idx);
+			if (entry.lastMessageId > 0) {
+				const auto summaryStatus = item.value(u"summaryStatus"_q).toInt();
+				if (summaryStatus == 19) {
+					draftChats.push_back(entry.chatId);
+				} else {
+					const auto peerId = peerFromUser(UserId(peerUserForChat(entry.chatId)));
+					const auto existing = _session->data().message(peerId, MsgId(entry.lastMessageId));
+					if (!existing) {
+						state->messages.push_back(
+							MakePreviewMessageFromChatListItem(peerUserForChat(entry.chatId), item));
+					}
+				}
 			}
 			state->entries.push_back(std::move(entry));
 		}
 		_session->data().contactsLoaded() = true;
-		auto contactFetches = 0;
-		for (const auto &entry : state->entries) {
-			if (entry.contactId > 1) {
-				++contactFetches;
-			}
+		if (!partial || !fullListedIds.isEmpty()) {
+			ChannelRevision = ChannelRevision.current() + 1;
 		}
-		const auto groupFetches = int(std::count_if(state->entries.begin(), state->entries.end(),
-			[](const Entry &entry) { return entry.group; }));
-		const auto channelFetches = int(std::count_if(state->entries.begin(), state->entries.end(),
-			[](const Entry &entry) { return entry.channel; }));
-		ChannelRevision = ChannelRevision.current() + 1;
-		const auto unreadFetches = int(std::count_if(
-			state->entries.begin(), state->entries.end(),
-			[](const Entry &entry) { return entry.fresh > 0; }));
-		state->remaining = int(state->entries.size()) + contactFetches + groupFetches + channelFetches + unreadFetches;
-		if (!state->remaining) {
-			finishItems(state->entries, state->messages, ids, revision);
+		if (draftChats.empty()) {
+			finishItems(state->entries, state->messages,
+				!fullListedIds.isEmpty() ? fullListedIds : ids,
+				revision, partial && fullListedIds.isEmpty());
 			return;
 		}
 		const auto guard = _alive;
-		for (const auto &entry : state->entries) {
-			if (entry.fresh > 0) {
-				call(u"get_first_unread_message_of_chat"_q, { _accountId, entry.chatId },
-					[=, chatId = entry.chatId](QJsonObject one) {
-						if (guard.expired() || epoch != _dialogsEpoch || revision != _dialogsRevision) return;
-						if (HasError(one)) {
-							reportError(ErrorText(one));
-						} else {
-							for (auto &stored : state->entries) {
-								if (stored.chatId == chatId) stored.firstUnread = one.value(u"result"_q).toInt();
-							}
-						}
-						if (--state->remaining == 0) finishItems(state->entries, state->messages, ids, revision);
-					});
-			}
-			if (entry.group) {
-				const auto chatId = entry.chatId;
-				call(u"get_full_chat_by_id"_q, { _accountId, chatId },
-					[=](QJsonObject one) {
-						if (guard.expired() || epoch != _dialogsEpoch || revision != _dialogsRevision) return;
-						if (!HasError(one)) {
-							const auto chat = one.value(u"result"_q).toObject();
-							const auto count = int(chat.value(u"contactIds"_q).toArray().size());
-							if (count > 0) {
-								GroupMemberCounts.insert(uint64(chatId), count);
-								if (const auto peer = _session->data().peerLoaded(
-										peerFromUser(UserId(peerUserForChat(chatId))))) {
-									_session->changes().peerUpdated(
-										peer,
-										Data::PeerUpdate::Flag::OnlineStatus);
-								}
-							}
-						}
-						if (--state->remaining == 0) finishItems(state->entries, state->messages, ids, revision);
-					});
-			}
-			if (entry.channel) {
-				channelRequest(entry.chatId, u"get_full_chat_by_id"_q, {},
-					[=](QJsonValue, QString) {
-						if (guard.expired() || epoch != _dialogsEpoch || revision != _dialogsRevision) return;
-						if (--state->remaining == 0) finishItems(state->entries, state->messages, ids, revision);
-					});
-			}
-			if (entry.contactId > 1) {
-				const auto userId = peerUserForChat(entry.chatId);
-				call(
-					u"get_contact"_q,
-					{ _accountId, entry.contactId },
-					[=](QJsonObject one) {
-						if (guard.expired() || epoch != _dialogsEpoch || revision != _dialogsRevision) {
-							return;
-						}
-						if (!HasError(one)) {
-							const auto contact = one.value(u"result"_q).toObject();
-							const auto status = contact.value(u"status"_q)
-								.toString()
-								.trimmed();
-							const auto address = contact.value(u"address"_q)
-								.toString();
-							const auto image = contact.value(u"profileImage"_q)
-								.toString();
-							if (!GlobalSystemUsers.contains(uint64(entry.chatId))
-								&& entry.contactId != 5) {
-								RememberSubtitle(
-									userId,
-									contact.value(u"lastSeen"_q).toVariant().toLongLong(),
-									!status.isEmpty() ? status : address);
-								for (auto &stored : state->entries) {
-									if (peerUserForChat(stored.chatId) == userId) {
-										stored.bio = status;
-										stored.bioKnown = true;
-									}
-								}
-								if (const auto peer = _session->data().peerLoaded(
-										peerFromUser(UserId(userId)))) {
-									peer->setAbout(status);
-								}
-							}
-							const auto chatId = chatForPeerUser(userId);
-							if (!image.isEmpty() || _avatars.value(chatId) != image) {
-								if (image.isEmpty()) {
-									_avatars.remove(chatId);
-								} else {
-									_avatars.insert(chatId, image);
-								}
-								for (auto &stored : state->entries) {
-									if (peerUserForChat(stored.chatId) == userId) {
-										stored.avatar = image;
-									}
-								}
-								const auto name = contact.value(u"displayName"_q)
-									.toString();
-								_session->data().processUsers(MTP_vector<MTPUser>(
-									QVector<MTPUser>{ MakeUser(
-										userId,
-										name.isEmpty()
-											? _names.value(chatId)
-											: name,
-										false,
-										image) }));
-							}
-						}
-						if (--state->remaining == 0) {
-							finishItems(state->entries, state->messages, ids, revision);
-						}
-					});
-			}
-			if (!entry.lastMessageId) {
-				if (--state->remaining == 0) {
-					finishItems(state->entries, state->messages, ids, revision);
-				}
-				continue;
-			}
-			const auto finishPreview = [=, chatId = entry.chatId](QJsonObject one) {
-				if (guard.expired() || epoch != _dialogsEpoch || revision != _dialogsRevision) return;
+		state->remaining = int(draftChats.size());
+		for (const auto chatId : draftChats) {
+			const auto finishDraftPreview = [=](QJsonObject one) {
+				if (guard.expired() || epoch != _dialogsEpoch
+					|| (!partial && revision != _dialogsRevision)) return;
 				const auto failed = HasError(one);
-				if (failed) reportError(ErrorText(one));
 				const auto message = one.value(u"result"_q).toObject();
 				const auto id = (!failed && message.value(u"state"_q).toInt() != 19)
 					? message.value(u"id"_q).toInt() : 0;
-				for (auto &stored : state->entries) {
-					if (stored.chatId == chatId) {
-						stored.lastMessageId = id;
-						stored.previewFailed = failed;
-					}
+				if (const auto it = state->indexByChat.find(chatId); it != state->indexByChat.end()) {
+					state->entries[*it].lastMessageId = id;
+					state->entries[*it].previewFailed = failed;
 				}
 				if (id) {
 					state->messages.push_back(MessageFromJson(peerUserForChat(chatId), message));
 				}
-				if (--state->remaining == 0) finishItems(state->entries, state->messages, ids, revision);
+				if (--state->remaining == 0) {
+					finishItems(state->entries, state->messages,
+						!fullListedIds.isEmpty() ? fullListedIds : ids,
+						revision, partial && fullListedIds.isEmpty());
+				}
 			};
-			fetchMessage(entry.lastMessageId,
-				[=, chatId = entry.chatId](QJsonObject one) {
-					if (guard.expired() || epoch != _dialogsEpoch || revision != _dialogsRevision) {
-						return;
+			call(u"get_draft"_q, { _accountId, chatId }, [=](QJsonObject draftReply) {
+				if (guard.expired() || epoch != _dialogsEpoch
+					|| (!partial && revision != _dialogsRevision)) return;
+				if (!HasError(draftReply)) {
+					if (const auto it = state->indexByChat.find(chatId); it != state->indexByChat.end()) {
+						state->entries[*it].draft = draftReply.value(u"result"_q).toObject();
 					}
-					const auto message = one.value(u"result"_q).toObject();
-					if (HasError(one) || message.value(u"state"_q).toInt() != 19) {
-						finishPreview(one);
-						return;
-					}
-					for (auto &stored : state->entries) {
-						if (stored.chatId == chatId) stored.draft = message;
-					}
-					// Core includes drafts in chat-list previews, but excludes them
-					// from history. Never use a draft ID as a pagination anchor.
-					call(u"get_message_ids"_q, { _accountId, chatId, false, false },
-						[=](QJsonObject history) {
-							if (guard.expired() || epoch != _dialogsEpoch || revision != _dialogsRevision) return;
-							if (HasError(history)) {
-								finishPreview(history);
-								return;
-							}
-							const auto ids = history.value(u"result"_q).toArray();
-							if (ids.empty()) finishPreview({});
-							else fetchMessage(ids.last().toInt(), finishPreview);
-						});
-				});
+				}
+				call(u"get_message_ids"_q, { _accountId, chatId, false, false },
+					[=](QJsonObject history) {
+						if (guard.expired() || epoch != _dialogsEpoch
+							|| (!partial && revision != _dialogsRevision)) return;
+						if (HasError(history)) {
+							finishDraftPreview(history);
+							return;
+						}
+						const auto histIds = history.value(u"result"_q).toArray();
+						if (histIds.empty()) finishDraftPreview({});
+						else fetchMessage(histIds.last().toInt(), finishDraftPreview);
+					});
+			});
 		}
 	}
 
@@ -5111,8 +5501,12 @@ private:
 			const std::vector<Entry> &entries,
 			const std::vector<MTPMessage> &messages,
 			const QJsonArray &ids,
-			uint64 revision) {
-		if (revision != _dialogsRevision) return;
+			uint64 revision,
+			bool partial = false) {
+		if (!partial && revision != _dialogsRevision) return;
+		if (!partial) {
+			_dialogsLoaded = true;
+		}
 		auto users = QVector<MTPUser>();
 		auto dialogs = QVector<MTPDialog>();
 		auto list = QVector<MTPMessage>();
@@ -5217,14 +5611,16 @@ private:
 					SuggestOptions(), MessageCursor(), Data::WebPageDraft());
 				draft->date = TimeId(entry.draft.value(u"timestamp"_q).toInteger());
 				history->setCloudDraft(std::move(draft));
-			} else {
+			} else if (history->cloudDraft(MsgId(), PeerId())) {
 				history->clearCloudDraft({}, {});
 			}
 			if (entry.archived) {
 				const auto archive = owner.folder(Data::Folder::kId);
 				archive->chatsList()->setLoaded();
-				history->setFolder(archive);
-			} else {
+				if (history->folder() != archive) {
+					history->setFolder(archive);
+				}
+			} else if (history->folder()) {
 				history->clearFolder();
 			}
 			history->updateChatListSortPosition();
@@ -5232,21 +5628,28 @@ private:
 				owner.refreshChatListEntry(history);
 			}
 		}
-		auto listed = QSet<int>();
-		for (const auto &id : ids) listed.insert(id.toInt());
-		for (const auto chat : _knownListedChats) {
-			if (listed.contains(chat)) continue;
-			if (const auto history = owner.historyLoaded(peerFromUser(UserId(peerUserForChat(chat))))) {
-				owner.removeChatListEntry(history);
-				history->clearFolder();
+		if (partial) {
+			for (const auto &id : ids) {
+				_knownListedChats.insert(id.toInt());
 			}
+		} else {
+			auto listed = QSet<int>();
+			for (const auto &id : ids) listed.insert(id.toInt());
+			for (const auto chat : _knownListedChats) {
+				if (listed.contains(chat)) continue;
+				if (const auto history = owner.historyLoaded(peerFromUser(UserId(peerUserForChat(chat))))) {
+					owner.removeChatListEntry(history);
+					history->clearFolder();
+				}
+			}
+			_knownListedChats = listed;
 		}
-		_knownListedChats = listed;
 		owner.chatsList()->setLoaded();
 		if (const auto archive = owner.folderLoaded(Data::Folder::kId)) {
 			archive->chatsList()->setLoaded();
 			archive->updateChatListExistence();
 		}
+		onPerfFinishItems(int(entries.size()), !partial);
 	}
 
 public:
@@ -5286,6 +5689,23 @@ public:
 	QHash<int, QString> _avatars;
 	int _selfChat = 0;
 	QTimer _reload;
+	QTimer _partialReload;
+	QTimer _chatlistDiffTimer;
+	QTimer _draftDebounce;
+	struct PendingDraft {
+		int accountId = 0;
+		int chatId = 0;
+		QString text;
+		int quotedMessageId = 0;
+	};
+	std::optional<PendingDraft> _pendingDraft;
+	QSet<int> _dirtyChats;
+	QSet<int> _metadataFetched;
+	QSet<int> _archivedChats;
+	QHash<int, int> _chatContacts;
+	QHash<int, QString> _chatKinds;
+	bool _dialogsLoaded = false;
+	bool _fullLoadInFlight = false;
 	bool _pumping = false;
 	rpl::variable<int> _connectivity = 0;
 	QJsonArray _cachedProfiles;

@@ -43,34 +43,19 @@ using namespace gi::repository;
 }
 
 [[nodiscard]] QImage DeltaTrayImage(int size) {
+	const auto &logo = Window::LogoNoMargin();
+	if (!logo.isNull()) {
+		return logo.scaled(
+			size,
+			size,
+			Qt::KeepAspectRatio,
+			Qt::SmoothTransformation).convertToFormat(
+				QImage::Format_ARGB32_Premultiplied);
+	}
 	auto image = QImage(
 		QSize(size, size),
 		QImage::Format_ARGB32_Premultiplied);
 	image.fill(Qt::transparent);
-	auto p = QPainter(&image);
-	p.setRenderHint(QPainter::Antialiasing);
-	const auto s = qreal(size);
-	auto bubble = QPainterPath();
-	bubble.addEllipse(QRectF(s * 0.04, s * 0.04, s * 0.86, s * 0.86));
-	auto tail = QPainterPath();
-	tail.moveTo(s * 0.62, s * 0.74);
-	tail.lineTo(s * 0.96, s * 0.96);
-	tail.lineTo(s * 0.58, s * 0.90);
-	tail.closeSubpath();
-	p.fillPath(bubble.united(tail), QColor(0x2A, 0x8C, 0xE8));
-	auto delta = QPainterPath();
-	delta.moveTo(s * 0.47, s * 0.26);
-	delta.lineTo(s * 0.70, s * 0.68);
-	delta.lineTo(s * 0.24, s * 0.68);
-	delta.closeSubpath();
-	p.setPen(QPen(
-		Qt::white,
-		std::max(1.5, s * 0.075),
-		Qt::SolidLine,
-		Qt::RoundCap,
-		Qt::RoundJoin));
-	p.setBrush(Qt::NoBrush);
-	p.drawPath(delta);
 	return image;
 }
 

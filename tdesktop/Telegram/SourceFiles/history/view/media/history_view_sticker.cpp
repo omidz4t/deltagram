@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/options.h"
 #include "boxes/sticker_set_box.h"
+#include "delta/delta_stickers.h"
 #include "history/history.h"
 #include "history/history_item_components.h"
 #include "history/history_item.h"
@@ -28,6 +29,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/core_settings.h"
 #include "core/click_handler_types.h"
 #include "window/window_session_controller.h"
+#include "main/main_account.h"
+#include "main/main_session.h"
 #include "data/data_session.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
@@ -516,6 +519,15 @@ void Sticker::refreshLink() {
 		_link = std::make_shared<LambdaClickHandler>([weak] {
 			if (const auto that = weak.get()) {
 				that->emojiStickerClicked();
+			}
+		});
+	} else if (sticker
+		&& _data->session().account().backend() == Main::AccountBackend::Core) {
+		const auto document = _data;
+		_link = std::make_shared<LambdaClickHandler>([=](ClickContext context) {
+			const auto my = context.other.value<ClickHandlerContext>();
+			if (const auto window = my.sessionWindow.get()) {
+				Delta::ShowSaveStickerBox(window->uiShow(), document);
 			}
 		});
 	} else if (sticker && sticker->set) {

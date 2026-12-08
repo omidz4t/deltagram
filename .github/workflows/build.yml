@@ -66,14 +66,10 @@ jobs:
       - name: Free unused runner SDK space
         if: steps.build.outputs.required == 'true'
         run: |
-          sudo python3 - <<'PY'
-          import pathlib, shutil
-          for name in ('/usr/local/lib/android', '/usr/share/dotnet', '/opt/ghc'):
-              path = pathlib.Path(name)
-              if path.is_dir() and not path.is_symlink():
-                  shutil.rmtree(path)
-          PY
-          sudo docker image prune --all --force
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /opt/ghc &
+          wait
           df -h .
       - uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7 # v31
         if: steps.build.outputs.required == 'true'
@@ -94,6 +90,18 @@ jobs:
             compile-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/build-release.sh', 'nix/telegram-api-config.sh') }}-
             compile-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/context-sources.sh', 'nix/build-release.sh', 'nix/build-rpc.sh', 'nix/telegram-api-config.sh') }}-
             compile-v2-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore packaging runtime and prebuilt Core cache
+        id: packaging-cache
+        if: steps.build.outputs.required == 'true'
+        uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: |
+            data/container-build/debian
+            data/prebuilt-core
+            data/runtime-x86_64
+          key: packaging-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('docker/build-bundle.sh', 'docker/Dockerfile', 'nix/context-sources.sh') }}
+          restore-keys: |
+            packaging-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Initialize dependency shell
         if: steps.build.outputs.required == 'true'
         run: ./nix/develop.sh --command true
@@ -184,10 +192,21 @@ jobs:
           fi
           ./nix/develop.sh --command python3 nix/stage-release.py "${STAGE_FLAGS[@]}"
           bash docker/build.sh
-          bash docker/verify.sh
-          DELTA_TEST_IMAGE=ubuntu:22.04 bash docker/verify.sh
-          bash docker/package-formats.sh
-          python3 scripts/ci-release.py --source-archive
+          bash docker/verify.sh &
+          PID_VERIFY_DEB=$!
+          DELTA_TEST_IMAGE=ubuntu:22.04 bash docker/verify.sh &
+          PID_VERIFY_UBU=$!
+          wait "$PID_VERIFY_DEB"
+          wait "$PID_VERIFY_UBU"
+          bash docker/package-formats.sh &
+          PID_PKG=$!
+          python3 scripts/ci-release.py --source-archive &
+          PID_SRC=$!
+          wait "$PID_PKG"
+          wait "$PID_SRC"
+          if [[ -d data/container-build/debian ]]; then
+            sudo chown -R "$(id -u):$(id -g)" data/container-build/debian
+          fi
           mkdir -p data/release-upload
           cp data/tdesktop-release/bin/deltagram.stripped data/release-upload/
           cp data/tdesktop-release/bin/deltagram.version data/release-upload/
@@ -201,6 +220,15 @@ jobs:
             "${VERIFY_FLAGS[@]}"
           cd data/release-upload
           sha256sum deltagram.stripped > deltagram.stripped.sha256
+      - name: Save packaging runtime and prebuilt Core cache
+        if: steps.build.outputs.required == 'true' && steps.packaging-cache.outputs.cache-primary-key != '' && steps.packaging-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: |
+            data/container-build/debian
+            data/prebuilt-core
+            data/runtime-x86_64
+          key: ${{ steps.packaging-cache.outputs.cache-primary-key }}
       - name: Upload verified release assets
         if: steps.plan.outputs.publish == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

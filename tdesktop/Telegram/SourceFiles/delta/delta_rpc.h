@@ -51,6 +51,7 @@ private:
 	void onEmbeddedResponse(quint64 gen, const QByteArray &line);
 	void onEmbeddedFailed(quint64 gen, const QString &reason);
 	void onReadyRead();
+	void drainBuffer();
 	void onFinished(int exitCode, QProcess::ExitStatus status);
 	void failPending(const QString &reason);
 	void handleLine(const QByteArray &line);
@@ -72,6 +73,7 @@ private:
 	QTimer *_startup = nullptr;
 	bool _stopping = false;
 	bool _failed = false;
+	bool _drainScheduled = false;
 	int _activeDispatches = 0;
 	std::vector<std::shared_ptr<DeltaRpc>> _releaseWhenIdle;
 };

@@ -4,8 +4,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/nix/paths.sh"
 export CMAKE_BUILD_PARALLEL_LEVEL="$(nproc)"
+CCACHE_ARGS=()
+if command -v ccache >/dev/null 2>&1; then
+  CCACHE_ARGS=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+fi
 cmake -S "$ROOT/tdesktop/Telegram/SourceFiles/delta" \
-  -B "$DELTA_TEL_DATA/delta-shell" -G Ninja -DCMAKE_BUILD_TYPE=Debug
+  -B "$DELTA_TEL_DATA/delta-shell" -G Ninja -DCMAKE_BUILD_TYPE=Debug "${CCACHE_ARGS[@]}"
 cmake --build "$DELTA_TEL_DATA/delta-shell" -j "$(nproc)"
 DELTA_TEST_CORE_RPC="$CARGO_TARGET_DIR/debug/deltachat-rpc-server" \
   ctest --test-dir "$DELTA_TEL_DATA/delta-shell" --output-on-failure

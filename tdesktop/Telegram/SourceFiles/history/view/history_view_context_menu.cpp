@@ -111,6 +111,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_keys.h"
 #include "core/application.h"
 #include "main/main_app_config.h"
+#include "delta/delta_gif.h"
+#include "delta/delta_stickers.h"
+#include "main/main_account.h"
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
 #include "media/audio/media_audio.h"
@@ -448,7 +451,8 @@ void AddDocumentActions(
 	const auto controller = list->controller();
 	const auto contextId = item ? item->fullId() : FullMsgId();
 	const auto session = &document->session();
-	if (item && document->isGifv()) {
+	const auto isCore = (session->account().backend() == Main::AccountBackend::Core);
+	if (item && (document->isGifv() || (isCore && document->isAnimation()))) {
 		const auto notAutoplayedGif = !Data::AutoDownload::ShouldAutoPlay(
 			document->session().settings().autoDownload(),
 			item->history()->peer,
@@ -463,7 +467,11 @@ void AddDocumentActions(
 		}
 		if (!list->hasCopyMediaRestriction(item)) {
 			menu->addAction(tr::lng_context_save_gif(tr::now), [=] {
-				SaveGif(list->controller(), contextId);
+				if (isCore) {
+					Delta::SaveGifToLibrary(controller->uiShow(), document);
+				} else {
+					SaveGif(list->controller(), contextId);
+				}
 			}, &st::menuIconGif);
 		}
 	}
@@ -483,13 +491,20 @@ void AddDocumentActions(
 			document);
 	}
 	if (!sending && document->sticker()) {
-		const auto isFaved = document->owner().stickers().isFaved(document);
-		menu->addAction(
-			(isFaved
-				? tr::lng_faved_stickers_remove(tr::now)
-				: tr::lng_faved_stickers_add(tr::now)),
-			[=] { ToggleFavedSticker(controller, document, contextId); },
-			isFaved ? &st::menuIconUnfave : &st::menuIconFave);
+		if (session->account().backend() == Main::AccountBackend::Core) {
+			menu->addAction(
+				u"Add to Stickers"_q,
+				[=] { Delta::ShowSaveStickerBox(controller->uiShow(), document); },
+				&st::menuIconStickers);
+		} else {
+			const auto isFaved = document->owner().stickers().isFaved(document);
+			menu->addAction(
+				(isFaved
+					? tr::lng_faved_stickers_remove(tr::now)
+					: tr::lng_faved_stickers_add(tr::now)),
+				[=] { ToggleFavedSticker(controller, document, contextId); },
+				isFaved ? &st::menuIconUnfave : &st::menuIconFave);
+		}
 	}
 	if (!document->filepath(true).isEmpty()) {
 		menu->addAction(

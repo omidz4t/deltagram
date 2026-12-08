@@ -8,6 +8,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "base/timer.h"
 #include "chat_helpers/compose/compose_show.h"
 #include "chat_helpers/tabbed_selector.h"
+#include "data/data_document.h"
 #include "data/data_peer.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
@@ -15,6 +16,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "styles/style_boxes.h"
 #include "styles/style_chat_helpers.h"
 #include "styles/style_layers.h"
+#include "styles/style_menu_icons.h"
 #include "styles/style_widgets.h"
 #include "ui/controls/tabbed_search.h"
 #include "ui/emoji_config.h"
@@ -24,10 +26,13 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
+#include "ui/widgets/popup_menu.h"
 
 #include <QtCore/QBuffer>
+#include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
@@ -37,6 +42,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTemporaryFile>
 #include <QtCore/QUrl>
+#include <QtGui/QImageReader>
 #include <QtGui/QMovie>
 #include <QtGui/QPainterPath>
 #include <QtNetwork/QNetworkAccessManager>
@@ -64,6 +70,7 @@ constexpr auto kHeaderHeight = 26;
 constexpr auto kFooterHeight = 40;
 
 enum class GifCategory {
+	Saved,
 	Trending,
 	Love,
 	Celebrate,
@@ -82,6 +89,7 @@ struct CategorySpec {
 };
 
 constexpr CategorySpec kCategories[] = {
+	{ GifCategory::Saved, "\xE2\xAD\x90", "Saved GIFs", nullptr },
 	{ GifCategory::Trending, "\xF0\x9F\x94\xA5", "Trending", nullptr },
 	{ GifCategory::Love, "\xE2\x9D\xA4\xEF\xB8\x8F", "Love", "love" },
 	{ GifCategory::Celebrate, "\xF0\x9F\x8E\x89", "Celebrate", "celebrate" },
@@ -91,6 +99,52 @@ constexpr CategorySpec kCategories[] = {
 	{ GifCategory::Angry, "\xF0\x9F\x98\xA0", "Angry", "angry" },
 	{ GifCategory::Surprised, "\xF0\x9F\x98\xAE", "Surprised", "surprised" },
 };
+
+[[nodiscard]] rpl::event_stream<> &SavedGifsChangedStream() {
+	static rpl::event_stream<> stream;
+	return stream;
+}
+
+[[nodiscard]] QString SavedGifsDir() {
+	const auto stickersDir = CurrentAccountStickersDir();
+	if (!stickersDir.isEmpty()) {
+		return QFileInfo(stickersDir).absolutePath() + u"/saved-gifs"_q;
+	}
+	const auto dataRoot = qEnvironmentVariable("XDG_DATA_HOME");
+	const auto baseDir = !dataRoot.isEmpty()
+		? dataRoot
+		: QDir::homePath() + u"/.local/share"_q;
+	return QDir(baseDir).filePath(u"deltagram/saved-gifs"_q);
+}
+
+[[nodiscard]] QByteArray GifFileSha256(const QString &path) {
+	QFile f(path);
+	if (!f.open(QIODevice::ReadOnly)) {
+		return {};
+	}
+	QCryptographicHash hash(QCryptographicHash::Sha256);
+	hash.addData(&f);
+	return hash.result();
+}
+
+[[nodiscard]] QFileInfoList ListSavedGifFiles() {
+	const auto dirPath = SavedGifsDir();
+	if (dirPath.isEmpty()) {
+		return {};
+	}
+	QDir dir(dirPath);
+	if (!dir.exists()) {
+		return {};
+	}
+	QFileInfoList result;
+	for (const auto &fi : dir.entryInfoList(QDir::Files, QDir::Time)) {
+		const auto ext = fi.suffix().toLower();
+		if (ext == u"gif"_q || ext == u"webp"_q || ext == u"mp4"_q) {
+			result.push_back(fi);
+		}
+	}
+	return result;
+}
 
 struct GifSettingsData {
 	bool loaded = false;
@@ -549,6 +603,7 @@ private:
 
 struct Tile {
 	GifItem item;
+	QString localPath;
 	QRect rect;
 	QByteArray previewData;
 	std::unique_ptr<QBuffer> buffer;
@@ -693,10 +748,19 @@ struct GifPickerWidget::Impl {
 
 	QPointer<QNetworkReply> pageReply;
 	QPointer<QNetworkReply> downloadReply;
+	base::unique_qptr<Ui::PopupMenu> menu;
 	rpl::event_stream<> cancelStream;
 
-	[[nodiscard]] bool isReadyToLoad() const {
+	[[nodiscard]] bool isShowingSaved() const {
+		return (category == GifCategory::Saved) && activeSearch.isEmpty();
+	}
+
+	[[nodiscard]] bool isOnlineReady() const {
 		return HasKlipyApiKey() && GifSearchEnabled();
+	}
+
+	[[nodiscard]] bool isReadyToLoad() const {
+		return isShowingSaved() || isOnlineReady();
 	}
 
 	void abortAllRequests() {
@@ -767,7 +831,7 @@ struct GifPickerWidget::Impl {
 	}
 
 	void ensureControls() {
-		if (isReadyToLoad() && !search) {
+		if (isOnlineReady() && !search) {
 			search = std::make_unique<Ui::TabbedSearch>(
 				owner.get(),
 				owner->st(),
@@ -786,7 +850,7 @@ struct GifPickerWidget::Impl {
 				}
 				onSearchQueryChanged(joined);
 			}, owner->lifetime());
-		} else if (!isReadyToLoad() && search) {
+		} else if (!isOnlineReady() && search) {
 			search.reset();
 		}
 		if (!primaryBtn) {
@@ -884,17 +948,23 @@ struct GifPickerWidget::Impl {
 		}
 		if (isReadyToLoad()) {
 			reloadCurrent();
+		} else {
+			syncUiState();
 		}
 	}
 
 	void syncUiState() {
 		ensureControls();
 		const auto hasKey = HasKlipyApiKey();
-		const auto enabled = GifSearchEnabled();
-		const auto ready = hasKey && enabled;
+		const auto onlineReady = isOnlineReady();
+		const auto hasSaved = !ListSavedGifFiles().isEmpty();
+		if (!onlineReady && hasSaved && category != GifCategory::Saved) {
+			category = GifCategory::Saved;
+		}
+		const auto ready = isReadyToLoad();
 
 		if (footer) {
-			footer->setVisible(ready);
+			footer->setVisible(onlineReady || hasSaved);
 			footer->setActiveCategory(
 				activeSearch.isEmpty() ? std::make_optional(category) : std::nullopt);
 		}
@@ -946,7 +1016,30 @@ struct GifPickerWidget::Impl {
 			retryBtn->setVisible(false);
 		}
 		owner->scrollTo(0);
+		if (isShowingSaved()) {
+			loadSavedGifs();
+			return;
+		}
 		fetchPage(1);
+	}
+
+	void loadSavedGifs() {
+		clearTiles();
+		for (const auto &fi : ListSavedGifFiles()) {
+			auto tile = std::make_unique<Tile>();
+			tile->localPath = fi.absoluteFilePath();
+			tile->item.id = tile->localPath;
+			tile->item.title = fi.completeBaseName();
+			QImageReader reader(tile->localPath);
+			const auto sz = reader.size();
+			tile->item.preview.width = sz.isValid() ? sz.width() : 320;
+			tile->item.preview.height = sz.isValid() ? sz.height() : 240;
+			tiles.push_back(std::move(tile));
+		}
+		hasMore = false;
+		relayout(owner->width());
+		startVisiblePreviews();
+		owner->update();
 	}
 
 	void fetchPage(int page) {
@@ -1101,6 +1194,35 @@ struct GifPickerWidget::Impl {
 				continue;
 			}
 			tile->previewStarted = true;
+			if (!tile->localPath.isEmpty()) {
+				const auto tileId = tile->item.id;
+				tile->movie = std::make_unique<QMovie>(tile->localPath);
+				tile->movie->setCacheMode(QMovie::CacheNone);
+				if (tile->movie->isValid()) {
+					QObject::connect(tile->movie.get(), &QMovie::frameChanged, owner.get(), [=] {
+						if (!weak) return;
+						const auto fit = std::find_if(
+							tiles.begin(),
+							tiles.end(),
+							[&](const std::unique_ptr<Tile> &x) { return x->item.id == tileId; });
+						if (fit != tiles.end() && (*fit)->movie) {
+							(*fit)->currentFrame = (*fit)->movie->currentImage();
+							owner->update((*fit)->rect);
+						}
+					});
+					tile->movie->start();
+					if (!shown) {
+						tile->movie->setPaused(true);
+					}
+					tile->currentFrame = tile->movie->currentImage();
+					owner->update(tile->rect);
+				} else {
+					tile->currentFrame.load(tile->localPath);
+					tile->movie.reset();
+					owner->update(tile->rect);
+				}
+				continue;
+			}
 			auto *reply = nam->get(MakePrivacyRequest(tile->item.preview.url));
 			tile->reply = reply;
 			const auto tileId = tile->item.id;
@@ -1179,6 +1301,24 @@ struct GifPickerWidget::Impl {
 			if (show) {
 				show->showToast(u"Open a chat to send a GIF."_q);
 			}
+			return;
+		}
+		if (!tiles[index]->localPath.isEmpty()) {
+			const auto peer = targetPeer;
+			const auto localPath = tiles[index]->localPath;
+			const auto fileName = QFileInfo(localPath).fileName();
+			const auto weak = base::make_weak(owner.get());
+			SendGifFile(peer, localPath, fileName, [=](QString error) {
+				if (!error.isEmpty()) {
+					if (show) {
+						show->showToast(error);
+					}
+					return;
+				}
+				if (weak) {
+					cancelStream.fire({});
+				}
+			});
 			return;
 		}
 		const auto &item = tiles[index]->item;
@@ -1264,6 +1404,13 @@ GifPickerWidget::GifPickerWidget(
 	_impl->ensureControls();
 	GifSettingsChanged() | rpl::on_next([=] {
 		_impl->syncUiState();
+	}, lifetime());
+	SavedGifsChangedStream().events() | rpl::on_next([=] {
+		if (_impl->isShowingSaved()) {
+			_impl->loadSavedGifs();
+		} else {
+			_impl->syncUiState();
+		}
 	}, lifetime());
 	_impl->syncUiState();
 }
@@ -1400,6 +1547,8 @@ void GifPickerWidget::paintEvent(QPaintEvent *e) {
 			? u"Loading GIFs..."_q
 			: !_impl->errorMessage.isEmpty()
 			? _impl->errorMessage
+			: _impl->isShowingSaved()
+			? u"No saved GIFs yet.\nRight-click a GIF in chat and choose Save to GIFs."_q
 			: !_impl->activeSearch.isEmpty()
 			? u"No results found for \"%1\""_q.arg(_impl->activeSearch)
 			: u"No GIFs found."_q;
@@ -1434,12 +1583,14 @@ void GifPickerWidget::paintEvent(QPaintEvent *e) {
 	}
 
 	// Attribution footer inside scroll area
-	p.setFont(st::normalFont);
-	p.setPen(st::windowSubTextFg);
-	p.drawText(
-		QRect(kSidePad, height() - 24, w - 2 * kSidePad, 20),
-		Qt::AlignCenter,
-		u"Powered by KLIPY"_q);
+	if (!_impl->isShowingSaved()) {
+		p.setFont(st::normalFont);
+		p.setPen(st::windowSubTextFg);
+		p.drawText(
+			QRect(kSidePad, height() - 24, w - 2 * kSidePad, 20),
+			Qt::AlignCenter,
+			u"Powered by KLIPY"_q);
+	}
 }
 
 void GifPickerWidget::mouseMoveEvent(QMouseEvent *e) {
@@ -1481,6 +1632,97 @@ void GifPickerWidget::mouseReleaseEvent(QMouseEvent *e) {
 		if (idx == pressed) {
 			_impl->sendTile(idx);
 		}
+	}
+}
+
+void GifPickerWidget::contextMenuEvent(QContextMenuEvent *e) {
+	const auto idx = _impl->tileAt(e->pos());
+	if (idx < 0 || idx >= int(_impl->tiles.size())) {
+		return;
+	}
+	const auto localPath = _impl->tiles[idx]->localPath;
+	if (localPath.isEmpty()) {
+		return;
+	}
+	_impl->menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	_impl->menu->addAction(u"Send GIF"_q, [=] {
+		_impl->sendTile(idx);
+	}, &st::menuIconGif);
+	_impl->menu->addSeparator();
+	_impl->menu->addAction(u"Remove from Saved GIFs"_q, [=] {
+		QFile::remove(localPath);
+		SavedGifsChangedStream().fire({});
+	}, &st::menuIconDelete);
+	_impl->menu->popup(e->globalPos());
+	e->accept();
+}
+
+void SaveGifToLibrary(
+		std::shared_ptr<Ui::Show> show,
+		not_null<DocumentData*> document) {
+	const auto srcPath = document->filepath(true);
+	if (srcPath.isEmpty() || !QFileInfo::exists(srcPath)) {
+		if (show) {
+			show->showToast(u"GIF file is not available locally yet."_q);
+		}
+		return;
+	}
+	const auto dirPath = SavedGifsDir();
+	if (dirPath.isEmpty()) {
+		if (show) {
+			show->showToast(u"Could not access saved GIFs folder."_q);
+		}
+		return;
+	}
+	QDir().mkpath(dirPath);
+
+	const QFileInfo srcInfo(srcPath);
+	const auto srcSize = srcInfo.size();
+	if (srcSize <= 0) {
+		if (show) {
+			show->showToast(u"GIF file is empty."_q);
+		}
+		return;
+	}
+
+	QByteArray srcHash;
+	for (const auto &fi : ListSavedGifFiles()) {
+		if (fi.size() != srcSize) {
+			continue;
+		}
+		if (srcHash.isEmpty()) {
+			srcHash = GifFileSha256(srcPath);
+		}
+		if (!srcHash.isEmpty() && GifFileSha256(fi.absoluteFilePath()) == srcHash) {
+			if (show) {
+				show->showToast(u"Already in your GIFs."_q);
+			}
+			return;
+		}
+	}
+
+	auto ext = srcInfo.suffix().toLower();
+	if (ext != u"gif"_q && ext != u"webp"_q && ext != u"mp4"_q) {
+		ext = u"gif"_q;
+	}
+	auto stem = srcInfo.completeBaseName();
+	if (stem.isEmpty()) {
+		stem = u"gif"_q;
+	}
+	auto dest = dirPath + '/' + stem + '.' + ext;
+	auto n = 2;
+	while (QFileInfo::exists(dest)) {
+		dest = dirPath + '/' + stem + '_' + QString::number(n++) + '.' + ext;
+	}
+	if (!QFile::copy(srcPath, dest)) {
+		if (show) {
+			show->showToast(u"Could not save GIF."_q);
+		}
+		return;
+	}
+	SavedGifsChangedStream().fire({});
+	if (show) {
+		show->showToast(u"Added to GIFs."_q);
 	}
 }
 

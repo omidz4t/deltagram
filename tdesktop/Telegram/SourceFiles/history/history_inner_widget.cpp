@@ -91,6 +91,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/unixtime.h"
 #include "base/call_delayed.h"
 #include "main/main_app_config.h"
+#include "delta/delta_gif.h"
+#include "delta/delta_stickers.h"
+#include "main/main_account.h"
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
 #include "mainwidget.h"
@@ -3147,7 +3150,8 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 			return;
 		}
 		const auto itemId = item ? item->fullId() : FullMsgId();
-		if (document->isGifv()) {
+		const auto isCore = (session->account().backend() == Main::AccountBackend::Core);
+		if (document->isGifv() || (isCore && document->isAnimation())) {
 			const auto notAutoplayedGif = [&] {
 				return item
 					&& !Data::AutoDownload::ShouldAutoPlay(
@@ -3162,7 +3166,11 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 			}
 			if (!hasCopyMediaRestriction(item)) {
 				_menu->addAction(tr::lng_context_save_gif(tr::now), [=] {
-					saveContextGif(itemId);
+					if (isCore) {
+						Delta::SaveGifToLibrary(controller->uiShow(), document);
+					} else {
+						saveContextGif(itemId);
+					}
 				}, &st::menuIconGif);
 			}
 		}
@@ -3658,10 +3666,16 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 								document);
 						}
 						if (!sending) {
-							const auto isFaved = session->data().stickers().isFaved(document);
-							_menu->addAction(isFaved ? tr::lng_faved_stickers_remove(tr::now) : tr::lng_faved_stickers_add(tr::now), [=] {
-								Api::ToggleFavedSticker(controller->uiShow(), document, itemId);
-							}, isFaved ? &st::menuIconUnfave : &st::menuIconFave);
+							if (session->account().backend() == Main::AccountBackend::Core) {
+								_menu->addAction(u"Add to Stickers"_q, [=] {
+									Delta::ShowSaveStickerBox(controller->uiShow(), document);
+								}, &st::menuIconStickers);
+							} else {
+								const auto isFaved = session->data().stickers().isFaved(document);
+								_menu->addAction(isFaved ? tr::lng_faved_stickers_remove(tr::now) : tr::lng_faved_stickers_add(tr::now), [=] {
+									Api::ToggleFavedSticker(controller->uiShow(), document, itemId);
+								}, isFaved ? &st::menuIconUnfave : &st::menuIconFave);
+							}
 						}
 						if (!hasCopyMediaRestriction(item)) {
 							_menu->addAction(tr::lng_context_save_image(tr::now), base::fn_delayed(st::defaultDropdownMenu.menu.ripple.hideDuration, this, [=] {

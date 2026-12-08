@@ -7,6 +7,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 
 #include <rpl/producer.h>
 
+class DocumentData;
 class PeerData;
 
 namespace Ui {
@@ -31,6 +32,10 @@ void ShowKlipyApiKeyBox(
 	std::shared_ptr<Ui::Show> show,
 	Fn<void()> saved = nullptr);
 
+void SaveGifToLibrary(
+	std::shared_ptr<Ui::Show> show,
+	not_null<DocumentData*> document);
+
 class GifPickerWidget final : public ChatHelpers::TabbedSelector::Inner {
 public:
 	GifPickerWidget(
@@ -54,6 +59,7 @@ protected:
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
+	void contextMenuEvent(QContextMenuEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
 	void visibleTopBottomUpdated(int visibleTop, int visibleBottom) override;
 	int countDesiredHeight(int newWidth) override;

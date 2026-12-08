@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QMetaObject>
@@ -620,20 +621,44 @@ void DeltaRpc::call(
 }
 
 void DeltaRpc::onReadyRead() {
-	const auto dispatch = DispatchGuard(this);
 	_buffer.append(_process.readAllStandardOutput());
 	if (_failed || _stopping) return;
-	while (true) {
-		const auto cut = _buffer.indexOf('\n');
+	drainBuffer();
+}
+
+void DeltaRpc::drainBuffer() {
+	_drainScheduled = false;
+	if (_failed || _stopping || _buffer.isEmpty()) return;
+	const auto dispatch = DispatchGuard(this);
+	QElapsedTimer budget;
+	budget.start();
+	qsizetype offset = 0;
+	while (offset < _buffer.size()) {
+		const auto cut = _buffer.indexOf('\n', offset);
 		if (cut < 0) {
 			break;
 		}
-		const auto line = _buffer.left(cut);
-		_buffer.remove(0, cut + 1);
+		const auto line = _buffer.mid(offset, cut - offset);
+		offset = cut + 1;
 		if (!line.trimmed().isEmpty()) {
 			handleLine(line);
-			if (_failed) return;
+			if (_failed || _stopping) {
+				_buffer.clear();
+				return;
+			}
 		}
+		if (budget.elapsed() >= 8 && offset < _buffer.size()
+				&& _buffer.indexOf('\n', offset) >= 0) {
+			_buffer.remove(0, offset);
+			if (!_drainScheduled) {
+				_drainScheduled = true;
+				QTimer::singleShot(0, this, &DeltaRpc::drainBuffer);
+			}
+			return;
+		}
+	}
+	if (offset > 0) {
+		_buffer.remove(0, offset);
 	}
 }
 

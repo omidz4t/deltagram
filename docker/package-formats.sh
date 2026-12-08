@@ -12,5 +12,7 @@ docker run --rm \
   --mount "type=bind,source=$ROOT/tdesktop/LICENSE,target=/licenses/Telegram-LICENSE,readonly" \
   --mount "type=bind,source=$ROOT/tdesktop/LEGAL,target=/licenses/Telegram-LEGAL,readonly" \
   --mount "type=bind,source=$ROOT/licenses/Core-LICENSE,target=/licenses/Core-LICENSE,readonly" \
+  --mount "type=bind,source=$ROOT/assets/logo.svg,target=/assets/logo.svg,readonly" \
+  --mount "type=bind,source=$ROOT/tdesktop/Telegram/Resources/art/logo_256.png,target=/assets/logo_256.png,readonly" \
   --env "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --format=%ct)}" \
   deltagram-package-builder

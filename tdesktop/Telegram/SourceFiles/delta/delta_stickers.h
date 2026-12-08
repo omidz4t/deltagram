@@ -8,11 +8,16 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <QtCore/QString>
 #include <memory>
 
+class DocumentData;
 class PeerData;
 
 namespace ChatHelpers {
 class Show;
 } // namespace ChatHelpers
+
+namespace Ui {
+class Show;
+} // namespace Ui
 
 namespace Delta {
 
@@ -55,5 +60,9 @@ private:
 	std::unique_ptr<Impl> _impl;
 
 };
+
+void ShowSaveStickerBox(
+	std::shared_ptr<Ui::Show> show,
+	not_null<DocumentData*> document);
 
 } // namespace Delta

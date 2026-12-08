@@ -7,16 +7,20 @@ test "$(/input/deltagram --bundle-version)" = "$VERSION"
 EPOCH=${SOURCE_DATE_EPOCH:-$(date +%s)}
 PAYLOAD=/tmp/packages/payload
 mkdir -p "$PAYLOAD/usr/bin" "$PAYLOAD/usr/share/applications" \
-  "$PAYLOAD/usr/share/doc/deltagram" /output
+  "$PAYLOAD/usr/share/doc/deltagram" \
+  "$PAYLOAD/usr/share/icons/hicolor/scalable/apps" \
+  "$PAYLOAD/usr/share/icons/hicolor/256x256/apps" /output
 install -m 755 /input/deltagram "$PAYLOAD/usr/bin/deltagram"
 install -m 644 /licenses/* "$PAYLOAD/usr/share/doc/deltagram/"
+install -m 644 /assets/logo.svg "$PAYLOAD/usr/share/icons/hicolor/scalable/apps/deltagram.svg"
+install -m 644 /assets/logo_256.png "$PAYLOAD/usr/share/icons/hicolor/256x256/apps/deltagram.png"
 cat > "$PAYLOAD/usr/share/applications/org.deltagram.desktop.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
 Name=Deltagram
 Comment=Experimental Delta Chat client
 Exec=deltagram %U
-Icon=internet-chat
+Icon=deltagram
 Terminal=false
 Categories=Network;InstantMessaging;
 StartupNotify=true
@@ -69,6 +73,8 @@ cp -a $PAYLOAD/usr %{buildroot}/
 %files
 %attr(0755,root,root) /usr/bin/deltagram
 /usr/share/applications/org.deltagram.desktop.desktop
+/usr/share/icons/hicolor/scalable/apps/deltagram.svg
+/usr/share/icons/hicolor/256x256/apps/deltagram.png
 %doc /usr/share/doc/deltagram
 SPEC
 rpmbuild --define '_topdir /tmp/packages/rpm' -bb /tmp/packages/rpm/SPECS/deltagram.spec

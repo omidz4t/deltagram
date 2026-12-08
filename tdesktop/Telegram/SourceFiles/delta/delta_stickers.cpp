@@ -7,6 +7,9 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 
 #include "chat_helpers/compose/compose_show.h"
 #include "chat_helpers/tabbed_selector.h"
+#include "data/data_document.h"
+#include "data/data_document_media.h"
+#include "data/data_file_origin.h"
 #include "data/data_peer.h"
 #include "lang/lang_keys.h"
 #include "lottie/lottie_single_player.h"
@@ -30,6 +33,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "ui/wrap/vertical_layout.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
@@ -310,10 +314,56 @@ void RecordRecentSticker(const StickerEntry &entry) {
 	return candidate;
 }
 
+[[nodiscard]] rpl::event_stream<> &StickersChangedStream() {
+	static rpl::event_stream<> stream;
+	return stream;
+}
+
+[[nodiscard]] QByteArray FileSha256(const QString &path) {
+	QFile f(path);
+	if (!f.open(QIODevice::ReadOnly)) {
+		return {};
+	}
+	QCryptographicHash hash(QCryptographicHash::Sha256);
+	hash.addData(&f);
+	return hash.result();
+}
+
+[[nodiscard]] bool IsFileAlreadyInPack(
+		const QString &sourcePath,
+		const QString &packDir) {
+	const QFileInfo srcInfo(sourcePath);
+	const auto srcSize = srcInfo.size();
+	if (srcSize <= 0 || !QDir(packDir).exists()) {
+		return false;
+	}
+	QByteArray srcHash;
+	const auto files = QDir(packDir).entryInfoList(QDir::Files);
+	for (const auto &fi : files) {
+		if (fi.size() != srcSize) {
+			continue;
+		}
+		if (srcHash.isEmpty()) {
+			srcHash = FileSha256(sourcePath);
+			if (srcHash.isEmpty()) {
+				return false;
+			}
+		}
+		if (FileSha256(fi.absoluteFilePath()) == srcHash) {
+			return true;
+		}
+	}
+	return false;
+}
+
 [[nodiscard]] bool ImportStickerFileToPack(
 		const QString &sourcePath,
 		const QString &packName,
-		QString *errorOut = nullptr) {
+		QString *errorOut = nullptr,
+		bool *alreadyExistsOut = nullptr) {
+	if (alreadyExistsOut) {
+		*alreadyExistsOut = false;
+	}
 	const auto ownRoot = CurrentAccountStickersDir();
 	if (ownRoot.isEmpty() || !IsPlainPackName(packName)) {
 		if (errorOut) *errorOut = u"Invalid sticker pack name."_q;
@@ -321,6 +371,13 @@ void RecordRecentSticker(const StickerEntry &entry) {
 	}
 	const auto packDir = ownRoot + '/' + packName;
 	QDir().mkpath(packDir);
+
+	if (IsFileAlreadyInPack(sourcePath, packDir)) {
+		if (alreadyExistsOut) {
+			*alreadyExistsOut = true;
+		}
+		return true;
+	}
 
 	const QFileInfo fi(sourcePath);
 	const auto ext = fi.suffix().toLower();
@@ -976,6 +1033,10 @@ StickerPickerWidget::StickerPickerWidget(
 		_impl->applyFilter();
 	}, lifetime());
 
+	StickersChangedStream().events() | rpl::on_next([=] {
+		_impl->reloadPacks();
+	}, lifetime());
+
 	_impl->reloadPacks();
 }
 
@@ -989,6 +1050,10 @@ void StickerPickerWidget::setTargetPeer(PeerData *peer) {
 }
 
 void StickerPickerWidget::refreshRecent() {
+	StickersChangedStream().events() | rpl::on_next([=] {
+		_impl->reloadPacks();
+	}, lifetime());
+
 	_impl->reloadPacks();
 }
 
@@ -1257,6 +1322,215 @@ void StickerPickerWidget::contextMenuEvent(QContextMenuEvent *e) {
 	}
 	_impl->menu->popup(e->globalPos());
 	e->accept();
+}
+
+namespace {
+
+class StickerPreviewWidget final : public Ui::RpWidget {
+public:
+	StickerPreviewWidget(
+		QWidget *parent,
+		const QString &filePath,
+		not_null<DocumentData*> document)
+	: RpWidget(parent)
+	, _filePath(filePath)
+	, _media(document->createMediaView()) {
+		resize(width(), 200);
+		const auto boxSize = QSize(184, 184);
+		if (IsTgsFile(filePath)) {
+			QFile f(filePath);
+			if (f.open(QIODevice::ReadOnly)) {
+				const auto bytes = f.readAll();
+				if (!bytes.isEmpty()) {
+					_lottie = std::make_unique<Lottie::SinglePlayer>(
+						bytes,
+						Lottie::FrameRequest{ boxSize * style::DevicePixelRatio() });
+					_lottie->updates() | rpl::on_next([=] {
+						update();
+					}, lifetime());
+				}
+			}
+		} else if (IsGifFile(filePath)) {
+			_movie = std::make_unique<QMovie>(filePath);
+			if (_movie->isValid()) {
+				_movie->setCacheMode(QMovie::CacheAll);
+				QObject::connect(_movie.get(), &QMovie::frameChanged, this, [=] {
+					update();
+				});
+				_movie->start();
+			} else {
+				_movie.reset();
+			}
+		} else {
+			QImageReader reader(filePath);
+			reader.setAutoTransform(true);
+			const auto img = reader.read();
+			if (!img.isNull()) {
+				const auto dpr = style::DevicePixelRatio();
+				const auto scaled = img.scaled(
+					boxSize * dpr,
+					Qt::KeepAspectRatio,
+					Qt::SmoothTransformation);
+				_pixmap = QPixmap::fromImage(scaled);
+				_pixmap.setDevicePixelRatio(dpr);
+			}
+		}
+		if (_pixmap.isNull() && !_lottie && !_movie && _media) {
+			_media->automaticLoad(Data::FileOrigin(), nullptr);
+			if (const auto large = _media->getStickerLarge()) {
+				_pixmap = large->pix(boxSize);
+			} else if (const auto good = _media->goodThumbnail()) {
+				_pixmap = good->pix(boxSize);
+			} else if (const auto thumb = _media->thumbnail()) {
+				_pixmap = thumb->pix(boxSize);
+			}
+		}
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		Painter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+		const auto avail = rect().marginsRemoved(style::margins(8, 8, 8, 8));
+		if (_lottie && _lottie->ready()) {
+			auto frame = _lottie->frame();
+			if (!frame.isNull()) {
+				const auto logical = frame.size() / style::DevicePixelRatio();
+				const auto fitted = logical.scaled(avail.size(), Qt::KeepAspectRatio);
+				const auto target = QRect(
+					avail.x() + (avail.width() - fitted.width()) / 2,
+					avail.y() + (avail.height() - fitted.height()) / 2,
+					fitted.width(),
+					fitted.height());
+				p.drawImage(target, frame);
+				_lottie->markFrameShown();
+				return;
+			}
+		}
+		if (_movie && _movie->isValid()) {
+			const auto frame = _movie->currentPixmap();
+			if (!frame.isNull()) {
+				const auto fitted = frame.size().scaled(avail.size(), Qt::KeepAspectRatio);
+				const auto target = QRect(
+					avail.x() + (avail.width() - fitted.width()) / 2,
+					avail.y() + (avail.height() - fitted.height()) / 2,
+					fitted.width(),
+					fitted.height());
+				p.drawPixmap(target, frame);
+				return;
+			}
+		}
+		if (!_pixmap.isNull()) {
+			const auto logical = _pixmap.size() / _pixmap.devicePixelRatio();
+			const auto fitted = logical.scaled(avail.size(), Qt::KeepAspectRatio);
+			const auto target = QRect(
+				avail.x() + (avail.width() - fitted.width()) / 2,
+				avail.y() + (avail.height() - fitted.height()) / 2,
+				fitted.width(),
+				fitted.height());
+			p.drawPixmap(target, _pixmap);
+		}
+	}
+
+private:
+	QString _filePath;
+	std::shared_ptr<Data::DocumentMedia> _media;
+	std::unique_ptr<Lottie::SinglePlayer> _lottie;
+	std::unique_ptr<QMovie> _movie;
+	QPixmap _pixmap;
+
+};
+
+} // namespace
+
+void ShowSaveStickerBox(
+		std::shared_ptr<Ui::Show> show,
+		not_null<DocumentData*> document) {
+	if (!show) {
+		return;
+	}
+	const auto filePath = document->filepath(true);
+	if (filePath.isEmpty() || !QFileInfo::exists(filePath)) {
+		show->showToast(u"Sticker file is not available locally yet."_q);
+		return;
+	}
+	show->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(u"Sticker"_q));
+		box->setWidth(st::boxWidth);
+		const auto side = st::boxRowPadding.left();
+
+		box->addRow(
+			object_ptr<StickerPreviewWidget>(box, filePath, document),
+			style::margins(side, st::defaultVerticalListSkip, side, st::defaultVerticalListSkip));
+
+		QStringList ownPacks;
+		const auto ownRoot = CurrentAccountStickersDir();
+		if (!ownRoot.isEmpty()) {
+			QDir rootDir(ownRoot);
+			const auto dirs = rootDir.entryInfoList(
+				QDir::Dirs | QDir::NoDotAndDotDot,
+				QDir::Name | QDir::IgnoreCase);
+			for (const auto &dirInfo : dirs) {
+				if (IsPlainPackName(dirInfo.fileName())) {
+					ownPacks.push_back(dirInfo.fileName());
+				}
+			}
+		}
+
+		const auto defaultPack = ownPacks.contains(u"Saved"_q, Qt::CaseInsensitive)
+			? u"Saved"_q
+			: (ownPacks.isEmpty() ? u"Saved"_q : ownPacks.front());
+
+		const auto packInput = box->addRow(
+			object_ptr<Ui::InputField>(
+				box,
+				st::defaultInputField,
+				rpl::single(u"Sticker pack name"_q),
+				defaultPack),
+			style::margins(side, 0, side, st::defaultVerticalListSkip));
+
+		if (!ownPacks.isEmpty()) {
+			Ui::AddSkip(box->verticalLayout(), st::defaultVerticalListSkip / 2);
+			Ui::AddSubsectionTitle(box->verticalLayout(), rpl::single(u"Your Sticker Packs"_q));
+			for (const auto &packName : ownPacks) {
+				const auto btn = box->addRow(
+					object_ptr<Ui::SettingsButton>(
+						box,
+						rpl::single(packName),
+						st::settingsButtonNoIcon),
+					style::margins(0, 0, 0, 0));
+				btn->setClickedCallback([=] {
+					packInput->setText(packName);
+				});
+			}
+		}
+
+		const auto doSave = [=] {
+			const auto packName = packInput->getLastText().trimmed();
+			if (!IsPlainPackName(packName)) {
+				packInput->showError();
+				show->showToast(u"Enter a valid sticker pack name."_q);
+				return;
+			}
+			QString err;
+			auto alreadyExists = false;
+			if (!ImportStickerFileToPack(filePath, packName, &err, &alreadyExists)) {
+				show->showToast(err.isEmpty() ? u"Could not save sticker."_q : err);
+				return;
+			}
+			StickersChangedStream().fire({});
+			show->showToast(alreadyExists
+				? u"Already in \"%1\"."_q.arg(packName)
+				: u"Added to \"%1\"."_q.arg(packName));
+			box->closeBox();
+		};
+
+		packInput->submits() | rpl::on_next(doSave, packInput->lifetime());
+
+		box->addButton(rpl::single(u"Add to Stickers"_q), doSave);
+		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+	}));
 }
 
 } // namespace Delta
