@@ -508,6 +508,58 @@ QHash<QString, PendingUpload> PendingUploads;
 		MTPDocument());
 }
 
+[[nodiscard]] MTPMessageMedia MakeWebxdcIconMedia(
+		int id,
+		const QString &path,
+		int date) {
+	const auto photoId = MessageMediaId(id);
+	PhotoFiles.insert(photoId, path);
+	constexpr auto kSide = 342;
+	auto source = ::Images::Read({
+		.path = path,
+		.maxSize = QSize(kSide, kSide),
+	}).image;
+	if (source.isNull()) {
+		return MakePhotoMedia(id, path, 171, 171, QFileInfo(path).size(), date);
+	}
+	const auto img = (source.width() > kSide || source.height() > kSide)
+		? source.scaled(kSide, kSide, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+		: source;
+	auto pngBytes = QByteArray();
+	{
+		auto buffer = QBuffer(&pngBytes);
+		if (buffer.open(QIODevice::WriteOnly)) {
+			img.save(&buffer, "PNG");
+		}
+	}
+	KeepReadyPhoto(PhotoId(photoId), img, pngBytes);
+	const auto size = pngBytes.isEmpty()
+		? MTP_photoSize(
+			MTP_string("y"),
+			MTP_int(171),
+			MTP_int(171),
+			MTP_int(0))
+		: MTP_photoCachedSize(
+			MTP_string("y"),
+			MTP_int(171),
+			MTP_int(171),
+			MTP_bytes(pngBytes));
+	return MTP_messageMediaPhoto(
+		MTP_flags(MTPDmessageMediaPhoto::Flags(
+			MTPDmessageMediaPhoto::Flag::f_photo)),
+		MTP_photo(
+			MTP_flags(0),
+			MTP_long(photoId),
+			MTP_long(1),
+			MTP_bytes(QByteArray()),
+			MTP_int(date),
+			MTP_vector<MTPPhotoSize>(1, size),
+			MTPVector<MTPVideoSize>(),
+			MTP_int(2)),
+		MTPint(),
+		MTPDocument());
+}
+
 [[nodiscard]] MTPMessageMedia MakeVoiceMedia(
 		int id,
 		const QString &path,
@@ -866,13 +918,7 @@ QHash<QString, PendingUpload> PendingUploads;
 		const auto iconPath = WebxdcIcons.value(id);
 		text = FormatWebxdcCardText(info, data.value(u"fileName"_q).toString(), text);
 		if (!iconPath.isEmpty() && QFileInfo::exists(iconPath)) {
-			media = MakePhotoMedia(
-				id,
-				iconPath,
-				128,
-				128,
-				QFileInfo(iconPath).size(),
-				date);
+			media = MakeWebxdcIconMedia(id, iconPath, date);
 		}
 	} else if (pendingDownload) {
 		media = MakePendingDownloadMedia(
@@ -2374,6 +2420,24 @@ public:
 			});
 	}
 
+	[[nodiscard]] MTPMessage buildMessageFromJson(
+			int userId,
+			const QJsonObject &data) {
+		const auto built = MessageFromJson(userId, data);
+		if (built.type() == mtpc_message) {
+			const auto msgId = data.value(u"id"_q).toInt();
+			if (msgId > 0) {
+				if (const auto existing = _session->data().message(
+						peerFromUser(UserId(userId)),
+						MsgId(msgId))) {
+					_session->data().updateExistingMessage(built.c_message());
+					ApplyMessageData(existing);
+				}
+			}
+		}
+		return built;
+	}
+
 	void requestMessageData(int userId, int messageId, Fn<void()> done) {
 		ReadVisibleMessage(_rpc, _accountScope,
 			_accountId, userId ? chatForPeerUser(userId) : 0,
@@ -2383,7 +2447,7 @@ public:
 					const auto peerUser = peerUserForChat(chatId);
 					// Existing items must not generate incoming notifications.
 					_session->data().processMessages(
-						QVector<MTPMessage>{ MessageFromJson(peerUser, message) },
+						QVector<MTPMessage>{ buildMessageFromJson(peerUser, message) },
 						NewMessageType::Existing);
 				}
 				if (done) done();
@@ -4421,16 +4485,7 @@ private:
 								if (one.value(u"kind"_q).toString() != u"message"_q) {
 									continue;
 								}
-								const auto built = MessageFromJson(userId, one);
-								if (built.type() == mtpc_message) {
-									if (const auto existing = _session->data().message(
-											peerFromUser(UserId(userId)),
-											MsgId(msgId))) {
-										_session->data().updateExistingMessage(
-											built.c_message());
-										ApplyMessageData(existing);
-									}
-								}
+								const auto built = buildMessageFromJson(userId, one);
 								messages.push_back(built);
 								if (!one.value(u"isInfo"_q).toBool()
 									&& (isOutBroadcast
@@ -5015,7 +5070,7 @@ private:
 							if (existing && existing->mainView()) continue;
 							const auto one = map.value(QString::number(msgId)).toObject();
 							if (one.value(u"kind"_q).toString() != u"message"_q) continue;
-							newestFirst.push_back(MessageFromJson(userId, one));
+							newestFirst.push_back(buildMessageFromJson(userId, one));
 							addedIds.push_back(msgId);
 						}
 						if (newestFirst.isEmpty()) {
@@ -5263,11 +5318,22 @@ private:
 			auto combined = QJsonArray();
 			auto seen = QSet<int>();
 			auto archivedSet = QSet<int>();
+			auto remainingNormal = QJsonArray();
+			auto remainingArchived = QJsonArray();
+			constexpr auto kFirstPageNormal = 25;
+			constexpr auto kFirstPageArchived = 5;
+			auto firstNormalCount = 0;
+			auto firstArchivedCount = 0;
 			for (const auto &id : fetch->normalIds) {
 				const auto chatId = id.toInt();
 				if (!seen.contains(chatId)) {
 					seen.insert(chatId);
-					combined.append(id);
+					if (firstNormalCount < kFirstPageNormal) {
+						combined.append(id);
+						++firstNormalCount;
+					} else {
+						remainingNormal.append(id);
+					}
 				}
 			}
 			for (const auto &id : fetch->archivedIds) {
@@ -5275,8 +5341,19 @@ private:
 				archivedSet.insert(chatId);
 				if (!seen.contains(chatId)) {
 					seen.insert(chatId);
-					combined.append(id);
+					if (firstArchivedCount < kFirstPageArchived) {
+						combined.append(id);
+						++firstArchivedCount;
+					} else {
+						remainingArchived.append(id);
+					}
 				}
+			}
+			for (const auto &id : remainingNormal) {
+				combined.append(id);
+			}
+			for (const auto &id : remainingArchived) {
+				combined.append(id);
 			}
 			if (combined.isEmpty()) {
 				_fullLoadInFlight = false;
@@ -5739,7 +5816,11 @@ private:
 					&& history->isEmpty()
 					&& history->loadedAtTop()
 					&& history->loadedAtBottom()) {
-					dialogList.push_back(message);
+					existingPreviews.push_back(message);
+					const auto chatId = chatForPeerUser(int(peerToUser(peerId).bare));
+					if (chatId > 0) {
+						chatsToSyncBottom.insert(chatId);
+					}
 					continue;
 				}
 				existingPreviews.push_back(message);
@@ -6341,6 +6422,65 @@ bool CanDownloadMessage(int messageId) {
 
 bool OwnsSession(not_null<Main::Session*> session) {
 	return GlobalBridge && GlobalBridge->_session.get() == session.get();
+}
+
+PhotoData *EnsurePeerAvatarPhoto(not_null<PeerData*> peer) {
+	if (!OwnsSession(&peer->session())) {
+		return nullptr;
+	}
+	const auto id = peer->userpicPhotoId();
+	if (!id) {
+		return nullptr;
+	}
+	const auto existing = peer->owner().photo(id);
+	if (existing && existing->date()) {
+		return existing;
+	}
+	const auto path = AvatarFiles.value(qint64(id));
+	if (path.isEmpty() || !QFileInfo::exists(path)) {
+		return nullptr;
+	}
+	const auto image = ::Images::Read({ .path = path }).image;
+	if (image.isNull()) {
+		return nullptr;
+	}
+	const auto info = QFileInfo(path);
+	const auto date = std::max(
+		1,
+		int(info.lastModified().toSecsSinceEpoch()));
+	PhotoFiles.insert(qint64(id), path);
+	auto pngBytes = QByteArray();
+	{
+		auto buffer = QBuffer(&pngBytes);
+		if (buffer.open(QIODevice::WriteOnly)) {
+			image.save(&buffer, "PNG");
+		}
+	}
+	const auto size = pngBytes.isEmpty()
+		? MTP_photoSize(
+			MTP_string("y"),
+			MTP_int(image.width()),
+			MTP_int(image.height()),
+			MTP_int(int(info.size())))
+		: MTP_photoCachedSize(
+			MTP_string("y"),
+			MTP_int(image.width()),
+			MTP_int(image.height()),
+			MTP_bytes(pngBytes));
+	const auto mtpPhoto = MTP_photo(
+		MTP_flags(0),
+		MTP_long(qint64(id)),
+		MTP_long(1),
+		MTP_bytes(QByteArray()),
+		MTP_int(date),
+		MTP_vector<MTPPhotoSize>(1, size),
+		MTPVector<MTPVideoSize>(),
+		MTP_int(2));
+	const auto photo = peer->owner().processPhoto(mtpPhoto);
+	if (!pngBytes.isEmpty()) {
+		KeepReadyPhoto(id, image, pngBytes);
+	}
+	return photo;
 }
 
 bool HasWebxdc(not_null<HistoryItem*> item) {

@@ -5464,14 +5464,22 @@ void InnerWidget::updateSearchIn() {
 	const auto fromName = _searchFromShown
 		? _searchFromShown->shortName()
 		: QString();
-	_searchIn->apply({
+	auto searchInTabs = std::vector<ChatSearchIn::PossibleTab>{
 		{ ChatSearchTab::ThisTopic, topicIcon },
 		{ ChatSearchTab::ThisPeer, peerIcon },
 		{ ChatSearchTab::ThisCommunity, communityIcon },
 		{ ChatSearchTab::Archive, archiveIcon },
 		{ ChatSearchTab::MyMessages, myIcon },
-		{ ChatSearchTab::PublicPosts, publicIcon },
-	}, _searchState.tab, peerTabType, fromImage, fromName);
+	};
+	if (!Delta::UsesCoreBackend(&session())) {
+		searchInTabs.push_back({ ChatSearchTab::PublicPosts, publicIcon });
+	}
+	_searchIn->apply(
+		std::move(searchInTabs),
+		_searchState.tab,
+		peerTabType,
+		fromImage,
+		fromName);
 }
 
 void InnerWidget::repaintSearchResult(int index) {

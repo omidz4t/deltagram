@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/ui/dialogs_suggestions.h"
+#include "delta/account_backend.h"
 
 #include "api/api_chat_participants.h"
 #include "apiwrap.h"
@@ -2320,6 +2321,9 @@ std::vector<Suggestions::Key> Suggestions::TabKeysFor(
 		{ Tab::Media, MediaType::MusicFile },
 		{ Tab::Media, MediaType::RoundVoiceFile },
 	};
+	if (Delta::UsesCoreBackend(&controller->session())) {
+		result.erase(ranges::find(result, Key{ Tab::Posts }));
+	}
 	if (Core::App().downloadManager().empty()) {
 		result.erase(ranges::find(result, Key{ Tab::Downloads }));
 	}

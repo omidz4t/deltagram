@@ -2464,17 +2464,18 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 					p.drawImage(target, *preview);
 				}
 			} else {
+				const auto side = std::min(canvas->width(), canvas->height());
+				const auto card = QRect(
+					(canvas->width() - side) / 2,
+					(canvas->height() - side) / 2,
+					side,
+					side);
 				QPainterPath clip;
-				clip.addRoundedRect(QRectF(canvas->rect()), 12., 12.);
+				clip.addRoundedRect(QRectF(card), 12., 12.);
 				p.setClipPath(clip);
-				p.fillRect(canvas->rect(), Qt::white);
+				p.fillRect(card, Qt::white);
 				if (!image->isNull()) {
-					const auto size = image->size().scaled(
-						canvas->size() - QSize(24, 24),
-						Qt::KeepAspectRatio);
-					p.drawImage(QRect(QPoint(
-						(canvas->width() - size.width()) / 2,
-						(canvas->height() - size.height()) / 2), size), *image);
+					p.drawImage(card, *image);
 				}
 			}
 		}, canvas->lifetime());

@@ -26,6 +26,8 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <vector>
 
 class HistoryItem;
+class PeerData;
+class PhotoData;
 
 namespace Main {
 class Account;
@@ -114,6 +116,7 @@ void ApplyMessageData(not_null<HistoryItem*> item);
 [[nodiscard]] bool CanDownloadMessage(int messageId);
 void DownloadMessage(int messageId);
 [[nodiscard]] bool OwnsSession(not_null<Main::Session*> session);
+[[nodiscard]] PhotoData *EnsurePeerAvatarPhoto(not_null<PeerData*> peer);
 [[nodiscard]] bool HasWebxdc(not_null<HistoryItem*> item);
 void OpenWebxdcItem(
 	not_null<Window::SessionController*> controller,

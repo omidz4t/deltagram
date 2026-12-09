@@ -58,6 +58,9 @@ std::optional<QString> OnlineTextSpecial(not_null<UserData*> user) {
 		if (const auto line = Delta::StatusSubtitle(peerToUser(user->id).bare)) {
 			return *line;
 		}
+		if (user->lastseen().isLongAgo()) {
+			return QString();
+		}
 	}
 	if (user->isNotificationsUser()) {
 		return tr::lng_status_service_notifications(tr::now);

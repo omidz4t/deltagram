@@ -249,6 +249,9 @@ QImage RippleAnimation::MaskByDrawer(
 		QSize size,
 		bool filled,
 		Fn<void(QPainter &p)> drawer) {
+	if (size.isEmpty()) {
+		return QImage();
+	}
 	auto result = QImage(
 		size * style::DevicePixelRatio(),
 		QImage::Format_ARGB32_Premultiplied);

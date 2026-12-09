@@ -797,9 +797,14 @@ void start() {
 		HashForSocketPath(),
 		u"TD"_q).toStdString());
 
-	// Defer desktop file and icon installation until after first window paint.
-	QTimer::singleShot(1500, QCoreApplication::instance(), [] {
-		InstallLauncher();
+	// Defer desktop file and icon installation until after QApplication
+	// creates the main thread's event dispatcher and paints the first window.
+	qAddPreRoutine([] {
+		if (const auto app = QCoreApplication::instance()) {
+			QTimer::singleShot(1500, app, [] {
+				InstallLauncher();
+			});
+		}
 	});
 }
 

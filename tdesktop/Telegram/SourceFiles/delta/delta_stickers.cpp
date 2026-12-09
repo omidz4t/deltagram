@@ -13,6 +13,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "data/data_peer.h"
 #include "lang/lang_keys.h"
 #include "lottie/lottie_single_player.h"
+#include "media/clip/media_clip_reader.h"
 #include "main/main_session.h"
 #include "styles/palette.h"
 #include "styles/style_boxes.h"
@@ -90,6 +91,11 @@ constexpr BuiltInSpec kBuiltInPacks[] = {
 
 [[nodiscard]] bool IsGifFile(const QString &path) {
 	return QFileInfo(path).suffix().compare(u"gif"_q, Qt::CaseInsensitive) == 0;
+}
+
+[[nodiscard]] bool IsVideoStickerFile(const QString &path) {
+	const auto ext = QFileInfo(path).suffix().toLower();
+	return (ext == u"webm"_q) || (ext == u"mp4"_q);
 }
 
 [[nodiscard]] bool IsPlainPackName(const QString &name) {
@@ -627,6 +633,8 @@ struct SectionHeaderLayout {
 struct AnimatedSlot {
 	std::unique_ptr<Lottie::SinglePlayer> lottie;
 	std::unique_ptr<QMovie> movie;
+	Media::Clip::ReaderPointer clip;
+	QSize clipSize;
 	rpl::lifetime lifetime;
 };
 
@@ -808,6 +816,38 @@ struct StickerPickerWidget::Impl {
 			if (shown && (!paused || !paused())) {
 				slot->movie->start();
 			}
+		} else if (IsVideoStickerFile(path)) {
+			const auto rawSlot = slot.get();
+			slot->clip = Media::Clip::MakeReader(
+				path,
+				[=](Media::Clip::Notification update) {
+					if (!weakOwner || !rawSlot->clip) {
+						return;
+					}
+					if (update == Media::Clip::Notification::Reinit) {
+						if (rawSlot->clip->state() == Media::Clip::State::Error) {
+							rawSlot->clip.setBad();
+							return;
+						}
+						if (rawSlot->clip->ready() && !rawSlot->clip->started()) {
+							const auto w = rawSlot->clip->width();
+							const auto h = rawSlot->clip->height();
+							const auto sz = (w > 0 && h > 0)
+								? QSize(w, h).scaled(targetPx, targetPx, Qt::KeepAspectRatio)
+								: QSize(targetPx, targetPx);
+							rawSlot->clipSize = sz;
+							rawSlot->clip->start({
+								.frame = sz,
+								.outer = sz,
+								.factor = style::DevicePixelRatio(),
+								.keepAlpha = true,
+							});
+						}
+					}
+					if (weakOwner && weakOwner->_impl->shown) {
+						weakOwner->update();
+					}
+				});
 		}
 		auto *raw = slot.get();
 		animCache.emplace(path, std::move(slot));
@@ -1194,7 +1234,9 @@ void StickerPickerWidget::paintEvent(QPaintEvent *e) {
 		const auto drawBox = cell.rect.adjusted(6, 6, -6, -6);
 		const auto targetPx = std::max(24, std::min(drawBox.width(), drawBox.height()));
 
-		if (IsTgsFile(cell.entry.path) || IsGifFile(cell.entry.path)) {
+		if (IsTgsFile(cell.entry.path)
+			|| IsGifFile(cell.entry.path)
+			|| IsVideoStickerFile(cell.entry.path)) {
 			if (auto *slot = _impl->animatedFor(cell.entry.path, targetPx)) {
 				if (slot->lottie && slot->lottie->ready()) {
 					const auto frame = slot->lottie->frame();
@@ -1214,6 +1256,25 @@ void StickerPickerWidget::paintEvent(QPaintEvent *e) {
 						const auto x = drawBox.x() + (drawBox.width() - scaled.width()) / 2;
 						const auto y = drawBox.y() + (drawBox.height() - scaled.height()) / 2;
 						p.drawImage(QRect(x, y, scaled.width(), scaled.height()), frame);
+					}
+				} else if (slot->clip && slot->clip->started()) {
+					const auto sz = slot->clipSize.isEmpty()
+						? QSize(targetPx, targetPx)
+						: slot->clipSize;
+					const auto req = Media::Clip::FrameRequest{
+						.frame = sz,
+						.outer = sz,
+						.factor = style::DevicePixelRatio(),
+						.keepAlpha = true,
+					};
+					const auto pauseAnim = _impl->paused && _impl->paused();
+					const auto frame = pauseAnim
+						? slot->clip->frameInfo(req, crl::now()).image
+						: slot->clip->current(req, crl::now());
+					if (!frame.isNull()) {
+						const auto x = drawBox.x() + (drawBox.width() - sz.width()) / 2;
+						const auto y = drawBox.y() + (drawBox.height() - sz.height()) / 2;
+						p.drawImage(QRect(x, y, sz.width(), sz.height()), frame);
 					}
 				}
 			}
@@ -1368,6 +1429,36 @@ public:
 			} else {
 				_movie.reset();
 			}
+		} else if (IsVideoStickerFile(filePath)) {
+			const auto weak = base::make_weak(this);
+			_clip = Media::Clip::MakeReader(
+				filePath,
+				[=](Media::Clip::Notification update) {
+					if (!weak || !_clip) {
+						return;
+					}
+					if (update == Media::Clip::Notification::Reinit) {
+						if (_clip->state() == Media::Clip::State::Error) {
+							_clip.setBad();
+							return;
+						}
+						if (_clip->ready() && !_clip->started()) {
+							const auto w = _clip->width();
+							const auto h = _clip->height();
+							const auto sz = (w > 0 && h > 0)
+								? QSize(w, h).scaled(boxSize, Qt::KeepAspectRatio)
+								: boxSize;
+							_clipSize = sz;
+							_clip->start({
+								.frame = sz,
+								.outer = sz,
+								.factor = style::DevicePixelRatio(),
+								.keepAlpha = true,
+							});
+						}
+					}
+					this->update();
+				});
 		} else {
 			QImageReader reader(filePath);
 			reader.setAutoTransform(true);
@@ -1382,7 +1473,7 @@ public:
 				_pixmap.setDevicePixelRatio(dpr);
 			}
 		}
-		if (_pixmap.isNull() && !_lottie && !_movie && _media) {
+		if (_pixmap.isNull() && !_lottie && !_movie && !_clip && _media) {
 			_media->automaticLoad(Data::FileOrigin(), nullptr);
 			if (const auto large = _media->getStickerLarge()) {
 				_pixmap = large->pix(boxSize);
@@ -1428,6 +1519,25 @@ protected:
 				return;
 			}
 		}
+		if (_clip && _clip->started()) {
+			const auto sz = _clipSize.isEmpty() ? avail.size() : _clipSize;
+			const auto frame = _clip->current({
+				.frame = sz,
+				.outer = sz,
+				.factor = style::DevicePixelRatio(),
+				.keepAlpha = true,
+			}, crl::now());
+			if (!frame.isNull()) {
+				const auto fitted = sz.scaled(avail.size(), Qt::KeepAspectRatio);
+				const auto target = QRect(
+					avail.x() + (avail.width() - fitted.width()) / 2,
+					avail.y() + (avail.height() - fitted.height()) / 2,
+					fitted.width(),
+					fitted.height());
+				p.drawImage(target, frame);
+				return;
+			}
+		}
 		if (!_pixmap.isNull()) {
 			const auto logical = _pixmap.size() / _pixmap.devicePixelRatio();
 			const auto fitted = logical.scaled(avail.size(), Qt::KeepAspectRatio);
@@ -1445,6 +1555,8 @@ private:
 	std::shared_ptr<Data::DocumentMedia> _media;
 	std::unique_ptr<Lottie::SinglePlayer> _lottie;
 	std::unique_ptr<QMovie> _movie;
+	Media::Clip::ReaderPointer _clip;
+	QSize _clipSize;
 	QPixmap _pixmap;
 
 };

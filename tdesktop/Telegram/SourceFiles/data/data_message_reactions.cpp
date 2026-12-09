@@ -196,6 +196,41 @@ PossibleItemReactionsRef LookupPossibleReactions(
 		}
 	}
 	const auto session = &peer->session();
+	if (Delta::UsesCoreBackend(session)) {
+		if (item->isService()) {
+			return {};
+		}
+		static Main::Session *kCoreSession = nullptr;
+		static std::vector<Reaction> kCoreQuickReactions;
+		if (kCoreSession != session || kCoreQuickReactions.empty()) {
+			kCoreSession = session;
+			kCoreQuickReactions.clear();
+			const auto placeholder = session->data().document(DocumentId(0));
+			for (const auto &emoji : {
+				u"👍"_q,
+				u"❤️"_q,
+				u"😂"_q,
+				u"😮"_q,
+				u"😢"_q,
+				u"🎉"_q,
+				u"👎"_q,
+				u"🙏"_q,
+			}) {
+				kCoreQuickReactions.push_back(Reaction{
+					.id = ReactionId{ emoji },
+					.title = emoji,
+					.appearAnimation = placeholder,
+					.selectAnimation = placeholder,
+					.active = true,
+				});
+			}
+		}
+		result.recent.reserve(kCoreQuickReactions.size());
+		for (const auto &r : kCoreQuickReactions) {
+			result.recent.push_back(&r);
+		}
+		return result;
+	}
 	const auto reactions = &session->data().reactions();
 	const auto &full = reactions->list(Reactions::Type::Active);
 	const auto &top = reactions->list(Reactions::Type::Top);

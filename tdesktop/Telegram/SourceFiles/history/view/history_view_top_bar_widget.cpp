@@ -36,6 +36,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/shadow.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/effects/radial_animation.h"
+#include "ui/effects/skeleton_glare.h"
 #include "ui/boxes/report_box_graphics.h" // Ui::ReportReason
 #include "ui/text/text.h"
 #include "ui/text/text_options.h"
@@ -133,7 +134,8 @@ TopBarWidget::TopBarWidget(
 , _infoToggle(this, st::topBarInfo)
 , _menuToggle(this, st::topBarMenuToggle)
 , _titlePeerText(st::windowMinWidth / 3)
-, _onlineUpdater([=] { updateOnlineDisplay(); }) {
+, _onlineUpdater([=] { updateOnlineDisplay(); })
+, _statusSkeletonShimmer([=] { update(); }) {
 	setAttribute(Qt::WA_OpaquePaintEvent);
 
 	_clear->setTextTransform(Ui::RoundButtonTextTransform::ToUpper);
@@ -707,9 +709,10 @@ void TopBarWidget::paintTopBar(Painter &p) {
 				TopBarNameText(namePeer, _activeChat),
 				Ui::NameTextOptions());
 		}
+		const auto statusSkeleton = showStatusSkeleton(namePeer);
 		const auto hasStatusLine = (_activeChat.section == Section::SavedSublist)
 			? !_customTitleText.isEmpty()
-			: !_titlePeerText.isEmpty();
+			: (!_titlePeerText.isEmpty() || statusSkeleton);
 		const auto drawNameTop = hasStatusLine
 			? nametop
 			: ((height() - st::msgNameStyle.font->height) / 2);
@@ -851,6 +854,34 @@ void TopBarWidget::paintStatus(
 	if (section == Section::Replies || section == Section::SavedSublist) {
 		p.setPen(st::historyStatusFg);
 		p.drawTextLeft(left, top, outerWidth, _customTitleText);
+	} else if (showStatusSkeleton(titleNamePeer())) {
+		const auto lineHeight = std::max(
+			st::lineWidth * 2,
+			st::dialogsTextFont->height / 2);
+		const auto lineWidth = std::min(
+			availableWidth,
+			st::dialogsTextFont->width(u"last seen recently"_q));
+		if (lineWidth > 0) {
+			constexpr auto kShimmerDuration = crl::time(1400);
+			const auto phase = (crl::now() % kShimmerDuration)
+				/ float64(kShimmerDuration);
+			auto base = st::historyStatusFg->c;
+			base.setAlphaF(.22);
+			auto light = base;
+			light.setAlphaF(.09);
+			const auto start = left + lineWidth * (2. * phase - 1.);
+			const auto rect = QRectF(
+				left,
+				top + (st::dialogsTextFont->height - lineHeight) / 2.,
+				lineWidth,
+				lineHeight);
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(_statusSkeletonShimmer.animating()
+				? QBrush(Ui::Skeleton::Gradient(start, lineWidth, base, light))
+				: QBrush(base));
+			p.drawRoundedRect(rect, lineHeight / 2., lineHeight / 2.);
+		}
 	} else {
 		p.setPen(_titlePeerTextOnline
 			? st::historyStatusFgActive
@@ -861,6 +892,26 @@ void TopBarWidget::paintStatus(
 			top,
 			availableWidth,
 			outerWidth);
+	}
+}
+
+bool TopBarWidget::showStatusSkeleton(PeerData *peer) const {
+	return peer
+		&& Delta::OwnsSession(&session())
+		&& peer->isUser()
+		&& !peer->isSelf()
+		&& _titlePeerText.isEmpty()
+		&& (_activeChat.section != Section::SavedSublist)
+		&& (_activeChat.section != Section::Replies);
+}
+
+void TopBarWidget::updateStatusSkeletonAnimation() {
+	const auto need = showStatusSkeleton(titleNamePeer())
+		&& !anim::Disabled();
+	if (need && !_statusSkeletonShimmer.animating()) {
+		_statusSkeletonShimmer.start();
+	} else if (!need && _statusSkeletonShimmer.animating()) {
+		_statusSkeletonShimmer.stop();
 	}
 }
 
@@ -1013,6 +1064,7 @@ void TopBarWidget::setActiveChat(
 	refreshInfoButton();
 	closeMenu();
 	updateOnlineDisplay();
+	updateStatusSkeletonAnimation();
 	updateControlsVisibility();
 	refreshUnreadBadge();
 	setupDragOnBackButton();
@@ -2060,6 +2112,7 @@ void TopBarWidget::updateOnlineDisplay() {
 		update();
 	}
 	updateOnlineDisplayTimer();
+	updateStatusSkeletonAnimation();
 }
 
 void TopBarWidget::updateOnlineDisplayTimer() {

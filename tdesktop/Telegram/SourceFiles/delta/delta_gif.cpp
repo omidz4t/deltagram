@@ -12,6 +12,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "data/data_peer.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
+#include "media/clip/media_clip_reader.h"
 #include "styles/palette.h"
 #include "styles/style_boxes.h"
 #include "styles/style_chat_helpers.h"
@@ -139,7 +140,7 @@ constexpr CategorySpec kCategories[] = {
 	QFileInfoList result;
 	for (const auto &fi : dir.entryInfoList(QDir::Files, QDir::Time)) {
 		const auto ext = fi.suffix().toLower();
-		if (ext == u"gif"_q || ext == u"webp"_q || ext == u"mp4"_q) {
+		if (ext == u"gif"_q || ext == u"webp"_q || ext == u"mp4"_q || ext == u"webm"_q) {
 			result.push_back(fi);
 		}
 	}
@@ -608,6 +609,7 @@ struct Tile {
 	QByteArray previewData;
 	std::unique_ptr<QBuffer> buffer;
 	std::unique_ptr<QMovie> movie;
+	Media::Clip::ReaderPointer clip;
 	QImage currentFrame;
 	QPointer<QNetworkReply> reply;
 	bool previewStarted = false;
@@ -712,6 +714,9 @@ struct GifPickerWidget::Impl {
 	: owner(owner)
 	, show(std::move(show))
 	, nam(std::make_unique<QNetworkAccessManager>())
+	, category(!ListSavedGifFiles().isEmpty()
+		? GifCategory::Saved
+		: GifCategory::Trending)
 	, searchTimer([=] { triggerSearch(); }) {
 	}
 
@@ -784,6 +789,7 @@ struct GifPickerWidget::Impl {
 			if (tile->movie) {
 				tile->movie->stop();
 			}
+			tile->clip = {};
 		}
 		loadingPage = false;
 		downloadingGif = false;
@@ -798,6 +804,7 @@ struct GifPickerWidget::Impl {
 			if (tile->movie) {
 				tile->movie->stop();
 			}
+			tile->clip = {};
 		}
 		tiles.clear();
 		hoveredIndex = -1;
@@ -960,6 +967,8 @@ struct GifPickerWidget::Impl {
 		const auto hasSaved = !ListSavedGifFiles().isEmpty();
 		if (!onlineReady && hasSaved && category != GifCategory::Saved) {
 			category = GifCategory::Saved;
+		} else if (!hasSaved && onlineReady && category == GifCategory::Saved) {
+			category = GifCategory::Trending;
 		}
 		const auto ready = isReadyToLoad();
 
@@ -1196,6 +1205,50 @@ struct GifPickerWidget::Impl {
 			tile->previewStarted = true;
 			if (!tile->localPath.isEmpty()) {
 				const auto tileId = tile->item.id;
+				const auto ext = QFileInfo(tile->localPath).suffix().toLower();
+				if (ext == u"mp4"_q || ext == u"webm"_q) {
+					tile->clip = Media::Clip::MakeReader(
+						Core::FileLocation(tile->localPath),
+						QByteArray(),
+						[=](Media::Clip::Notification n) {
+							if (!weak) {
+								return;
+							}
+							const auto fit = std::find_if(
+								tiles.begin(),
+								tiles.end(),
+								[&](const std::unique_ptr<Tile> &x) { return x->item.id == tileId; });
+							if (fit == tiles.end() || !(*fit)->clip) {
+								return;
+							}
+							auto *t = fit->get();
+							if (n == Media::Clip::Notification::Reinit) {
+								if (t->clip->state() == Media::Clip::State::Error) {
+									t->clip.setBad();
+									t->previewFailed = true;
+									return;
+								}
+								if (t->clip->ready() && !t->clip->started()) {
+									const auto cw = t->clip->width();
+									const auto ch = t->clip->height();
+									if (cw > 0 && ch > 0
+										&& (t->item.preview.width != cw || t->item.preview.height != ch)) {
+										t->item.preview.width = cw;
+										t->item.preview.height = ch;
+										relayout(owner->width());
+									}
+									t->clip->start({
+										.frame = t->rect.size(),
+										.outer = t->rect.size(),
+									});
+									owner->update(t->rect);
+								}
+							} else if (n == Media::Clip::Notification::Repaint) {
+								owner->update(t->rect);
+							}
+						});
+					continue;
+				}
 				tile->movie = std::make_unique<QMovie>(tile->localPath);
 				tile->movie->setCacheMode(QMovie::CacheNone);
 				if (tile->movie->isValid()) {
@@ -1408,6 +1461,10 @@ GifPickerWidget::GifPickerWidget(
 	SavedGifsChangedStream().events() | rpl::on_next([=] {
 		if (_impl->isShowingSaved()) {
 			_impl->loadSavedGifs();
+		} else if (_impl->activeSearch.isEmpty() && !ListSavedGifFiles().isEmpty()) {
+			_impl->category = GifCategory::Saved;
+			_impl->syncUiState();
+			_impl->reloadCurrent();
 		} else {
 			_impl->syncUiState();
 		}
@@ -1439,6 +1496,12 @@ void GifPickerWidget::clearSelection() {
 void GifPickerWidget::afterShown() {
 	_impl->shown = true;
 	_impl->setMoviesPaused(false);
+	if (_impl->activeSearch.isEmpty()
+		&& !ListSavedGifFiles().isEmpty()
+		&& _impl->category != GifCategory::Saved) {
+		_impl->selectCategory(GifCategory::Saved);
+		return;
+	}
 	_impl->syncUiState();
 	if (_impl->isReadyToLoad()) {
 		if (_impl->tiles.empty() && !_impl->loadingPage && _impl->errorMessage.isEmpty()) {
@@ -1571,7 +1634,15 @@ void GifPickerWidget::paintEvent(QPaintEvent *e) {
 		p.save();
 		p.setClipPath(path);
 		p.fillRect(tile.rect, st::windowBgOver);
-		if (!tile.currentFrame.isNull()) {
+		if (tile.clip && tile.clip->started()) {
+			const auto frame = tile.clip->current({
+				.frame = tile.rect.size(),
+				.outer = tile.rect.size(),
+			}, crl::now());
+			if (!frame.isNull()) {
+				p.drawImage(tile.rect, frame);
+			}
+		} else if (!tile.currentFrame.isNull()) {
 			p.drawImage(tile.rect, tile.currentFrame);
 		}
 		if (i == _impl->hoveredIndex) {
@@ -1702,7 +1773,7 @@ void SaveGifToLibrary(
 	}
 
 	auto ext = srcInfo.suffix().toLower();
-	if (ext != u"gif"_q && ext != u"webp"_q && ext != u"mp4"_q) {
+	if (ext != u"gif"_q && ext != u"webp"_q && ext != u"mp4"_q && ext != u"webm"_q) {
 		ext = u"gif"_q;
 	}
 	auto stem = srcInfo.completeBaseName();

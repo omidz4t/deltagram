@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "info/profile/info_profile_top_bar.h"
 
+#include "delta/delta_bridge.h"
+
 #include "api/api_peer_colors.h"
 #include "api/api_peer_photo.h"
 #include "api/api_user_privacy.h"
@@ -1273,7 +1275,10 @@ void TopBar::setupUserpicButton(
 
 	const auto openPhoto = [=, peer = _peer] {
 		if (const auto id = peer->userpicPhotoId()) {
-			if (const auto photo = peer->owner().photo(id); photo->date()) {
+			const auto photo = Delta::OwnsSession(&peer->session())
+				? Delta::EnsurePeerAvatarPhoto(peer)
+				: peer->owner().photo(id).get();
+			if (photo && photo->date()) {
 				controller->openPhoto(photo, peer);
 			}
 		}

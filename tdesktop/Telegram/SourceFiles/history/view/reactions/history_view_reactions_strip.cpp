@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "ui/effects/frame_generator.h"
 #include "ui/animated_icon.h"
+#include "ui/emoji_config.h"
 #include "ui/painter.h"
 #include "styles/style_chat.h"
 #include "styles/style_chat_helpers.h"
@@ -96,8 +97,12 @@ void Strip::applyList(
 	for (const auto &reaction : list) {
 		_icons.push_back({
 			.id = reaction->id,
-			.appearAnimation = reaction->appearAnimation,
-			.selectAnimation = reaction->selectAnimation,
+			.appearAnimation = reaction->appearAnimation->isNull()
+				? nullptr
+				: reaction->appearAnimation.get(),
+			.selectAnimation = reaction->selectAnimation->isNull()
+				? nullptr
+				: reaction->selectAnimation.get(),
 		});
 	}
 	_button = button;
@@ -193,6 +198,19 @@ void Strip::paintOne(
 			paintFrame(appear);
 		} else if (const auto select = icon.select.get()) {
 			paintFrame(select);
+		} else if (!icon.id.emoji().isEmpty()) {
+			if (const auto emoji = Ui::Emoji::Find(icon.id.emoji())) {
+				const auto esize = Ui::Emoji::GetSizeLarge();
+				auto img = QImage(
+					QSize(esize, esize),
+					QImage::Format_ARGB32_Premultiplied);
+				img.fill(Qt::transparent);
+				{
+					auto ep = QPainter(&img);
+					Ui::Emoji::Draw(ep, emoji, esize, 0, 0);
+				}
+				p.drawImage(target, img);
+			}
 		}
 	}
 }
@@ -216,8 +234,9 @@ bool Strip::inDefaultState(int index) const {
 	const auto &icon = _icons[index];
 	return !icon.selected
 		&& !icon.selectedScale.animating()
-		&& icon.select
-		&& !icon.select->animating()
+		&& (icon.select
+			? !icon.select->animating()
+			: !icon.id.emoji().isEmpty())
 		&& (!icon.appear || !icon.appear->animating());
 }
 
@@ -454,7 +473,13 @@ void Strip::resolveMainReactionIcon() {
 		return;
 	}
 	const auto main = _icons.front().selectAnimation;
-	Assert(main != nullptr);
+	if (!main) {
+		_mainReactionMedia = nullptr;
+		_mainReactionLifetime.destroy();
+		_icons.front().appearAnimated = true;
+		ranges::fill(_validEmoji, false);
+		return;
+	}
 	_icons.front().appearAnimated = true;
 	if (_mainReactionMedia && _mainReactionMedia->owner() == main) {
 		if (!_mainReactionLifetime) {

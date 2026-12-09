@@ -835,16 +835,19 @@ QPixmap WrapWidget::grabForShowAnimation(
 		_grabbingForExpanding = false;
 	}
 	if (params.withTopBarShadow) {
-		_topShadow->setVisible(true);
+		_topShadow->setVisible(_topShadow->toggled());
 	}
 	return result;
 }
 
 void WrapWidget::showAnimatedHook(
 		const Window::SectionSlideParams &params) {
-	if (params.withTopBarShadow) {
-		_topShadow->setVisible(true);
-	}
+	_topShadow->toggle(
+		params.withTopBarShadow && _topShadow->toggled(),
+		anim::type::instant);
+	_bottomShadow->toggle(
+		_bottomShadow->toggled(),
+		anim::type::instant);
 	_topBarSurrogate = createTopBarSurrogate(this);
 }
 

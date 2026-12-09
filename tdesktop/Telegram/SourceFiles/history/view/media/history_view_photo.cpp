@@ -47,11 +47,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/ui_integration.h"
 #include "styles/style_chat.h"
 
+#include <QtGui/QPainterPath>
+
 namespace HistoryView {
 namespace {
 
 constexpr auto kStoryWidth = 720;
 constexpr auto kStoryHeight = 1280;
+constexpr auto kWebxdcIconSide = 171;
 
 using Data::PhotoSize;
 
@@ -252,6 +255,14 @@ QSize Photo::countOptimalSize() {
 		; !forced.isEmpty()) {
 		return forced;
 	}
+	if (Delta::HasWebxdc(_realParent)) {
+		const auto pad = st::msgPadding;
+		const auto topPad = isBubbleTop() ? pad.left() : 0;
+		return {
+			kWebxdcIconSide + pad.left() + pad.right(),
+			kWebxdcIconSide + topPad,
+		};
+	}
 	const auto hostedInstantView = IsHostedInstantViewMedia(_parent);
 	const auto dimensions = photoSize();
 	const auto scaled = PhotoDesiredMediaSize(dimensions, hostedInstantView);
@@ -292,6 +303,17 @@ QSize Photo::countCurrentSize(int newWidth) {
 	if (const auto forced = HostedInstantViewForcedSize(_parent, this)
 		; !forced.isEmpty()) {
 		return forced;
+	}
+	if (Delta::HasWebxdc(_realParent)) {
+		const auto pad = st::msgPadding;
+		const auto topPad = isBubbleTop() ? pad.left() : 0;
+		const auto side = std::min(
+			kWebxdcIconSide,
+			std::max(1, newWidth - pad.left() - pad.right()));
+		return {
+			side + pad.left() + pad.right(),
+			side + topPad,
+		};
 	}
 	const auto hostedInstantView = IsHostedInstantViewMedia(_parent);
 	const auto thumbMaxWidth = hostedInstantView
@@ -368,6 +390,28 @@ void Photo::draw(Painter &p, const PaintContext &context) const {
 
 	ensureDataMediaCreated();
 	_dataMedia->automaticLoad(_realParent->fullId(), _parent->data());
+	if (Delta::HasWebxdc(_realParent)) {
+		const auto pad = st::msgPadding;
+		const auto topPad = isBubbleTop() ? pad.left() : 0;
+		const auto side = std::min(
+			kWebxdcIconSide,
+			std::max(1, std::min(width() - pad.left() - pad.right(), height() - topPad)));
+		const auto iconRect = QRect((width() - side) / 2, topPad, side, side);
+		const auto radius = side * 0.07;
+		if (const auto img = _dataMedia->image(Data::PhotoSize::Large)) {
+			const auto raw = img->original();
+			if (!raw.isNull()) {
+				auto hq = PainterHighQualityEnabler(p);
+				QPainterPath clipPath;
+				clipPath.addRoundedRect(iconRect, radius, radius);
+				p.save();
+				p.setClipPath(clipPath);
+				p.drawImage(iconRect, raw);
+				p.restore();
+			}
+		}
+		return;
+	}
 	const auto st = context.st;
 	const auto sti = context.imageStyle();
 	const auto preview = _data->extendedMediaPreview();
@@ -778,6 +822,20 @@ TextState Photo::textState(QPoint point, StateRequest request) const {
 	auto paintx = 0, painty = 0, paintw = width(), painth = height();
 	auto bubble = _parent->hasBubble();
 
+	if (Delta::HasWebxdc(_realParent)) {
+		const auto pad = st::msgPadding;
+		const auto topPad = isBubbleTop() ? pad.left() : 0;
+		const auto side = std::min(
+			kWebxdcIconSide,
+			std::max(1, std::min(width() - pad.left() - pad.right(), height() - topPad)));
+		if (QRect((width() - side) / 2, topPad, side, side).contains(point)) {
+			ensureDataMediaCreated();
+			if (_dataMedia->loaded()) {
+				result.link = _openl;
+			}
+		}
+		return result;
+	}
 	if (QRect(paintx, painty, paintw, painth).contains(point)) {
 		ensureDataMediaCreated();
 		result.link = (_spoiler && !_spoiler->revealed)
@@ -844,6 +902,28 @@ void Photo::drawGrouped(
 		not_null<QPixmap*> cache) const {
 	ensureDataMediaCreated();
 	_dataMedia->automaticLoad(_realParent->fullId(), _parent->data());
+	if (Delta::HasWebxdc(_realParent)) {
+		const auto pad = st::msgPadding;
+		const auto topPad = isBubbleTop() ? pad.left() : 0;
+		const auto side = std::min(
+			kWebxdcIconSide,
+			std::max(1, std::min(width() - pad.left() - pad.right(), height() - topPad)));
+		const auto iconRect = QRect((width() - side) / 2, topPad, side, side);
+		const auto radius = side * 0.07;
+		if (const auto img = _dataMedia->image(Data::PhotoSize::Large)) {
+			const auto raw = img->original();
+			if (!raw.isNull()) {
+				auto hq = PainterHighQualityEnabler(p);
+				QPainterPath clipPath;
+				clipPath.addRoundedRect(iconRect, radius, radius);
+				p.save();
+				p.setClipPath(clipPath);
+				p.drawImage(iconRect, raw);
+				p.restore();
+			}
+		}
+		return;
+	}
 
 	const auto st = context.st;
 	const auto sti = context.imageStyle();

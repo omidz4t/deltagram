@@ -189,6 +189,8 @@ private:
 
 	void paintTopBar(Painter &p);
 	[[nodiscard]] PeerData *titleNamePeer() const;
+	[[nodiscard]] bool showStatusSkeleton(PeerData *peer) const;
+	void updateStatusSkeletonAnimation();
 	void paintStatus(
 		Painter &p,
 		int left,
@@ -278,6 +280,7 @@ private:
 	std::optional<Data::ReportInput> _chooseForReportReason;
 
 	base::Timer _onlineUpdater;
+	Ui::Animations::Basic _statusSkeletonShimmer;
 
 	rpl::event_stream<> _forwardSelection;
 	rpl::event_stream<> _sendNowSelection;

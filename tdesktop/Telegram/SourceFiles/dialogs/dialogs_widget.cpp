@@ -4915,7 +4915,7 @@ void Widget::updateControlsGeometry() {
 	auto searchMargins = QMargins();
 	const auto accountMargin = anim::interpolate(
 		0,
-		accountInset + accountSize + 2,
+		std::max(0, accountSize - 4),
 		accountProgress);
 	if (accountMargin > 0) {
 		searchMargins.setLeft(accountMargin);
