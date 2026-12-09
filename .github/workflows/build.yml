@@ -280,6 +280,10 @@ jobs:
       CCACHE_MAXSIZE: 5G
       CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
       CCACHE_PCH_EXTSUM: "true"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -290,7 +294,17 @@ jobs:
       - name: Install Homebrew dependencies
         run: |
           libs="ada-url ffmpeg@6 jpeg-xl libavif libheif minizip openal-soft openh264 openssl opus qtbase qtimageformats qtshadertools qtsvg xz"
-          brew install autoconf automake boost ccache cmake libtool ninja pkg-config python qtmultimedia zxing-cpp $libs
+          pkgs="boost ccache cmake ninja pkg-config python qtmultimedia zxing-cpp $libs"
+          installed=$(brew list --formula)
+          missing=()
+          for p in $pkgs; do
+            if ! grep -qx "$p" <<< "$installed"; then
+              missing+=("$p")
+            fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            brew install "${missing[@]}"
+          fi
           xcodebuild -version > MACOS_CACHE_KEY.txt
           brew list --versions $libs >> MACOS_CACHE_KEY.txt
           echo "MACOS_CACHE_KEY=$(shasum -a 256 MACOS_CACHE_KEY.txt | awk '{print $1}')" >> "$GITHUB_ENV"
@@ -309,6 +323,7 @@ jobs:
         if: steps.macos-libs-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          brew install autoconf automake libtool
           JOBS=$(sysctl -n hw.logicalcpu)
           cd "$LIBS_ROOT"
 
@@ -380,6 +395,7 @@ jobs:
           TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
         run: |
           set -euo pipefail
+          brew install autoconf automake libtool
           JOBS=$(sysctl -n hw.logicalcpu)
           export CMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH$(find "$LIBS_ROOT/local" -mindepth 1 -maxdepth 1 -type d -exec printf ':%s' {} +)"
           API_ARGS=(-DTDESKTOP_API_TEST=ON)
@@ -391,6 +407,8 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_OBJC_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_FLAGS="-Xclang -fno-pch-timestamp" \
             -DCMAKE_OBJCXX_FLAGS="-Xclang -fno-pch-timestamp" \
             -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON \
@@ -398,7 +416,7 @@ jobs:
             "${API_ARGS[@]}"
           # Cap parallelism at 2 on 7 GB RAM macos-15 runners to prevent clang++ PCH swap thrashing.
           cmake --build data/tdesktop-macos --target Telegram -j2
-          ccache --show-stats
+          ccache --show-stats -v
 
       - name: Save macOS ccache and prebuilt Core cache
         if: always() && steps.macos-ccache.outputs.cache-primary-key != '' && steps.macos-ccache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
@@ -409,8 +427,22 @@ jobs:
             data/prebuilt-core
           key: ${{ steps.macos-ccache.outputs.cache-primary-key }}
 
+      - name: Restore macOS deploy cache
+        id: macos-deploy-cache
+        uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: data/macos-deploy-cache
+          key: macos-deploy-v1-${{ runner.arch }}-${{ env.MACOS_CACHE_KEY }}
+
       - name: Package macOS DMG with bundled Core v2.69.0
         run: bash scripts/package-macos.sh data/tdesktop-macos
+
+      - name: Save macOS deploy cache
+        if: steps.macos-deploy-cache.outputs.cache-primary-key != '' && steps.macos-deploy-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: data/macos-deploy-cache
+          key: ${{ steps.macos-deploy-cache.outputs.cache-primary-key }}
 
       - name: Upload macOS DMG to GitHub Release
         if: needs.release.outputs.released == 'true'

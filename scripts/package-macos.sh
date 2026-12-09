@@ -55,10 +55,79 @@ APP_DST="$DIST_DIR/Deltagram.app"
 rm -rf "$APP_DST"
 cp -R "$APP_SRC" "$APP_DST"
 
-# Bundle Qt frameworks with macdeployqt
+# Bundle Qt frameworks with macdeployqt (with cached Frameworks/PlugIns fast path)
 MACDEPLOYQT="$(command -v macdeployqt || echo /opt/homebrew/opt/qtbase/bin/macdeployqt)"
-if [[ -x "$MACDEPLOYQT" ]]; then
+DEPLOY_CACHE_DIR="${MACOS_DEPLOY_CACHE_DIR:-$ROOT/data/macos-deploy-cache}"
+MAIN_BIN="$APP_DST/Contents/MacOS/Telegram"
+USED_DEPLOY_CACHE=0
+
+if [[ -f "$DEPLOY_CACHE_DIR/.ready" && -d "$DEPLOY_CACHE_DIR/Frameworks" && -d "$DEPLOY_CACHE_DIR/PlugIns" ]]; then
+  echo "Trying cached macdeployqt Frameworks/PlugIns from $DEPLOY_CACHE_DIR..."
+  rm -rf "$APP_DST/Contents/Frameworks" "$APP_DST/Contents/PlugIns"
+  cp -R "$DEPLOY_CACHE_DIR/Frameworks" "$APP_DST/Contents/Frameworks"
+  cp -R "$DEPLOY_CACHE_DIR/PlugIns" "$APP_DST/Contents/PlugIns"
+  if [[ -f "$DEPLOY_CACHE_DIR/qt.conf" ]]; then
+    mkdir -p "$APP_DST/Contents/Resources"
+    cp -f "$DEPLOY_CACHE_DIR/qt.conf" "$APP_DST/Contents/Resources/qt.conf"
+  fi
+  if python3 - "$MAIN_BIN" "$APP_DST/Contents/Frameworks" <<'PY'
+import os, re, subprocess, sys
+
+main_bin, fw_dir = sys.argv[1], sys.argv[2]
+out = subprocess.check_output(["otool", "-L", main_bin], text=True)
+changes = []
+for line in out.splitlines()[1:]:
+    dep = line.strip().split(" (", 1)[0].strip()
+    if not (dep.startswith("/opt/homebrew/") or dep.startswith("/usr/local/")):
+        continue
+    m = re.search(r"([^/]+\.framework/.+)$", dep)
+    if m:
+        rel = m.group(1)
+    else:
+        rel = os.path.basename(dep)
+    target = os.path.join(fw_dir, rel)
+    if not os.path.exists(target):
+        print(f"Cached Frameworks missing dependency: {rel} (from {dep})")
+        sys.exit(1)
+    changes.extend(["-change", dep, f"@executable_path/../Frameworks/{rel}"])
+
+if changes:
+    subprocess.check_call(["install_name_tool", *changes, main_bin])
+
+# Verify no Homebrew/local paths remain on main binary
+verify = subprocess.check_output(["otool", "-L", main_bin], text=True)
+for line in verify.splitlines()[1:]:
+    dep = line.strip().split(" (", 1)[0].strip()
+    if dep.startswith("/opt/homebrew/") or dep.startswith("/usr/local/"):
+        print(f"Unresolved dependency after rewrite: {dep}")
+        sys.exit(1)
+print(f"Fast-deployed {len(changes) // 3} dylib/framework links from cache.")
+PY
+  then
+    USED_DEPLOY_CACHE=1
+  else
+    echo "Cached macdeployqt bundle incomplete; falling back to full macdeployqt."
+    rm -rf "$APP_DST/Contents/Frameworks" "$APP_DST/Contents/PlugIns"
+  fi
+fi
+
+if [[ "$USED_DEPLOY_CACHE" -eq 0 && -x "$MACDEPLOYQT" ]]; then
+  echo "Running full macdeployqt..."
   "$MACDEPLOYQT" "$APP_DST" -no-strip || true
+  if [[ -d "$APP_DST/Contents/Frameworks" && -d "$APP_DST/Contents/PlugIns" ]]; then
+    # Pre-sign frameworks/plugins so cached bundles pass strict verification quickly
+    find "$APP_DST/Contents/Frameworks" "$APP_DST/Contents/PlugIns" \
+      \( -name '*.dylib' -o -name '*.framework' \) -maxdepth 4 -print0 \
+      | xargs -0 -P 4 -n 1 codesign --force --sign - 2>/dev/null || true
+    rm -rf "$DEPLOY_CACHE_DIR"
+    mkdir -p "$DEPLOY_CACHE_DIR"
+    cp -R "$APP_DST/Contents/Frameworks" "$DEPLOY_CACHE_DIR/Frameworks"
+    cp -R "$APP_DST/Contents/PlugIns" "$DEPLOY_CACHE_DIR/PlugIns"
+    if [[ -f "$APP_DST/Contents/Resources/qt.conf" ]]; then
+      cp -f "$APP_DST/Contents/Resources/qt.conf" "$DEPLOY_CACHE_DIR/qt.conf"
+    fi
+    touch "$DEPLOY_CACHE_DIR/.ready"
+  fi
 fi
 
 # Bundle Core RPC binary next to the main executable
@@ -97,7 +166,13 @@ if [[ -f "$PLIST" ]]; then
 fi
 
 # Ad-hoc sign so Apple Silicon macOS executes the bundle cleanly
-codesign --force --deep --sign - "$APP_DST"
+codesign --force --sign - "$APP_DST/Contents/MacOS/deltachat-rpc-server"
+codesign --force --sign - "$MAIN_BIN"
+codesign --force --sign - "$APP_DST"
+if ! codesign --verify --deep --strict "$APP_DST" >/dev/null 2>&1; then
+  echo "Fast signature verification needed full deep sign; running codesign --deep..."
+  codesign --force --deep --sign - "$APP_DST"
+fi
 
 # 3. Create compressed DMG + SHA-256
 DMG_STAGE="$(mktemp -d)"
