@@ -32,6 +32,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_peer_values.h"
 #include "data/data_premium_limits.h"
 #include "data/data_unread_value.h"
+#include "dialogs/dialogs_loading_skeleton.h"
 #include "lang/lang_keys.h"
 #include "ui/filter_icons.h"
 #include "ui/unread_badge.h"
@@ -208,6 +209,13 @@ FiltersMenu::FiltersMenu(
 		}
 	});
 	setup();
+	if (!Delta::UsesCoreBackend(&_session->session())) {
+		Dialogs::SetupFiltersLoadingSkeleton(
+			&_outer,
+			&_session->session(),
+			buttonStyle(),
+			_scroll.geometryValue());
+	}
 }
 
 FiltersMenu::~FiltersMenu() = default;

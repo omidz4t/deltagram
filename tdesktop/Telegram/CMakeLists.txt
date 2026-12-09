@@ -852,6 +852,8 @@ PRIVATE
     dialogs/dialogs_inner_widget_accessibility.h
     dialogs/dialogs_key.cpp
     dialogs/dialogs_key.h
+    dialogs/dialogs_loading_skeleton.cpp
+    dialogs/dialogs_loading_skeleton.h
     dialogs/dialogs_list.cpp
     dialogs/dialogs_list.h
     dialogs/dialogs_main_list.cpp

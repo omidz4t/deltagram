@@ -43,7 +43,10 @@ using namespace gi::repository;
 }
 
 [[nodiscard]] QImage DeltaTrayImage(int size) {
-	const auto &logo = Window::LogoNoMargin();
+	static const auto kTrayLogo = QImage(u":/gui/art/tray_icon_256.png"_q);
+	const auto &logo = !kTrayLogo.isNull()
+		? kTrayLogo
+		: Window::LogoNoMargin();
 	if (!logo.isNull()) {
 		return logo.scaled(
 			size,

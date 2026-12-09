@@ -183,6 +183,8 @@ public:
 		PeerId pressedSublistPeerId = {});
 	bool processKeyDispatch(QKeyEvent *e);
 
+	[[nodiscard]] int pinnedRowsBottom() const;
+	[[nodiscard]] bool hasCustomHeightRows(int top, int bottom) const;
 	void scrollToEntry(const RowDescriptor &entry);
 
 	[[nodiscard]] Data::Folder *shownFolder() const;

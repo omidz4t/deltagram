@@ -1903,11 +1903,14 @@ public:
 			}
 		});
 		call(
-			u"get_config"_q,
-			{ _accountId, u"configured_addr"_q },
+			u"list_transports"_q,
+			{ _accountId },
 			[=](QJsonObject reply) {
 				if (!guard.expired() && !HasError(reply)) {
-					GlobalSelfAddress = reply.value(u"result"_q).toString();
+					const auto transports = reply.value(u"result"_q).toArray();
+					GlobalSelfAddress = transports.isEmpty()
+						? QString()
+						: transports.first().toObject().value(u"addr"_q).toString();
 				}
 			});
 		ensureSelfChat();
@@ -2919,6 +2922,7 @@ public:
 	}
 
 	void resetAccountView() {
+		_session->api().setInitialDialogs(ApiWrap::InitialDialogs::Waiting);
 		Core::App().notifications().resetSession(_session);
 		Core::App().closeMediaView();
 		Media::Player::instance()->resetForAccountChange();
@@ -3096,9 +3100,13 @@ public:
 				if (HasError(reply)) self->error = ErrorText(reply);
 				finish();
 			});
-			call(u"get_config"_q, { accountId, u"configured_addr"_q }, [=](QJsonObject reply) {
-				if (HasError(reply)) self->error = ErrorText(reply);
-				else GlobalSelfAddress = reply.value(u"result"_q).toString();
+			call(u"list_transports"_q, { accountId }, [=](QJsonObject reply) {
+				if (!HasError(reply)) {
+					const auto transports = reply.value(u"result"_q).toArray();
+					GlobalSelfAddress = transports.isEmpty()
+						? QString()
+						: transports.first().toObject().value(u"addr"_q).toString();
+				}
 				finish();
 			});
 			call(
@@ -5089,6 +5097,8 @@ private:
 			if (--fetch->remaining != 0 || fetch->failed) {
 				if (fetch->remaining == 0) {
 					_fullLoadInFlight = false;
+					_session->api().setInitialDialogs(
+						ApiWrap::InitialDialogs::FirstPage);
 				}
 				return;
 			}
@@ -5113,6 +5123,8 @@ private:
 			if (combined.isEmpty()) {
 				_fullLoadInFlight = false;
 				applyItems(combined, QJsonObject(), archivedSet, revision, false);
+				_session->api().setInitialDialogs(
+					ApiWrap::InitialDialogs::FirstPage);
 				return;
 			}
 			_archivedChats = archivedSet;
@@ -5151,11 +5163,15 @@ private:
 							|| HasError(items)) {
 							if (epoch == _dialogsEpoch && revision == _dialogsRevision) {
 								_fullLoadInFlight = false;
+								_session->api().setInitialDialogs(
+									ApiWrap::InitialDialogs::FirstPage);
 							}
 							return;
 						}
 						if (!items.value(u"result"_q).isObject()) {
 							_fullLoadInFlight = false;
+							_session->api().setInitialDialogs(
+								ApiWrap::InitialDialogs::FirstPage);
 							return;
 						}
 						applyItems(
@@ -5167,6 +5183,8 @@ private:
 							isLast ? loader->allIds : QJsonArray());
 						if (isFirst) {
 							_dialogsLoaded = true;
+							_session->api().setInitialDialogs(
+								ApiWrap::InitialDialogs::FirstPage);
 						}
 						if (isLast) {
 							_fullLoadInFlight = false;

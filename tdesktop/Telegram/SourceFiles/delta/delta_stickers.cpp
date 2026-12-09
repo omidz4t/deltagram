@@ -696,7 +696,9 @@ struct StickerPickerWidget::Impl {
 			footer->setPacks(visiblePacks);
 		}
 		relayout(layoutWidth > 0 ? layoutWidth : std::max(owner->width(), 320));
-		owner->resize(owner->width(), contentHeight);
+		owner->resize(
+			owner->width(),
+			std::max(contentHeight, owner->minimalHeight()));
 		owner->update();
 	}
 
@@ -749,7 +751,11 @@ struct StickerPickerWidget::Impl {
 			}
 			y += 6;
 		}
-		contentHeight = std::max(y + 12, searchH + 220);
+		contentHeight = std::max({
+			y + 12,
+			searchH + 220,
+			owner ? owner->minimalHeight() : 0,
+		});
 	}
 
 	const QPixmap &staticPixmapFor(const QString &path, int targetPx) {

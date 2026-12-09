@@ -368,11 +368,11 @@ jobs:
           path: |
             data/ccache-macos
             data/prebuilt-core
-          key: macos-compile-v2-${{ runner.arch }}-${{ env.MACOS_CACHE_KEY }}-${{ needs.release.outputs.sha }}
+          key: macos-compile-v3-${{ runner.arch }}-${{ env.MACOS_CACHE_KEY }}-${{ needs.release.outputs.sha }}
           restore-keys: |
+            macos-compile-v3-${{ runner.arch }}-${{ env.MACOS_CACHE_KEY }}-
+            macos-compile-v3-${{ runner.arch }}-
             macos-compile-v2-${{ runner.arch }}-${{ env.MACOS_CACHE_KEY }}-
-            macos-compile-v2-${{ runner.arch }}-
-            macos-compile-v1-${{ runner.arch }}-${{ env.MACOS_CACHE_KEY }}-
 
       - name: Compile Deltagram for macOS arm64
         env:
@@ -391,6 +391,8 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_FLAGS="-Xclang -fno-pch-timestamp" \
+            -DCMAKE_OBJCXX_FLAGS="-Xclang -fno-pch-timestamp" \
             -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON \
             -DDESKTOP_APP_DISABLE_CRASH_REPORTS=ON \
             "${API_ARGS[@]}"

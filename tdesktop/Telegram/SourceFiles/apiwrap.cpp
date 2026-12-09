@@ -1026,6 +1026,9 @@ void ApiWrap::requestMoreDialogs(Data::Folder *folder) {
 		}
 		requestMoreDialogsIfNeeded();
 		_session->data().chatsListChanged(folder);
+		if (!folder && firstLoad) {
+			_initialDialogs = InitialDialogs::FirstPage;
+		}
 	}).fail([=] {
 		dialogsLoadState(folder)->requestId = 0;
 	}).send();
@@ -1187,6 +1190,11 @@ mtpRequestId ApiWrap::sendPinnedDialogsRequest(
 				data.vdialogs().v);
 			_session->data().chatsListChanged(folder);
 			_session->data().notifyPinnedDialogsOrderUpdated();
+			if (!folder
+				&& _initialDialogs.current() == InitialDialogs::Waiting
+				&& !data.vdialogs().v.isEmpty()) {
+				_initialDialogs = InitialDialogs::Pinned;
+			}
 		});
 	}).fail([=] {
 		finish();

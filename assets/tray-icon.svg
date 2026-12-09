@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="240 240 544 544" width="512" height="512" fill="none">
+  <defs>
+    <!-- Blue bubble outer rim gradient -->
+    <linearGradient id="bubble-rim" x1="390" y1="256" x2="634" y2="767" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38aef6"/>
+      <stop offset="48%" stop-color="#2380df"/>
+      <stop offset="100%" stop-color="#1652b8"/>
+    </linearGradient>
+
+    <!-- Blue bubble interior gradient -->
+    <linearGradient id="bubble-body" x1="390" y1="268" x2="634" y2="754" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3db5f2"/>
+      <stop offset="50%" stop-color="#2c90ec"/>
+      <stop offset="100%" stop-color="#185fda"/>
+    </linearGradient>
+
+    <!-- Full-perimeter glossy inner bevel glow -->
+    <linearGradient id="bubble-glow-ring" x1="400" y1="264" x2="600" y2="756" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9ceeff" stop-opacity="0.78"/>
+      <stop offset="45%" stop-color="#5bc8fa" stop-opacity="0.48"/>
+      <stop offset="78%" stop-color="#38a2ee" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#38a2ee" stop-opacity="0.44"/>
+    </linearGradient>
+
+    <!-- Tight bright white-cyan top crown specular highlight -->
+    <radialGradient id="bubble-glow-crown" cx="500" cy="252" r="185" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d8faff" stop-opacity="0.98"/>
+      <stop offset="52%" stop-color="#96e8ff" stop-opacity="0.56"/>
+      <stop offset="100%" stop-color="#38aef6" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- White Delta triangle body gradient -->
+    <linearGradient id="tri-fill" x1="512" y1="358" x2="512" y2="633" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="45%" stop-color="#f3f7fa"/>
+      <stop offset="82%" stop-color="#e8f0f6"/>
+      <stop offset="100%" stop-color="#dfe9f1"/>
+    </linearGradient>
+
+    <!-- White Delta triangle bottom 3D bevel gradient -->
+    <linearGradient id="tri-bevel" x1="512" y1="360" x2="512" y2="635" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d8e5ee"/>
+      <stop offset="50%" stop-color="#c2d6e4"/>
+      <stop offset="100%" stop-color="#a9c2d5"/>
+    </linearGradient>
+
+    <!-- Bubble outer & inner inset paths (exact center 512.0, 511.5, R=256 / 244) -->
+    <path id="bubble-outer-path" d="M 628.5 739.5 A 256 256 0 1 1 712.1 671.2 C 716.5 702 732 730 750.5 750 C 754.5 756 750 767.5 735 767.5 C 699 768.5 662 758.5 628.5 739.5 Z"/>
+    <path id="bubble-inner-path" d="M 623.5 728 A 244 244 0 1 1 702 664.7 C 706.5 694 721 721 737 739.5 C 741.5 745.5 737.5 755.5 724 755.5 C 691 756.5 655 746.5 623.5 728 Z"/>
+
+    <clipPath id="clip-bubble-inner">
+      <use href="#bubble-inner-path"/>
+    </clipPath>
+
+    <!-- White Delta triangle centerline path -->
+    <path id="tri-path" d="M 512 379.5 L 646.1 611.75 L 377.9 611.75 Z"/>
+
+    <mask id="tri-mask" maskUnits="userSpaceOnUse" x="340" y="340" width="344" height="320">
+      <use href="#tri-path" stroke="#ffffff" stroke-width="42" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+    </mask>
+
+    <!-- Inner glossy glow blurs for blue bubble -->
+    <filter id="glow-blur-wide" x="200" y="200" width="624" height="624" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="11"/>
+    </filter>
+    <filter id="glow-blur-tight" x="200" y="200" width="624" height="624" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="2.8"/>
+    </filter>
+
+    <!-- Soft blur for triangle inner bevel -->
+    <filter id="tri-bevel-blur" x="340" y="340" width="344" height="320" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="2.5"/>
+    </filter>
+
+    <!-- Drop shadow under white Delta triangle -->
+    <filter id="tri-shadow" x="280" y="300" width="464" height="410" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#083078" flood-opacity="0.44"/>
+    </filter>
+  </defs>
+
+  <!-- 1. Blue Speech Bubble on transparent background -->
+  <use href="#bubble-outer-path" fill="url(#bubble-rim)"/>
+  <use href="#bubble-inner-path" fill="url(#bubble-body)"/>
+
+  <g clip-path="url(#clip-bubble-inner)">
+    <!-- Soft inner cushion glow -->
+    <use href="#bubble-inner-path" stroke="url(#bubble-glow-ring)" stroke-width="20" fill="none" filter="url(#glow-blur-wide)"/>
+    <!-- Bright white-cyan top crown specular highlight -->
+    <use href="#bubble-inner-path" stroke="url(#bubble-glow-crown)" stroke-width="24" fill="none" filter="url(#glow-blur-wide)"/>
+    <!-- Crisp glossy inner rim line -->
+    <use href="#bubble-inner-path" stroke="url(#bubble-glow-ring)" stroke-width="4.5" fill="none" filter="url(#glow-blur-tight)"/>
+    <use href="#bubble-inner-path" stroke="url(#bubble-glow-crown)" stroke-width="6" fill="none" filter="url(#glow-blur-tight)"/>
+  </g>
+
+  <!-- 2. White Delta Triangle (shadow + masked 3D bevel + bright face) -->
+  <g filter="url(#tri-shadow)">
+    <g mask="url(#tri-mask)">
+      <use href="#tri-path" stroke="url(#tri-bevel)" stroke-width="44" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+      <use href="#tri-path" transform="translate(0, -5.5)" stroke="url(#tri-fill)" stroke-width="40" stroke-linejoin="round" stroke-linecap="round" fill="none" filter="url(#tri-bevel-blur)"/>
+    </g>
+  </g>
+</svg>
