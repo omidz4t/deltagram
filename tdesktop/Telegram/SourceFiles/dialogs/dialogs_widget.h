@@ -346,10 +346,10 @@ private:
 		object_ptr<Ui::AbstractButton> under;
 	} _mainMenu;
 	object_ptr<Ui::IconButton> _searchForNarrowLayout;
+	object_ptr<Ui::InputField> _search;
 	object_ptr<Ui::AbstractButton> _accountButton = { nullptr };
 	Ui::Animations::Simple _accountButtonAnimation;
 	bool _accountButtonShown = true;
-	object_ptr<Ui::InputField> _search;
 	object_ptr<Ui::IconButton> _qrButton = { nullptr };
 	object_ptr<Ui::FadeWrapScaled<Ui::IconButton>> _chooseFromUser;
 	object_ptr<Ui::FadeWrapScaled<Ui::IconButton>> _jumpToDate;

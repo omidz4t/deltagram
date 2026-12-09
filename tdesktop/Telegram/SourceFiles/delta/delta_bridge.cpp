@@ -3,6 +3,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 */
 #include "delta/core_accounts_path.h"
 #include "delta/delta_bridge.h"
+#include "delta/delta_theme.h"
 #include "delta/delta_webxdc.h"
 #include "delta/compose_queue_sender.h"
 #include "delta/profile_activity.h"
@@ -1139,6 +1140,11 @@ public:
 	, _accountId(accountId)
 	, _selfName(selfName) {
 		GlobalBridge = this;
+		crl::on_main([guard = _alive, id = _accountId] {
+			if (!guard.expired()) {
+				SyncProfileTheme(CoreProfileThemeKey(id));
+			}
+		});
 		_backups = std::make_unique<BackupTransfers>(_rpc);
 		_permissions = std::make_unique<ChatSendPermissions>(
 			[rpc = _rpc](QString method, QJsonArray params, DeltaRpc::Callback done) {
@@ -3205,6 +3211,7 @@ public:
 			}
 			resetAccountView();
 			_accountId = accountId;
+			SyncProfileTheme(CoreProfileThemeKey(_accountId));
 			ProfileActivityRevision = ProfileActivityRevision.current() + 1;
 			GlobalSelfAddress.clear();
 			_connectivity = 0;
@@ -4414,7 +4421,17 @@ private:
 								if (one.value(u"kind"_q).toString() != u"message"_q) {
 									continue;
 								}
-								messages.push_back(MessageFromJson(userId, one));
+								const auto built = MessageFromJson(userId, one);
+								if (built.type() == mtpc_message) {
+									if (const auto existing = _session->data().message(
+											peerFromUser(UserId(userId)),
+											MsgId(msgId))) {
+										_session->data().updateExistingMessage(
+											built.c_message());
+										ApplyMessageData(existing);
+									}
+								}
+								messages.push_back(built);
 								if (!one.value(u"isInfo"_q).toBool()
 									&& (isOutBroadcast
 										|| (one.value(u"fromId"_q).toInt() == 1
@@ -5909,6 +5926,10 @@ qint64 MessageMediaId(int messageId) {
 
 bool Active() {
 	return GlobalBridge != nullptr;
+}
+
+int ActiveAccountId() {
+	return GlobalBridge ? GlobalBridge->_accountId : 0;
 }
 
 void ListBlockedContacts(Fn<void(std::vector<BlockedContact>, QString)> done) {

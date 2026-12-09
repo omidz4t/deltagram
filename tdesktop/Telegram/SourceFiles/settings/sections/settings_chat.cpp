@@ -57,6 +57,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_keys.h"
 #include "lottie/lottie_icon.h"
 #include "export/export_manager.h"
+#include "delta/delta_theme.h"
 #include "window/themes/window_theme.h"
 #include "window/themes/window_themes_embedded.h"
 #include "window/themes/window_theme_editor_box.h"
@@ -2466,6 +2467,22 @@ void SetupDefaultThemes(
 				st::settingsCheckbox)),
 		st::settingsCheckboxPadding);
 	systemAccentWrap->setDuration(0);
+
+	const auto shareTheme = container->add(
+		object_ptr<Ui::Checkbox>(
+			container,
+			u"Apply theme to all profiles"_q,
+			Delta::ShareThemeAcrossProfiles(),
+			st::settingsCheckbox),
+		st::settingsCheckboxPadding);
+	shareTheme->checkedChanges() | rpl::on_next([=](bool checked) {
+		Delta::SetShareThemeAcrossProfiles(checked);
+	}, shareTheme->lifetime());
+	Delta::ShareThemeAcrossProfilesChanges() | rpl::on_next([=](bool share) {
+		if (shareTheme->checked() != share) {
+			shareTheme->setChecked(share);
+		}
+	}, shareTheme->lifetime());
 
 	const auto chosen = [] {
 		const auto &object = Background()->themeObject();

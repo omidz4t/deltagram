@@ -645,6 +645,7 @@ TabbedSearch::TabbedSearch(
 : _st(st)
 , _search(parent, std::move(descriptor)) {
 	_search.move(_st.searchMargin.left(), _st.searchMargin.top());
+	_search.show();
 
 	parent->widthValue(
 	) | rpl::on_next([=](int width) {

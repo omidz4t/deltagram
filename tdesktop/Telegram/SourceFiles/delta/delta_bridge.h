@@ -66,6 +66,7 @@ void StartSession(
 	const QString &displayName);
 
 [[nodiscard]] bool Active();
+[[nodiscard]] int ActiveAccountId();
 [[nodiscard]] int AccountGeneration();
 [[nodiscard]] std::function<bool()> CaptureAccountGuard();
 [[nodiscard]] rpl::producer<int> AccountViewResets();

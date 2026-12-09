@@ -277,12 +277,23 @@ protected:
 		if (r.isEmpty()) {
 			return;
 		}
+		if (const auto parent = parentWidget()) {
+			const auto pr = QRectF(
+				-x(),
+				-y(),
+				parent->width(),
+				parent->height());
+			const auto pillRadius = pr.height() / 2.;
+			QPainterPath pillClip;
+			pillClip.addRoundedRect(pr, pillRadius, pillRadius);
+			p.setClipPath(pillClip);
+		}
 		const auto user = _session->user();
 
 		QPainterPath clip;
 		clip.addEllipse(QRectF(r));
 		p.save();
-		p.setClipPath(clip);
+		p.setClipPath(clip, Qt::IntersectClip);
 		if (const auto cloud = user->userpicCloudImage(_userpic);
 			cloud && !cloud->isNull()) {
 			const auto ratio = style::DevicePixelRatio();
@@ -512,8 +523,8 @@ Widget::Widget(
 	.under = object_ptr<MenuUnderButton>(_searchControls),
 })
 , _searchForNarrowLayout(_searchControls, st::dialogsSearchForNarrowFilters)
-, _accountButton(object_ptr<AccountRectButton>(_searchControls, &controller->session()))
 , _search(_searchControls, st::dialogsFilter, tr::lng_dlg_filter())
+, _accountButton(object_ptr<AccountRectButton>(_search, &controller->session()))
 , _qrButton(_searchControls, st::infoTopBarQr)
 , _chooseFromUser(
 	_searchControls,
@@ -4923,8 +4934,8 @@ void Widget::updateControlsGeometry() {
 		Qt::WA_TransparentForMouseEvents,
 		!_accountButtonShown);
 	_accountButton->setGeometryToLeft(
-		filterLeft + accountInset + accountSlideOffset,
-		filterTop + accountInset,
+		accountInset + accountSlideOffset,
+		accountInset,
 		accountSize,
 		accountSize);
 	_accountButton->setVisible(accountProgress > 0.01);

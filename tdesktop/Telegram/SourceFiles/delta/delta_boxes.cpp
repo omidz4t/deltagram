@@ -2385,10 +2385,37 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 			style::al_top);
 		status->setSelectable(true);
 		const auto fieldWrap = box->addRow(
-			object_ptr<Ui::SlideWrap<Ui::InputField>>(box,
-				object_ptr<Ui::InputField>(box, st::defaultInputField,
-					rpl::single(u"Paste an invite code"_q))));
-		const auto field = fieldWrap->entity();
+			object_ptr<Ui::SlideWrap<Ui::RpWidget>>(box,
+				object_ptr<Ui::RpWidget>(box)));
+		const auto fieldRow = fieldWrap->entity();
+		const auto field = Ui::CreateChild<Ui::InputField>(
+			fieldRow,
+			st::defaultInputField,
+			rpl::single(u"Paste an invite code"_q));
+		const auto pasteImage = Ui::CreateChild<Ui::RoundButton>(
+			fieldRow,
+			rpl::single(u"Paste"_q),
+			st::defaultLightButton);
+		const auto layoutFieldRow = [=] {
+			const auto w = fieldRow->width();
+			if (w <= 0) {
+				return;
+			}
+			const auto gap = 8;
+			const auto btnW = pasteImage->width();
+			const auto fieldW = std::max(60, w - btnW - gap);
+			field->resizeToWidth(fieldW);
+			const auto rowH = std::max(field->height(), pasteImage->height());
+			fieldRow->resize(w, rowH);
+			field->moveToLeft(0, rowH - field->height());
+			pasteImage->moveToRight(0, rowH - pasteImage->height());
+		};
+		fieldRow->widthValue() | rpl::on_next([=](int) {
+			layoutFieldRow();
+		}, fieldRow->lifetime());
+		field->heightValue() | rpl::on_next([=](int) {
+			layoutFieldRow();
+		}, field->lifetime());
 
 		const auto kMaxCanvasHeight = 280;
 		const auto kMinCameraHeight = 140;
@@ -2456,19 +2483,13 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 		const auto caption = canvas->lifetime().make_state<QString>(u"Loading…"_q);
 		const auto actionsWrap = box->addRow(
 			object_ptr<Ui::SlideWrap<Ui::FixedHeightWidget>>(box,
-				object_ptr<Ui::FixedHeightWidget>(box, 96)),
+				object_ptr<Ui::FixedHeightWidget>(box, 48)),
 			style::margins());
 		const auto actions = actionsWrap->entity();
-		const auto useCamera = Ui::CreateChild<Ui::SettingsButton>(actions,
-			rpl::single(u"Use camera"_q), st::settingsButtonNoIcon);
 		const auto openImage = Ui::CreateChild<Ui::SettingsButton>(actions,
 			rpl::single(u"Open QR image"_q), st::settingsButtonNoIcon);
-		const auto pasteImage = Ui::CreateChild<Ui::SettingsButton>(actions,
-			rpl::single(u"Paste QR"_q), st::settingsButtonNoIcon);
 		actions->widthValue() | rpl::on_next([=](int width) {
-			useCamera->setGeometry(0, 0, width, 48);
-			openImage->setGeometry(0, 48, width / 2, 48);
-			pasteImage->setGeometry(width / 2, 48, width - width / 2, 48);
+			openImage->setGeometry(0, 0, width, 48);
 		}, actions->lifetime());
 		const auto capture = new QMediaCaptureSession(box);
 		const auto camera = new QCamera(capture);
@@ -2553,7 +2574,6 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 			cameraTimeout->start();
 			camera->start();
 		};
-		useCamera->setClickedCallback(startCamera);
 		openImage->setClickedCallback([=] {
 			cameraTimeout->stop();
 			camera->stop();

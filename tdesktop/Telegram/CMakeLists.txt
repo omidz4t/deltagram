@@ -1485,6 +1485,8 @@ PRIVATE
     delta/delta_boxes.h
     delta/delta_gif.cpp
     delta/delta_gif.h
+    delta/delta_theme.cpp
+    delta/delta_theme.h
     delta/delta_stickers.cpp
     delta/delta_stickers.h
     delta/delta_updater.cpp
