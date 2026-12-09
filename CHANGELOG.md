@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: 30f77e1e34f6e1f78351f9af6ae4ac48fde0aeb9 -->
+<!-- release-commit: 920d9b7e7e00f22d3aac45f13143c004650830c9 -->
+
+## 0.5.3 (2026-12-09)
+
+### Bug Fixes
+- **ci**: pass release SHA for Linux provenance and add qtmultimedia/zxing-cpp on macOS ([920d9b7](https://github.com/omidz4t/deltagram/commit/920d9b7e7e00f22d3aac45f13143c004650830c9))
 
 ## 0.5.2 (2026-12-09)
 

@@ -1,3 +1,7 @@
+0.5.3 (09.12.26)
+
+- ci: pass release SHA for Linux provenance and add qtmultimedia/zxing-cpp on macOS
+
 0.5.2 (09.12.26)
 
 - ci: build and cache tlottie for macOS arm64
