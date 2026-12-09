@@ -6332,6 +6332,13 @@ void ApplyMessageData(not_null<HistoryItem*> item) {
 		SenderContacts.insert(peerId, contact);
 		const auto user = item->history()->owner().user(UserId(peerId));
 		user->setName(contact.name, QString(), QString(), QString());
+		const auto photo = MakeProfilePhoto(contact.avatar);
+		const auto photoId = (photo.type() == mtpc_userProfilePhoto)
+			? PhotoId(photo.c_userProfilePhoto().vphoto_id().v)
+			: PhotoId(0);
+		if (photoId ? (user->userpicPhotoId() != photoId) : user->hasUserpic()) {
+			user->setPhoto(photo);
+		}
 		item->setBackendSender(user);
 	}
 	const auto quote = data.value(u"quote"_q).toObject();

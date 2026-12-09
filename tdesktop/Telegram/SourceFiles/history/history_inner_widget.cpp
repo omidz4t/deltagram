@@ -1040,6 +1040,9 @@ void HistoryInner::enumerateItemsInHistory(History *history, int historytop, Met
 }
 
 bool HistoryInner::canHaveFromUserpics() const {
+	if (Delta::OwnsSession(&session())) {
+		return _isChatWide || !_removeFromUserpics;
+	}
 	if (_peer->isUser()
 		&& !_peer->isSelf()
 		&& !_peer->isRepliesChat()

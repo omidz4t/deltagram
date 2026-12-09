@@ -1,20 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="240 240 544 544" width="1024" height="1024" fill="none">
   <defs>
-    <!-- Outer squircle bezel gradient -->
-    <linearGradient id="sq-rim" x1="310" y1="163" x2="714" y2="861" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#6d7b8e"/>
-      <stop offset="35%" stop-color="#536073"/>
-      <stop offset="72%" stop-color="#303848"/>
-      <stop offset="100%" stop-color="#272e3e"/>
-    </linearGradient>
-
-    <!-- Main squircle body gradient -->
-    <linearGradient id="sq-body" x1="310" y1="168" x2="714" y2="855" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#3f4b5e"/>
-      <stop offset="50%" stop-color="#2c3647"/>
-      <stop offset="100%" stop-color="#19202e"/>
-    </linearGradient>
-
     <!-- Blue bubble outer rim gradient -->
     <linearGradient id="bubble-rim" x1="390" y1="256" x2="634" y2="767" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#38aef6"/>
@@ -59,14 +44,6 @@
       <stop offset="100%" stop-color="#a9c2d5"/>
     </linearGradient>
 
-    <!-- Squircle paths (exact center 512.0, bounds 163.15..860.85) -->
-    <path id="sq-outer-path" d="M 349.15 163.15 L 674.85 163.15 C 731.85 163.15 778.95 169.05 816.95 207.05 C 854.95 245.05 860.85 292.15 860.85 349.15 L 860.85 674.85 C 860.85 731.85 854.95 778.95 816.95 816.95 C 778.95 854.95 731.85 860.85 674.85 860.85 L 349.15 860.85 C 292.15 860.85 245.05 854.95 207.05 816.95 C 169.05 778.95 163.15 731.85 163.15 674.85 L 163.15 349.15 C 163.15 292.15 169.05 245.05 207.05 207.05 C 245.05 169.05 292.15 163.15 349.15 163.15 Z"/>
-    <path id="sq-inner-path" d="M 353.5 168.8 L 670.5 168.8 C 726.5 168.8 773 174.8 810 211.8 C 847 248.8 855.2 295.5 855.2 353.5 L 855.2 670.5 C 855.2 726.5 847 773 810 810 C 773 847 726.5 855.2 670.5 855.2 L 353.5 855.2 C 295.5 855.2 248.8 847 211.8 810 C 174.8 773 168.8 726.5 168.8 670.5 L 168.8 353.5 C 168.8 295.5 174.8 248.8 211.8 211.8 C 248.8 174.8 295.5 168.8 353.5 168.8 Z"/>
-
-    <clipPath id="clip-sq-body">
-      <use href="#sq-inner-path"/>
-    </clipPath>
-
     <!-- Bubble outer & inner inset paths (exact center 512.0, 511.5, R=256 / 244) -->
     <path id="bubble-outer-path" d="M 628.5 739.5 A 256 256 0 1 1 712.1 671.2 C 716.5 702 732 730 750.5 750 C 754.5 756 750 767.5 735 767.5 C 699 768.5 662 758.5 628.5 739.5 Z"/>
     <path id="bubble-inner-path" d="M 623.5 728 A 244 244 0 1 1 702 664.7 C 706.5 694 721 721 737 739.5 C 741.5 745.5 737.5 755.5 724 755.5 C 691 756.5 655 746.5 623.5 728 Z"/>
@@ -81,11 +58,6 @@
     <mask id="tri-mask" maskUnits="userSpaceOnUse" x="340" y="340" width="344" height="320">
       <use href="#tri-path" stroke="#ffffff" stroke-width="42" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
     </mask>
-
-    <!-- Drop shadow under blue bubble -->
-    <filter id="bubble-shadow" x="180" y="180" width="664" height="680" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="2" dy="16" stdDeviation="16" flood-color="#040b18" flood-opacity="0.72"/>
-    </filter>
 
     <!-- Inner glossy glow blurs for blue bubble -->
     <filter id="glow-blur-wide" x="200" y="200" width="624" height="624" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
@@ -106,35 +78,24 @@
     </filter>
   </defs>
 
-  <!-- 1. Outer Dark Squircle (bevel rim + body) -->
-  <use href="#sq-outer-path" fill="url(#sq-rim)"/>
-  <use href="#sq-inner-path" fill="url(#sq-body)"/>
+  <!-- 1. Blue Speech Bubble on transparent background -->
+  <use href="#bubble-outer-path" fill="url(#bubble-rim)"/>
+  <use href="#bubble-inner-path" fill="url(#bubble-body)"/>
 
-  <!-- 2. Blue Speech Bubble (shadow + outer rim + inset body + glossy inner bevel) -->
-  <g clip-path="url(#clip-sq-body)">
-    <g filter="url(#bubble-shadow)">
-      <use href="#bubble-outer-path" fill="url(#bubble-rim)"/>
-    </g>
-
-    <use href="#bubble-inner-path" fill="url(#bubble-body)"/>
-
-    <g clip-path="url(#clip-bubble-inner)">
-      <!-- Soft inner cushion glow -->
-      <use href="#bubble-inner-path" stroke="url(#bubble-glow-ring)" stroke-width="20" fill="none" filter="url(#glow-blur-wide)"/>
-      <!-- Bright white-cyan top crown specular highlight -->
-      <use href="#bubble-inner-path" stroke="url(#bubble-glow-crown)" stroke-width="24" fill="none" filter="url(#glow-blur-wide)"/>
-      <!-- Crisp glossy inner rim line -->
-      <use href="#bubble-inner-path" stroke="url(#bubble-glow-ring)" stroke-width="4.5" fill="none" filter="url(#glow-blur-tight)"/>
-      <use href="#bubble-inner-path" stroke="url(#bubble-glow-crown)" stroke-width="6" fill="none" filter="url(#glow-blur-tight)"/>
-    </g>
+  <g clip-path="url(#clip-bubble-inner)">
+    <!-- Soft inner cushion glow -->
+    <use href="#bubble-inner-path" stroke="url(#bubble-glow-ring)" stroke-width="20" fill="none" filter="url(#glow-blur-wide)"/>
+    <!-- Bright white-cyan top crown specular highlight -->
+    <use href="#bubble-inner-path" stroke="url(#bubble-glow-crown)" stroke-width="24" fill="none" filter="url(#glow-blur-wide)"/>
+    <!-- Crisp glossy inner rim line -->
+    <use href="#bubble-inner-path" stroke="url(#bubble-glow-ring)" stroke-width="4.5" fill="none" filter="url(#glow-blur-tight)"/>
+    <use href="#bubble-inner-path" stroke="url(#bubble-glow-crown)" stroke-width="6" fill="none" filter="url(#glow-blur-tight)"/>
   </g>
 
-  <!-- 3. White Delta Triangle (shadow + masked 3D bevel + bright face) -->
+  <!-- 2. White Delta Triangle (shadow + masked 3D bevel + bright face) -->
   <g filter="url(#tri-shadow)">
     <g mask="url(#tri-mask)">
-      <!-- Base bevel color across full 42px stroke -->
       <use href="#tri-path" stroke="url(#tri-bevel)" stroke-width="44" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
-      <!-- Shifted-up bright white face for realistic 3D bottom lip bevel -->
       <use href="#tri-path" transform="translate(0, -5.5)" stroke="url(#tri-fill)" stroke-width="40" stroke-linejoin="round" stroke-linecap="round" fill="none" filter="url(#tri-bevel-blur)"/>
     </g>
   </g>
