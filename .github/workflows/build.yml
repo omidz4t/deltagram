@@ -387,10 +387,12 @@ jobs:
             API_ARGS=(-DTDESKTOP_API_ID="$TDESKTOP_API_ID" -DTDESKTOP_API_HASH="$TDESKTOP_API_HASH")
           fi
           ccache --zero-stats
+          SWIFT_COMPILER="$(xcrun --find swiftc)"
           cmake -S tdesktop -B data/tdesktop-macos -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_Swift_COMPILER="$SWIFT_COMPILER" \
             -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON \
             -DDESKTOP_APP_DISABLE_CRASH_REPORTS=ON \
             "${API_ARGS[@]}"

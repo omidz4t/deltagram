@@ -9,7 +9,7 @@ function(telegram_add_apple_swift_runtime target_name)
         return()
     endif()
 
-    if (CMAKE_Swift_COMPILER)
+    if (CMAKE_Swift_COMPILER AND NOT CMAKE_Swift_COMPILER STREQUAL "/usr/bin/swiftc")
         set(swift_compiler "${CMAKE_Swift_COMPILER}")
     else()
         execute_process(
@@ -32,7 +32,7 @@ function(telegram_add_apple_swift_runtime target_name)
 
     add_custom_command(TARGET ${target_name} POST_BUILD
         COMMAND mkdir -p $<TARGET_FILE_DIR:${target_name}>/../Frameworks
-        COMMAND "${swift_bin_dir}/swift-stdlib-tool"
+        COMMAND xcrun swift-stdlib-tool
             --copy
             --platform macosx
             --scan-executable $<TARGET_FILE:${target_name}>
