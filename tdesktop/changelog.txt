@@ -1,3 +1,9 @@
+0.6.0 (09.12.26)
+
+- ui: add chat loading skeleton, transparent tray icon, and macOS PCH cache fix [skip ci]
+- ui: show group sender avatars and use transparent app icons [skip ci]
+- ui: add top-bar account switcher, active-only search, pill QR tabs, and click-to-download media
+
 0.5.7 (09.12.26)
 
 - ci: keep /usr/bin/swiftc shim on macOS so SDKROOT is resolved

@@ -1,6 +1,15 @@
 # Changelog
 
-<!-- release-commit: 411bbde349edb4fdffbb5a3b009ce7e68c37dc57 -->
+<!-- release-commit: 351b3b4e6baaba80102a3dd22da132488a152bde -->
+
+## 0.6.0 (2026-12-09)
+
+### Features
+- **ui**: add chat loading skeleton, transparent tray icon, and macOS PCH cache fix [skip ci] ([e842bb9](https://github.com/omidz4t/deltagram/commit/e842bb99be02231b3b47b117103982bf591f2962))
+- **ui**: add top-bar account switcher, active-only search, pill QR tabs, and click-to-download media ([351b3b4](https://github.com/omidz4t/deltagram/commit/351b3b4e6baaba80102a3dd22da132488a152bde))
+
+### Bug Fixes
+- **ui**: show group sender avatars and use transparent app icons [skip ci] ([84bdaa7](https://github.com/omidz4t/deltagram/commit/84bdaa72d50110ce0ce0448ddfaeaeff8c15fe0a))
 
 ## 0.5.7 (2026-12-09)
 
