@@ -1,3 +1,56 @@
+0.5.0 (2026-12-09)
+- retain contact selection callbacks through picker closure
+- settings: guard Core profiles from Telegram-only flows
+- preserve sender identity across blocking controls
+- resolve sender identities before opening Core chats
+- settings: expose supported Core and local controls
+- gate outgoing messages with Core permissions
+- complete failed Linux translation requests
+- add Core request actions and tracked send permissions
+- confirm request declines and await permission refresh
+- qualify deep-link settings factory types
+- preserve requests when opening contact conversations
+- describe Core local storage as an app cache
+- notify only fresh Core incoming user messages
+- use Core group profiles, contact actions and search metadata
+- include complete user type in group info
+- serialize profile setup and recover restored profile opening
+- retain isolated setup avatars until Core copies them
+- retry configured startup without creating another profile
+- avoid recreating group sidebar for unchanged write access
+- lay out complete encryption information before presentation
+- keep onboarding description clear of avatar controls
+- persist isolated account backend identity
+- show complete Core messages in a guarded viewer
+- restore account-scoped Telegram alongside Core
+- gate releases on production Telegram API provenance
+- scope unsupported-feature copy to Chatmail profiles
+- retain unopened Core containers during account cleanup
+- keep Telegram freeze configuration off Core sessions
+- preserve local passcodes while Core profiles open
+- use typed account lookup after backend selection
+- compile mixed-account menus and session navigation
+- compile composer readiness and search QR callbacks
+- retain authorization until Telegram backend selection
+- guard blocked contacts settings by profile ownership
+- preserve Chatmail data during forgotten passcode recovery
+- restore encrypted Chatmail backups with a passphrase
+- discard stale deferred contact navigation
+- add private Chatmail file backup exports
+- keep app running during Core backup export
+- serialize profile removal with backup export
+- retain Core RPC until backup export completes
+- release retained RPCs after dispatch unwinds
+- keep backend selection visible and country lookup scoped
+- identify Deltagram accurately in Telegram welcome
+- add stickers, Lottie/WebM playback, KLIPY GIFs, GitHub updater, fast zstd startup, and Desktop import
+- ci: allow Delta Chat release builds without Telegram API secrets
+- ci: use pinned prebuilt chatmail/core v2.69.0 instead of compiling Core
+- ci: cache packaging runtime and parallelize CI steps, plus sticker/GIF save, icons, and big-DB optimizations
+- ci: skip SDK deletion when runner already has >=25GB free
+- ci: publish release directly from build job without 1.5GB artifact round-trip
+- ci: add macOS arm64 auto-build and madmail-style automatic release versioning
+
 0.2.1 beta (07.10.26)
 
 - fix: restore desktop cursor themes on Linux

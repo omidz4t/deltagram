@@ -1,6 +1,65 @@
 # Changelog
 
-<!-- release-commit: 2e8586b412df5c2853fc4b3a5d2bdaff2c77a7c8 -->
+<!-- release-commit: 8b7bddbb20bcc11be1a86d8a1579f8a547962ebf -->
+
+## 0.5.0 (2026-12-09)
+
+### Features
+- persist isolated account backend identity ([c6f3abc](https://github.com/omidz4t/deltagram/commit/c6f3abc8145f4476650cdf4bfe63f8f3aa21195f))
+- show complete Core messages in a guarded viewer ([bd1ea60](https://github.com/omidz4t/deltagram/commit/bd1ea60cec099602243c14a21c45a378fb319b06))
+- restore account-scoped Telegram alongside Core ([9215659](https://github.com/omidz4t/deltagram/commit/92156595145d5856bc8a4e1cd83438f65d526386))
+- restore encrypted Chatmail backups with a passphrase ([95aabb5](https://github.com/omidz4t/deltagram/commit/95aabb5ded45b780b256221b9074e3635838bade))
+- add private Chatmail file backup exports ([e8b9d74](https://github.com/omidz4t/deltagram/commit/e8b9d7424da35067fa658977e919faf5e6ecbb0e))
+- add stickers, Lottie/WebM playback, KLIPY GIFs, GitHub updater, fast zstd startup, and Desktop import ([bda90d6](https://github.com/omidz4t/deltagram/commit/bda90d61c7b137396deca9a86b0af063e7b7c539))
+- **ci**: add macOS arm64 auto-build and madmail-style automatic release versioning ([8b7bddb](https://github.com/omidz4t/deltagram/commit/8b7bddbb20bcc11be1a86d8a1579f8a547962ebf))
+
+### Bug Fixes
+- retain contact selection callbacks through picker closure ([44a91b5](https://github.com/omidz4t/deltagram/commit/44a91b59615ae48d5e48c6ddaf2594d8643341c2))
+- **settings**: guard Core profiles from Telegram-only flows ([bf86616](https://github.com/omidz4t/deltagram/commit/bf8661673169e37727af19c77a99dc41d98a4f05))
+- preserve sender identity across blocking controls ([b4db2f3](https://github.com/omidz4t/deltagram/commit/b4db2f3e047e1a7e50bfdb6ed486764dfd9f2913))
+- resolve sender identities before opening Core chats ([c3fca1f](https://github.com/omidz4t/deltagram/commit/c3fca1fc297a2d66e67f65ddfc556e9707f07e93))
+- **settings**: expose supported Core and local controls ([eafbca5](https://github.com/omidz4t/deltagram/commit/eafbca57ad256a1cb866b4dfb78f0d2db047f760))
+- gate outgoing messages with Core permissions ([22bfd8f](https://github.com/omidz4t/deltagram/commit/22bfd8f54034f6c8f56fc888cd602eb0e554df65))
+- complete failed Linux translation requests ([79b065b](https://github.com/omidz4t/deltagram/commit/79b065bffa5f410073b1b99e3e58879ad9cf7ce8))
+- add Core request actions and tracked send permissions ([7e6bf1e](https://github.com/omidz4t/deltagram/commit/7e6bf1e0c8e762b18eb847570529731083e9643a))
+- confirm request declines and await permission refresh ([35c6602](https://github.com/omidz4t/deltagram/commit/35c6602f7f1767c6a6f5b55ea3ed8303bd79c0d1))
+- qualify deep-link settings factory types ([14878ed](https://github.com/omidz4t/deltagram/commit/14878ed340766ccf581b6a715a61eacf7fe535d3))
+- preserve requests when opening contact conversations ([4b5e093](https://github.com/omidz4t/deltagram/commit/4b5e093b24221337cdfd7823d5ab7ad170dd8f56))
+- describe Core local storage as an app cache ([a64895c](https://github.com/omidz4t/deltagram/commit/a64895c28a1edebe30cd05a1cb040b263a59c35e))
+- notify only fresh Core incoming user messages ([cacc5ce](https://github.com/omidz4t/deltagram/commit/cacc5cef21a0435bdc5144d269b68954de0914bd))
+- use Core group profiles, contact actions and search metadata ([5f86956](https://github.com/omidz4t/deltagram/commit/5f869561ee9303b14c068f81e471db64efea6493))
+- include complete user type in group info ([2908654](https://github.com/omidz4t/deltagram/commit/2908654fb4585456ad1efdce14471507d98078b5))
+- serialize profile setup and recover restored profile opening ([b6149db](https://github.com/omidz4t/deltagram/commit/b6149db03543076fd4a5c27f3d2979c60d27e8ac))
+- retain isolated setup avatars until Core copies them ([450c8de](https://github.com/omidz4t/deltagram/commit/450c8deb257f283aeb9519f5f64ed85c28e16764))
+- retry configured startup without creating another profile ([c7388c7](https://github.com/omidz4t/deltagram/commit/c7388c7070ca9b4394eb2c3be8906ded6d70d737))
+- avoid recreating group sidebar for unchanged write access ([a19d9e2](https://github.com/omidz4t/deltagram/commit/a19d9e2973847d27dd02b649bca2f16b4a663719))
+- lay out complete encryption information before presentation ([b9ad8b8](https://github.com/omidz4t/deltagram/commit/b9ad8b847e446facbbe0ea3b9766e0a4ce6f17ae))
+- keep onboarding description clear of avatar controls ([6abce56](https://github.com/omidz4t/deltagram/commit/6abce56b0df4b907e1b4d9693f3b904a0118d0e1))
+- gate releases on production Telegram API provenance ([d1075f1](https://github.com/omidz4t/deltagram/commit/d1075f1f58b34bccee1579df6b941b1bc1a08682))
+- scope unsupported-feature copy to Chatmail profiles ([ce55638](https://github.com/omidz4t/deltagram/commit/ce556388565b49ef3a58971f92d73664787a93ec))
+- retain unopened Core containers during account cleanup ([4c279a2](https://github.com/omidz4t/deltagram/commit/4c279a29dd0a0ea05530957a846915d8f319c029))
+- keep Telegram freeze configuration off Core sessions ([3a630a0](https://github.com/omidz4t/deltagram/commit/3a630a003584a27241eeaf369b89f88c9ec2d338))
+- preserve local passcodes while Core profiles open ([785aec6](https://github.com/omidz4t/deltagram/commit/785aec6cfb853c6e8b4297e084ac476cf25c7712))
+- use typed account lookup after backend selection ([fd05ffa](https://github.com/omidz4t/deltagram/commit/fd05ffaa699d3356ef42296c28c8b7eb47afa5d0))
+- compile mixed-account menus and session navigation ([8c41881](https://github.com/omidz4t/deltagram/commit/8c418819c4a924b826e855699adca7ffec44f59d))
+- compile composer readiness and search QR callbacks ([95c4809](https://github.com/omidz4t/deltagram/commit/95c4809c931bd6247a22c4971982b90159cfbda0))
+- retain authorization until Telegram backend selection ([ef0f9aa](https://github.com/omidz4t/deltagram/commit/ef0f9aa3d45def73041c1ddb4a6ed7dc5174f485))
+- guard blocked contacts settings by profile ownership ([49332b3](https://github.com/omidz4t/deltagram/commit/49332b35905edc51f6e4fea48cb6994c70f6e00e))
+- preserve Chatmail data during forgotten passcode recovery ([c4040af](https://github.com/omidz4t/deltagram/commit/c4040af402a110c815d5c91b88909060c8d57b56))
+- discard stale deferred contact navigation ([6655483](https://github.com/omidz4t/deltagram/commit/66554837020cac96b209ee7dbe9cd76474b6a121))
+- keep app running during Core backup export ([e781704](https://github.com/omidz4t/deltagram/commit/e78170490ebdd451557f29e61df10f48cb78fab3))
+- serialize profile removal with backup export ([ef176e9](https://github.com/omidz4t/deltagram/commit/ef176e9bee45bde733f896b4b70dca5e45ed5cbd))
+- retain Core RPC until backup export completes ([9714b03](https://github.com/omidz4t/deltagram/commit/9714b0395beaa9ef260ee64fafe2b2f1634bc082))
+- release retained RPCs after dispatch unwinds ([1fea603](https://github.com/omidz4t/deltagram/commit/1fea6039a1a4e4097801daaf7d627e66edce7ec0))
+- keep backend selection visible and country lookup scoped ([227cfc4](https://github.com/omidz4t/deltagram/commit/227cfc4ada67d60b3c2879984cf5d80a64a62871))
+- identify Deltagram accurately in Telegram welcome ([9329c78](https://github.com/omidz4t/deltagram/commit/9329c7801450543274ac11ff7a1002c39d9154d2))
+- **ci**: allow Delta Chat release builds without Telegram API secrets ([3a884a9](https://github.com/omidz4t/deltagram/commit/3a884a90b0342a89af003bd923ba13a8d8e9e705))
+
+### Performance
+- **ci**: use pinned prebuilt chatmail/core v2.69.0 instead of compiling Core ([ee2ef76](https://github.com/omidz4t/deltagram/commit/ee2ef761e29e88c9db417761c89b5469c0da8a82))
+- **ci**: cache packaging runtime and parallelize CI steps, plus sticker/GIF save, icons, and big-DB optimizations ([22f6930](https://github.com/omidz4t/deltagram/commit/22f6930a31da741e9606285f0fa969df73991f93))
+- **ci**: skip SDK deletion when runner already has >=25GB free ([011610c](https://github.com/omidz4t/deltagram/commit/011610ca9253d9e7a6ae8a1a0b8477d5b4048aec))
+- **ci**: publish release directly from build job without 1.5GB artifact round-trip ([f00747a](https://github.com/omidz4t/deltagram/commit/f00747aeaa0a47833ce71efa67cd01d398874cb9))
 
 ## 0.2.1 (2026-10-07)
 
