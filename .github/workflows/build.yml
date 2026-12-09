@@ -273,6 +273,7 @@ jobs:
       CMAKE_BUILD_TYPE: Release
       CMAKE_PREFIX_PATH: /opt/homebrew/opt/ffmpeg@6:/opt/homebrew/opt/openal-soft
       TDE2E_REV: 51743dfd01dff6179e2d8f7095729caa4e2222e9
+      TLOTTIE_REV: 31f1b542f8
       CCACHE_DIR: ${{ github.workspace }}/data/ccache-macos
       CCACHE_MAXSIZE: 5G
       CCACHE_SLOPPINESS: pch_defines,time_macros
@@ -323,6 +324,39 @@ jobs:
         with:
           path: ${{ env.LIBS_ROOT }}/local
           key: ${{ steps.macos-libs-cache.outputs.cache-primary-key }}
+
+      - name: Restore macOS tlottie cache
+        id: macos-tlottie-cache
+        uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: ${{ env.LIBS_ROOT }}/local/tlottie
+          key: macos-tlottie-v1-${{ runner.arch }}-${{ env.TLOTTIE_REV }}
+
+      - name: Build tlottie (on cache miss)
+        if: steps.macos-tlottie-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cd "$LIBS_ROOT"
+          git clone https://github.com/dkaraush/tlottie.git
+          cd tlottie
+          git checkout "$TLOTTIE_REV"
+          LOCK_FLAG=()
+          if [[ -f Cargo.lock ]]; then
+            LOCK_FLAG=(--locked)
+          fi
+          cargo rustc --lib --release "${LOCK_FLAG[@]}" \
+            --features c-api --crate-type staticlib \
+            --target aarch64-apple-darwin
+          mkdir -p "$LIBS_ROOT/local/tlottie/lib" "$LIBS_ROOT/local/tlottie/include/tlottie"
+          cp target/aarch64-apple-darwin/release/libtlottie.a "$LIBS_ROOT/local/tlottie/lib/libtlottie.a"
+          cp include/tlottie.h "$LIBS_ROOT/local/tlottie/include/tlottie/tlottie.h"
+
+      - name: Save macOS tlottie cache
+        if: steps.macos-tlottie-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: ${{ env.LIBS_ROOT }}/local/tlottie
+          key: ${{ steps.macos-tlottie-cache.outputs.cache-primary-key }}
 
       - name: Restore macOS ccache and prebuilt Core cache
         id: macos-ccache
