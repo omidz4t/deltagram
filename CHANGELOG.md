@@ -1,6 +1,14 @@
 # Changelog
 
-<!-- release-commit: 351b3b4e6baaba80102a3dd22da132488a152bde -->
+<!-- release-commit: ca524672b9f440de4491621228cbf7ec57092e96 -->
+
+## 0.7.0 (2026-12-09)
+
+### Features
+- **ui**: add per-profile themes, fix GIF search visibility, polish QR/search UI, and upgrade chatlist preview stubs ([44e05cc](https://github.com/omidz4t/deltagram/commit/44e05cc41e2e3bf815b54689d7655938f554335d))
+
+### Performance
+- **ci**: speed up macOS builds with ObjC++ ccache, deploy cache, and lean Homebrew ([ca52467](https://github.com/omidz4t/deltagram/commit/ca524672b9f440de4491621228cbf7ec57092e96))
 
 ## 0.6.0 (2026-12-09)
 

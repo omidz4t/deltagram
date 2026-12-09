@@ -1,3 +1,8 @@
+0.7.0 (09.12.26)
+
+- ui: add per-profile themes, fix GIF search visibility, polish QR/search UI, and upgrade chatlist preview stubs
+- ci: speed up macOS builds with ObjC++ ccache, deploy cache, and lean Homebrew
+
 0.6.0 (09.12.26)
 
 - ui: add chat loading skeleton, transparent tray icon, and macOS PCH cache fix [skip ci]
