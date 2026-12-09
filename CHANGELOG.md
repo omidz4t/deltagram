@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: 26c6947537d6028a74061b5ab29ae4a3b1406061 -->
+<!-- release-commit: 30f77e1e34f6e1f78351f9af6ae4ac48fde0aeb9 -->
+
+## 0.5.2 (2026-12-09)
+
+### Bug Fixes
+- **ci**: build and cache tlottie for macOS arm64 ([30f77e1](https://github.com/omidz4t/deltagram/commit/30f77e1e34f6e1f78351f9af6ae4ac48fde0aeb9))
 
 ## 0.5.1 (2026-12-09)
 
