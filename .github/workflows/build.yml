@@ -23,13 +23,97 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  release:
+    name: Release & version
+    runs-on: ubuntu-24.04
+    outputs:
+      released: ${{ steps.release.outputs.released || 'false' }}
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+      sha: ${{ steps.release.outputs.sha || github.sha }}
+      compile_required: ${{ steps.decide.outputs.required }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Offline tests and publication audit
+        run: |
+          python3 nix/test-bump-version.py
+          python3 nix/test-build-release.py
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+          python3 scripts/release.py --check
+          for script in nix/*.sh docker/*.sh scripts/*.sh; do bash -n "$script"; done
+          python3 nix/audit-source.py
+
+      - name: Release only the current main tip
+        id: tip
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (github.event_name == 'push' || (inputs.publish && !inputs.verify_packages))
+        run: |
+          git fetch origin main --tags
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+            if git merge-base --is-ancestor HEAD origin/main; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "This push is no longer the tip of main."
+              exit 0
+            fi
+            echo "main diverged from this run; refusing to rewrite history."
+            exit 1
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare and push release (madmail-style)
+        id: release
+        if: steps.tip.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          if python3 scripts/release.py --write --push \
+            --name "Deltagram-CI" --email "ci@deltagram.org" \
+            --notes-file data/release-plan/notes.md \
+            --github-output "$GITHUB_OUTPUT"; then
+            exit 0
+          fi
+          git fetch origin main
+          if [ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ] \
+            && git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "main advanced during release; a later workflow will publish."
+            {
+              echo "released=false"
+              echo "tag="
+              echo "version="
+              echo "sha=$GITHUB_SHA"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          exit 1
+
+      - name: Create GitHub Release
+        if: steps.release.outputs.released == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.release.outputs.tag }}
+          SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --target "$SHA" \
+              --title "Deltagram $TAG" \
+              --notes-file data/release-plan/notes.md
+          fi
+
+      - name: Decide whether compilation is needed
+        id: decide
+        env:
+          REQUIRED: ${{ steps.release.outputs.released == 'true' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (!inputs.publish || inputs.verify_packages)) }}
+        run: echo "required=$REQUIRED" >> "$GITHUB_OUTPUT"
+
   linux:
+    name: Linux x86_64
+    needs: release
+    if: needs.release.outputs.compile_required == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
-    outputs:
-      publish: ${{ steps.plan.outputs.publish }}
-      version: ${{ steps.plan.outputs.version }}
-      api_mode: ${{ steps.compile-release.outputs.api_mode }}
     env:
       DELTA_TEL_USE_SYSTEM_NIX: '1'
       DELTA_TEL_JOBS: '4'
@@ -39,32 +123,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ needs.release.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Offline tests and publication audit
-        run: |
-          python3 nix/test-bump-version.py
-          python3 nix/test-build-release.py
-          python3 -m unittest discover -s scripts -p 'test_*.py'
-          for script in nix/*.sh docker/*.sh; do bash -n "$script"; done
-          python3 nix/audit-source.py
-      - name: Plan release
-        id: plan
-        env:
-          PUBLISH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (github.event_name == 'push' || (inputs.publish && !inputs.verify_packages)) }}
-        run: |
-          if [[ "$PUBLISH" == true ]]; then
-            python3 scripts/ci-release.py
-          else
-            echo 'publish=false' >> "$GITHUB_OUTPUT"
-          fi
-      - name: Decide whether compilation is needed
-        id: build
-        env:
-          REQUIRED: ${{ steps.plan.outputs.publish == 'true' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (!inputs.publish || inputs.verify_packages)) }}
-        run: echo "required=$REQUIRED" >> "$GITHUB_OUTPUT"
+
       - name: Free unused runner SDK space
-        if: steps.build.outputs.required == 'true'
         run: |
           AVAIL_GB=$(df -BG --output=avail . | tail -n1 | tr -dc '0-9')
           echo "Available disk space: ${AVAIL_GB}G"
@@ -75,28 +138,27 @@ jobs:
             wait
           fi
           df -h .
+
       - uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7 # v31
-        if: steps.build.outputs.required == 'true'
+
       - name: Restore pinned Nix toolchain
-        if: steps.build.outputs.required == 'true'
         uses: nix-community/cache-nix-action@b16f249a0248efec86dd9d4224cb75f1ffa48bcc
         with:
           primary-key: nix-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock') }}
           save: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+
       - name: Restore Qt compiler cache
         id: compiler-cache
-        if: steps.build.outputs.required == 'true'
         uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
         with:
           path: data/ccache
-          key: compile-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/build-release.sh', 'nix/telegram-api-config.sh') }}-${{ github.sha }}
+          key: compile-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/build-release.sh', 'nix/telegram-api-config.sh') }}-${{ needs.release.outputs.sha }}
           restore-keys: |
             compile-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/build-release.sh', 'nix/telegram-api-config.sh') }}-
-            compile-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', 'nix/context-sources.sh', 'nix/build-release.sh', 'nix/build-rpc.sh', 'nix/telegram-api-config.sh') }}-
             compile-v2-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Restore packaging runtime and prebuilt Core cache
         id: packaging-cache
-        if: steps.build.outputs.required == 'true'
         uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
         with:
           path: |
@@ -106,33 +168,20 @@ jobs:
           key: packaging-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('docker/build-bundle.sh', 'docker/Dockerfile', 'nix/context-sources.sh') }}
           restore-keys: |
             packaging-v1-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Initialize dependency shell
-        if: steps.build.outputs.required == 'true'
         run: ./nix/develop.sh --command true
+
       - name: Compile and smoke-test
-        if: steps.build.outputs.required == 'true' && steps.plan.outputs.publish != 'true'
-        env:
-          DELTA_TEL_API_MODE: test
-        run: |
-          ./nix/develop.sh --command bash -euo pipefail -c '
-            ccache --zero-stats
-            bash nix/build-rpc.sh
-            bash nix/build-release.sh
-            bash nix/test-rpc.sh
-            ccache --show-stats
-          '
-      - name: Compile production release
-        id: compile-release
-        if: steps.build.outputs.required == 'true' && steps.plan.outputs.publish == 'true'
+        id: compile
         env:
           TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
           TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
         run: |
           set +x
-          if [[ -n "${TDESKTOP_API_ID:-}" && -n "${TDESKTOP_API_HASH:-}" ]]; then
+          if [[ "${{ needs.release.outputs.released }}" == "true" && -n "${TDESKTOP_API_ID:-}" && -n "${TDESKTOP_API_HASH:-}" ]]; then
             export DELTA_TEL_API_MODE=production
           else
-            echo 'TDESKTOP_API_ID/TDESKTOP_API_HASH not set; building Delta Chat release in test Telegram API mode'
             export DELTA_TEL_API_MODE=test
           fi
           echo "api_mode=$DELTA_TEL_API_MODE" >> "$GITHUB_OUTPUT"
@@ -143,50 +192,19 @@ jobs:
             bash nix/test-rpc.sh
             ccache --show-stats
           '
+
       - name: Save incremental Qt compilation before packaging
-        if: always() && steps.build.outputs.required == 'true' && steps.compiler-cache.outputs.cache-primary-key != '' && steps.compiler-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        if: always() && steps.compiler-cache.outputs.cache-primary-key != '' && steps.compiler-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
         with:
           path: data/ccache
           key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
-      - name: Stage validation binaries
-        if: (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && steps.build.outputs.required == 'true' && steps.plan.outputs.publish != 'true'
+
+      - name: Package and verify Linux release assets
+        if: needs.release.outputs.released == 'true' || (github.event_name == 'workflow_dispatch' && inputs.verify_packages)
         env:
-          VALIDATION_INCLUDE_SYMBOLS: ${{ github.event_name == 'workflow_dispatch' }}
-          VALIDATION_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          VALIDATION_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          VALIDATION_PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: ./nix/develop.sh --command python3 nix/stage-validation-artifacts.py
-      - name: Upload validation binaries
-        if: (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && steps.build.outputs.required == 'true' && steps.plan.outputs.publish != 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: linux-nix-validation-${{ github.sha }}
-          path: data/validation-artifacts/*
-          if-no-files-found: error
-          retention-days: 3
-      - name: Verify manual validation packages
-        if: github.event_name == 'workflow_dispatch' && inputs.verify_packages && steps.plan.outputs.publish != 'true'
-        run: |
-          ./nix/develop.sh --command python3 nix/stage-release.py --allow-test-api
-          bash docker/build.sh
-          bash docker/verify.sh
-          DELTA_TEST_IMAGE=ubuntu:22.04 bash docker/verify.sh
-          bash docker/package-formats.sh
-      - name: Upload verified manual validation packages
-        if: github.event_name == 'workflow_dispatch' && inputs.verify_packages && steps.plan.outputs.publish != 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: linux-packages-validation-${{ github.sha }}
-          path: dist/**
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 3
-      - name: Package release assets and matching source
-        if: steps.plan.outputs.publish == 'true'
-        env:
-          SOURCE_COMMIT: ${{ github.sha }}
-          API_MODE: ${{ steps.compile-release.outputs.api_mode }}
+          SOURCE_COMMIT: ${{ needs.release.outputs.sha }}
+          API_MODE: ${{ steps.compile.outputs.api_mode }}
         run: |
           STAGE_FLAGS=()
           VERIFY_FLAGS=()
@@ -202,6 +220,8 @@ jobs:
           PID_VERIFY_UBU=$!
           wait "$PID_VERIFY_DEB"
           wait "$PID_VERIFY_UBU"
+          mkdir -p data/release-plan
+          cp .version data/release-plan/version
           bash docker/package-formats.sh &
           PID_PKG=$!
           python3 scripts/ci-release.py --source-archive &
@@ -215,7 +235,6 @@ jobs:
           cp data/tdesktop-release/bin/deltagram.stripped data/release-upload/
           cp data/tdesktop-release/bin/deltagram.version data/release-upload/
           cp data/tdesktop-release/bin/deltagram.build-provenance.json data/release-upload/
-          cp data/release-plan/notes.md data/release-upload/RELEASE-NOTES.md
           find dist -type f -exec cp '{}' data/release-upload/ \;
           python3 nix/build-provenance.py verify-publish \
             --assets-dir data/release-upload \
@@ -224,8 +243,9 @@ jobs:
             "${VERIFY_FLAGS[@]}"
           cd data/release-upload
           sha256sum deltagram.stripped > deltagram.stripped.sha256
+
       - name: Save packaging runtime and prebuilt Core cache
-        if: steps.build.outputs.required == 'true' && steps.packaging-cache.outputs.cache-primary-key != '' && steps.packaging-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        if: steps.packaging-cache.outputs.cache-primary-key != '' && steps.packaging-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
         with:
           path: |
@@ -233,27 +253,128 @@ jobs:
             data/prebuilt-core
             data/runtime-x86_64
           key: ${{ steps.packaging-cache.outputs.cache-primary-key }}
-      - name: Publish experimental release
-        if: steps.plan.outputs.publish == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+
+      - name: Upload Linux assets to GitHub Release
+        if: needs.release.outputs.released == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_VERSION: ${{ steps.plan.outputs.version }}
-          SOURCE_COMMIT: ${{ github.sha }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: gh release upload "$TAG" data/release-upload/* --clobber
+
+  macos:
+    name: macOS arm64
+    needs: release
+    if: needs.release.outputs.compile_required == 'true'
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      CMAKE_GENERATOR: Ninja
+      CMAKE_BUILD_TYPE: Release
+      CMAKE_PREFIX_PATH: /opt/homebrew/opt/ffmpeg@6:/opt/homebrew/opt/openal-soft
+      TDE2E_REV: 51743dfd01dff6179e2d8f7095729caa4e2222e9
+      CCACHE_DIR: ${{ github.workspace }}/data/ccache-macos
+      CCACHE_MAXSIZE: 5G
+      CCACHE_SLOPPINESS: pch_defines,time_macros
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.release.outputs.sha }}
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install Homebrew dependencies
         run: |
-          if gh release view "v$RELEASE_VERSION" --json isDraft > existing-release.json 2>/dev/null; then
-            if ! python3 -c 'import json; raise SystemExit(0 if json.load(open("existing-release.json"))["isDraft"] else 1)'; then
-              echo 'Release already published; preserving its assets.'
-              exit 0
-            fi
-          else
-            gh release create "v$RELEASE_VERSION" --draft \
-              --target "$SOURCE_COMMIT" --title "Deltagram $RELEASE_VERSION" \
-              --notes-file data/release-upload/RELEASE-NOTES.md --prerelease
+          libs="ada-url ffmpeg@6 jpeg-xl libavif libheif minizip openal-soft openh264 openssl opus qtbase qtimageformats qtshadertools qtsvg xz"
+          brew install autoconf automake boost ccache cmake libtool ninja pkg-config python $libs
+          xcodebuild -version > MACOS_CACHE_KEY.txt
+          brew list --versions $libs >> MACOS_CACHE_KEY.txt
+          echo "MACOS_CACHE_KEY=$(shasum -a 256 MACOS_CACHE_KEY.txt | awk '{print $1}')" >> "$GITHUB_ENV"
+          echo "MACOSX_DEPLOYMENT_TARGET=$(grep 'set(QT_SUPPORTED_MIN_MACOS_VERSION' /opt/homebrew/Cellar/qtbase/*/lib/cmake/Qt6/Qt6ConfigExtras.cmake | sed -E 's/^.*"(.*)"\)$/\1/')" >> "$GITHUB_ENV"
+          echo "LIBS_ROOT=$RUNNER_TEMP/macos-libs" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/macos-libs/local"
+
+      - name: Restore macOS third-party libraries cache
+        id: macos-libs-cache
+        uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: ${{ env.LIBS_ROOT }}/local
+          key: macos-libs-v1-${{ runner.arch }}-${{ env.TDE2E_REV }}-${{ env.MACOS_CACHE_KEY }}
+
+      - name: Build RNNoise, tg_owt, and tde2e (on cache miss)
+        if: steps.macos-libs-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          JOBS=$(sysctl -n hw.logicalcpu)
+          cd "$LIBS_ROOT"
+
+          git clone --depth=1 https://github.com/xiph/rnnoise.git
+          (cd rnnoise && ./autogen.sh && ./configure --prefix="$LIBS_ROOT/local/rnnoise" --disable-examples --disable-doc && make -j"$JOBS" && make install)
+
+          git clone --depth=1 --recursive --shallow-submodules https://github.com/desktop-app/tg_owt.git
+          (cd tg_owt && cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$LIBS_ROOT/local/tg_owt" && cmake --build build -j"$JOBS" && cmake --install build)
+
+          git init tde2e
+          (cd tde2e && git remote add origin https://github.com/tdlib/td.git && git fetch --depth=1 origin "$TDE2E_REV" && git reset --hard FETCH_HEAD && cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$LIBS_ROOT/local/tde2e" -DTD_E2E_ONLY=ON && cmake --build build -j"$JOBS" && cmake --install build)
+
+      - name: Save macOS third-party libraries cache
+        if: steps.macos-libs-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: ${{ env.LIBS_ROOT }}/local
+          key: ${{ steps.macos-libs-cache.outputs.cache-primary-key }}
+
+      - name: Restore macOS ccache and prebuilt Core cache
+        id: macos-ccache
+        uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: |
+            data/ccache-macos
+            data/prebuilt-core
+          key: macos-compile-v1-${{ runner.arch }}-${{ env.MACOS_CACHE_KEY }}-${{ needs.release.outputs.sha }}
+          restore-keys: |
+            macos-compile-v1-${{ runner.arch }}-${{ env.MACOS_CACHE_KEY }}-
+            macos-compile-v1-${{ runner.arch }}-
+
+      - name: Compile Deltagram for macOS arm64
+        env:
+          TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
+          TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+        run: |
+          set -euo pipefail
+          JOBS=$(sysctl -n hw.logicalcpu)
+          export CMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH$(find "$LIBS_ROOT/local" -mindepth 1 -maxdepth 1 -type d -exec printf ':%s' {} +)"
+          API_ARGS=(-DTDESKTOP_API_TEST=ON)
+          if [[ "${{ needs.release.outputs.released }}" == "true" && -n "${TDESKTOP_API_ID:-}" && -n "${TDESKTOP_API_HASH:-}" ]]; then
+            API_ARGS=(-DTDESKTOP_API_ID="$TDESKTOP_API_ID" -DTDESKTOP_API_HASH="$TDESKTOP_API_HASH")
           fi
-          gh release upload "v$RELEASE_VERSION" data/release-upload/* --clobber
-          gh release edit "v$RELEASE_VERSION" --draft=false --prerelease \
-            --target "$SOURCE_COMMIT" --notes-file data/release-upload/RELEASE-NOTES.md
-      - name: Cache and disk usage
-        if: always()
-        run: du -sh data/ccache data/container-build/debian data/prebuilt-core /nix/store 2>/dev/null || true
+          ccache --zero-stats
+          cmake -S tdesktop -B data/tdesktop-macos -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON \
+            -DDESKTOP_APP_DISABLE_CRASH_REPORTS=ON \
+            "${API_ARGS[@]}"
+          cmake --build data/tdesktop-macos --target Telegram -j"$JOBS"
+          ccache --show-stats
+
+      - name: Save macOS ccache and prebuilt Core cache
+        if: always() && steps.macos-ccache.outputs.cache-primary-key != '' && steps.macos-ccache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: |
+            data/ccache-macos
+            data/prebuilt-core
+          key: ${{ steps.macos-ccache.outputs.cache-primary-key }}
+
+      - name: Package macOS DMG with bundled Core v2.69.0
+        run: bash scripts/package-macos.sh data/tdesktop-macos
+
+      - name: Upload macOS DMG to GitHub Release
+        if: needs.release.outputs.released == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: gh release upload "$TAG" dist/Deltagram-*.dmg dist/Deltagram-*.dmg.sha256 --clobber

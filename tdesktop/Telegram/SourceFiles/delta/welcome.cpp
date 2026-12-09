@@ -329,7 +329,14 @@ void DeltaOnboarding::startBackend() {
 		syncStartupUi(_startup.error);
 		return;
 	}
-	const auto program = qEnvironmentVariable("DELTA_TEL_RPC");
+	auto program = qEnvironmentVariable("DELTA_TEL_RPC");
+	if (program.isEmpty()) {
+		const auto bundled = QCoreApplication::applicationDirPath()
+			+ u"/deltachat-rpc-server"_q;
+		if (QFileInfo::exists(bundled)) {
+			program = bundled;
+		}
+	}
 	const auto accounts = ResolveAccountsPath();
 	QDir().mkpath(accounts);
 	_rpc = new DeltaRpc(this);

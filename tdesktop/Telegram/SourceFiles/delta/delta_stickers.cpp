@@ -107,6 +107,7 @@ constexpr BuiltInSpec kBuiltInPacks[] = {
 	const auto appDir = QCoreApplication::applicationDirPath();
 	const QStringList candidates = {
 		appDir + u"/built-in-stickers"_q,
+		appDir + u"/../Resources/built-in-stickers"_q,
 		appDir + u"/../share/deltagram/built-in-stickers"_q,
 		QDir::currentPath() + u"/assets/built-in-stickers"_q,
 	};
