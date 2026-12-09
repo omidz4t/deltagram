@@ -1,3 +1,7 @@
+0.5.1 (09.12.26)
+
+- release: format tdesktop/changelog.txt dates as DD.MM.YY for appstream
+
 0.5.0 (09.12.26)
 
 - retain contact selection callbacks through picker closure

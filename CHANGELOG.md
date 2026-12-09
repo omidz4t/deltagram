@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: 8b7bddbb20bcc11be1a86d8a1579f8a547962ebf -->
+<!-- release-commit: 26c6947537d6028a74061b5ab29ae4a3b1406061 -->
+
+## 0.5.1 (2026-12-09)
+
+### Bug Fixes
+- **release**: format tdesktop/changelog.txt dates as DD.MM.YY for appstream ([26c6947](https://github.com/omidz4t/deltagram/commit/26c6947537d6028a74061b5ab29ae4a3b1406061))
 
 ## 0.5.0 (2026-12-09)
 
