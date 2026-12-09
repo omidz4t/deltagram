@@ -15,6 +15,9 @@ if [[ ! -d "$APP_SRC" ]]; then
   APP_SRC="$BUILD_DIR/bin/Telegram.app"
 fi
 if [[ ! -d "$APP_SRC" ]]; then
+  APP_SRC="$(find "$BUILD_DIR" -maxdepth 3 -name 'Telegram.app' -type d | head -n 1 || true)"
+fi
+if [[ ! -d "$APP_SRC" ]]; then
   echo "Missing built Telegram.app in $BUILD_DIR" >&2
   exit 1
 fi

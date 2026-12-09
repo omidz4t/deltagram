@@ -268,7 +268,7 @@ jobs:
     needs: release
     if: needs.release.outputs.compile_required == 'true'
     runs-on: macos-15
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       CMAKE_GENERATOR: Ninja
       CMAKE_BUILD_TYPE: Release
@@ -278,7 +278,8 @@ jobs:
       TLOTTIE_REV: 31f1b542f8
       CCACHE_DIR: ${{ github.workspace }}/data/ccache-macos
       CCACHE_MAXSIZE: 5G
-      CCACHE_SLOPPINESS: pch_defines,time_macros
+      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+      CCACHE_PCH_EXTSUM: "true"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -367,10 +368,11 @@ jobs:
           path: |
             data/ccache-macos
             data/prebuilt-core
-          key: macos-compile-v1-${{ runner.arch }}-${{ env.MACOS_CACHE_KEY }}-${{ needs.release.outputs.sha }}
+          key: macos-compile-v2-${{ runner.arch }}-${{ env.MACOS_CACHE_KEY }}-${{ needs.release.outputs.sha }}
           restore-keys: |
+            macos-compile-v2-${{ runner.arch }}-${{ env.MACOS_CACHE_KEY }}-
+            macos-compile-v2-${{ runner.arch }}-
             macos-compile-v1-${{ runner.arch }}-${{ env.MACOS_CACHE_KEY }}-
-            macos-compile-v1-${{ runner.arch }}-
 
       - name: Compile Deltagram for macOS arm64
         env:
@@ -392,7 +394,8 @@ jobs:
             -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON \
             -DDESKTOP_APP_DISABLE_CRASH_REPORTS=ON \
             "${API_ARGS[@]}"
-          cmake --build data/tdesktop-macos --target Telegram -j"$JOBS"
+          # Cap parallelism at 2 on 7 GB RAM macos-15 runners to prevent clang++ PCH swap thrashing.
+          cmake --build data/tdesktop-macos --target Telegram -j2
           ccache --show-stats
 
       - name: Save macOS ccache and prebuilt Core cache
