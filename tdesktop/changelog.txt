@@ -1,3 +1,7 @@
+0.5.4 (09.12.26)
+
+- ci: honor DELTA_TEL_SOURCE_SHA in provenance and pin tg_owt for macOS
+
 0.5.3 (09.12.26)
 
 - ci: pass release SHA for Linux provenance and add qtmultimedia/zxing-cpp on macOS

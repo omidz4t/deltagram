@@ -1,7 +1,7 @@
-AppVersion         5003
+AppVersion         5004
 AppVersionStrMajor 0.5
-AppVersionStrSmall 0.5.3
-AppVersionStr      0.5.3
+AppVersionStrSmall 0.5.4
+AppVersionStr      0.5.4
 BetaChannel        1
 AlphaVersion       0
-AppVersionOriginal 0.5.3.beta
+AppVersionOriginal 0.5.4.beta

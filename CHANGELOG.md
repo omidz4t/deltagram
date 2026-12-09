@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: 920d9b7e7e00f22d3aac45f13143c004650830c9 -->
+<!-- release-commit: e7b7929317b300ab413980aff5f5a81685248328 -->
+
+## 0.5.4 (2026-12-09)
+
+### Bug Fixes
+- **ci**: honor DELTA_TEL_SOURCE_SHA in provenance and pin tg_owt for macOS ([e7b7929](https://github.com/omidz4t/deltagram/commit/e7b7929317b300ab413980aff5f5a81685248328))
 
 ## 0.5.3 (2026-12-09)
 
