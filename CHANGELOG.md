@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: e7b7929317b300ab413980aff5f5a81685248328 -->
+<!-- release-commit: 158483d43a6fed052c1ecc677cab9a3b68a6e8bc -->
+
+## 0.5.5 (2026-12-09)
+
+### Bug Fixes
+- **ci**: prevent macOS clang swap thrashing (-j2) and enable ccache PCH content hashing ([158483d](https://github.com/omidz4t/deltagram/commit/158483d43a6fed052c1ecc677cab9a3b68a6e8bc))
 
 ## 0.5.4 (2026-12-09)
 
