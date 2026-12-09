@@ -274,7 +274,10 @@ def update_changelog(existing, section_md, head_sha):
 
 
 def update_app_changelog(existing, version, changes, date_str):
-    lines = [f"{version} ({date_str})"]
+    # tdesktop's appstream changelog parser expects DD.MM.YY + blank line before bullets.
+    dt = datetime.date.fromisoformat(date_str)
+    short_date = dt.strftime("%d.%m.%y")
+    lines = [f"{version} ({short_date})", ""]
     for c in changes:
         prefix = f"{c.scope}: " if c.scope else ""
         lines.append(f"- {prefix}{c.description}")

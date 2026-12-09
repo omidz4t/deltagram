@@ -1,4 +1,5 @@
-0.5.0 (2026-12-09)
+0.5.0 (09.12.26)
+
 - retain contact selection callbacks through picker closure
 - settings: guard Core profiles from Telegram-only flows
 - preserve sender identity across blocking controls
