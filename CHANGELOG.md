@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: 0ad40c941e62d952b8abe6bbb63db8bda10487e3 -->
+<!-- release-commit: 411bbde349edb4fdffbb5a3b009ce7e68c37dc57 -->
+
+## 0.5.7 (2026-12-09)
+
+### Bug Fixes
+- **ci**: keep /usr/bin/swiftc shim on macOS so SDKROOT is resolved ([411bbde](https://github.com/omidz4t/deltagram/commit/411bbde349edb4fdffbb5a3b009ce7e68c37dc57))
 
 ## 0.5.6 (2026-12-09)
 
