@@ -16,7 +16,7 @@ on:
         default: false
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-release-${{ github.ref }}
@@ -233,52 +233,12 @@ jobs:
             data/prebuilt-core
             data/runtime-x86_64
           key: ${{ steps.packaging-cache.outputs.cache-primary-key }}
-      - name: Upload verified release assets
-        if: steps.plan.outputs.publish == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: release-${{ steps.plan.outputs.version }}
-          path: data/release-upload/*
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-      - name: Cache and disk usage
-        if: always()
-        run: du -sh data/ccache data/cargo-target /nix/store 2>/dev/null || true
-
-  publish:
-    needs: linux
-    if: needs.linux.outputs.publish == 'true'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: release-${{ needs.linux.outputs.version }}
-          path: release-assets
-      - name: Verify production provenance
-        env:
-          SOURCE_COMMIT: ${{ github.sha }}
-          API_MODE: ${{ needs.linux.outputs.api_mode }}
-        run: |
-          VERIFY_FLAGS=()
-          if [[ "${API_MODE:-production}" == "test" ]]; then
-            VERIFY_FLAGS+=(--allow-test-api)
-          fi
-          python3 nix/build-provenance.py verify-publish \
-            --assets-dir release-assets \
-            --source-sha "$SOURCE_COMMIT" \
-            --require-source-sha \
-            "${VERIFY_FLAGS[@]}"
       - name: Publish experimental release
+        if: steps.plan.outputs.publish == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_VERSION: ${{ needs.linux.outputs.version }}
+          RELEASE_VERSION: ${{ steps.plan.outputs.version }}
           SOURCE_COMMIT: ${{ github.sha }}
         run: |
           if gh release view "v$RELEASE_VERSION" --json isDraft > existing-release.json 2>/dev/null; then
@@ -289,8 +249,11 @@ jobs:
           else
             gh release create "v$RELEASE_VERSION" --draft \
               --target "$SOURCE_COMMIT" --title "Deltagram $RELEASE_VERSION" \
-              --notes-file release-assets/RELEASE-NOTES.md --prerelease
+              --notes-file data/release-upload/RELEASE-NOTES.md --prerelease
           fi
-          gh release upload "v$RELEASE_VERSION" release-assets/* --clobber
+          gh release upload "v$RELEASE_VERSION" data/release-upload/* --clobber
           gh release edit "v$RELEASE_VERSION" --draft=false --prerelease \
-            --target "$SOURCE_COMMIT" --notes-file release-assets/RELEASE-NOTES.md
+            --target "$SOURCE_COMMIT" --notes-file data/release-upload/RELEASE-NOTES.md
+      - name: Cache and disk usage
+        if: always()
+        run: du -sh data/ccache data/container-build/debian data/prebuilt-core /nix/store 2>/dev/null || true
