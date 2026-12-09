@@ -22,14 +22,21 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "ui/empty_userpic.h"
 #include "styles/style_dialogs.h"
 #include <QtGui/QPainterPath>
+#include <QtWidgets/QTextEdit>
 #include "delta/delta_bridge.h"
 #include "delta/group_info.h"
 #include "delta/core_profile_actions.h"
 #include "delta/media_identity.h"
 #include "rpl/variable.h"
+#include "base/event_filter.h"
+#include "core/application.h"
 #include "core/ui_integration.h"
 #include "core/file_utilities.h"
+#include "delta/account_backend.h"
+#include "main/main_account.h"
+#include "main/main_domain.h"
 #include "main/main_session.h"
+#include "window/window_controller.h"
 #include "window/window_session_controller.h"
 #include "dialogs/dialogs_key.h"
 #include "storage/storage_account.h"
@@ -2265,21 +2272,101 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 	const auto window = base::make_weak(controller);
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(rpl::single(u"QR Invite Code"_q));
+		struct PillSlideState {
+			Ui::Animations::Simple anim;
+			bool toScan = false;
+			bool initialized = false;
+		};
 		const auto tabs = box->addRow(
-			object_ptr<Ui::FixedHeightWidget>(box, 48),
-			style::margins());
-		const auto inviteTab = Ui::CreateChild<Ui::SettingsButton>(
+			object_ptr<Ui::FixedHeightWidget>(box, 38),
+			QMargins(
+				st::boxRowPadding.left(),
+				4,
+				st::boxRowPadding.right(),
+				12));
+		const auto slide = tabs->lifetime().make_state<PillSlideState>();
+
+		class PillTabButton final : public Ui::AbstractButton {
+		public:
+			PillTabButton(
+				QWidget *parent,
+				QString text,
+				Fn<float64()> activeWeight)
+			: AbstractButton(parent)
+			, _text(std::move(text))
+			, _activeWeight(std::move(activeWeight)) {
+				setPointerCursor(true);
+			}
+
+		protected:
+			void paintEvent(QPaintEvent *) override {
+				auto p = Painter(this);
+				auto hq = PainterHighQualityEnabler(p);
+				const auto weight = _activeWeight();
+				if (weight < 0.5 && (isOver() || isDown())) {
+					const auto r = QRectF(rect());
+					const auto radius = r.height() / 2.;
+					p.setPen(Qt::NoPen);
+					p.setBrush(st::windowBgRipple);
+					p.drawRoundedRect(r, radius, radius);
+				}
+				const auto fg = anim::color(
+					isOver() ? st::windowFg : st::windowSubTextFg,
+					st::activeButtonFg,
+					weight);
+				p.setPen(fg);
+				p.setFont(st::semiboldFont);
+				p.drawText(rect(), Qt::AlignCenter, _text);
+			}
+
+		private:
+			QString _text;
+			Fn<float64()> _activeWeight;
+		};
+
+		tabs->paintRequest() | rpl::on_next([=] {
+			auto p = Painter(tabs);
+			auto hq = PainterHighQualityEnabler(p);
+			const auto r = QRectF(tabs->rect());
+			const auto radius = r.height() / 2.;
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::windowBgOver);
+			p.drawRoundedRect(r, radius, radius);
+			auto border = st::windowSubTextFg->c;
+			border.setAlpha(45);
+			p.setPen(QPen(border, 1));
+			p.setBrush(Qt::NoBrush);
+			p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), radius - 0.5, radius - 0.5);
+
+			const auto pad = 3.;
+			const auto innerW = std::max(0., r.width() - 2. * pad);
+			const auto innerH = std::max(0., r.height() - 2. * pad);
+			const auto half = innerW / 2.;
+			const auto progress = slide->anim.value(slide->toScan ? 1. : 0.);
+			const auto pillRect = QRectF(
+				pad + half * progress,
+				pad,
+				half,
+				innerH);
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::activeButtonBg);
+			p.drawRoundedRect(pillRect, innerH / 2., innerH / 2.);
+		}, tabs->lifetime());
+		const auto inviteTab = Ui::CreateChild<PillTabButton>(
 			tabs,
-			rpl::single(u"QR Invite Code"_q),
-			st::settingsButtonNoIcon);
-		const auto scanTab = Ui::CreateChild<Ui::SettingsButton>(
+			u"QR Invite Code"_q,
+			[=] { return 1. - slide->anim.value(slide->toScan ? 1. : 0.); });
+		const auto scanTab = Ui::CreateChild<PillTabButton>(
 			tabs,
-			rpl::single(u"Scan QR Code"_q),
-			st::settingsButtonNoIcon);
+			u"Scan QR Code"_q,
+			[=] { return slide->anim.value(slide->toScan ? 1. : 0.); });
 		tabs->widthValue() | rpl::on_next([=](int width) {
-			const auto half = width / 2;
-			inviteTab->setGeometry(0, 0, half, tabs->height());
-			scanTab->setGeometry(half, 0, width - half, tabs->height());
+			const auto pad = 3;
+			const auto innerW = std::max(0, width - 2 * pad);
+			const auto innerH = std::max(0, tabs->height() - 2 * pad);
+			const auto half = innerW / 2;
+			inviteTab->setGeometry(pad, pad, half, innerH);
+			scanTab->setGeometry(pad + half, pad, innerW - half, innerH);
 		}, tabs->lifetime());
 		const auto canvasWrap = box->addRow(
 			object_ptr<Ui::SlideWrap<Ui::FixedHeightWidget>>(box,
@@ -2303,16 +2390,65 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 					rpl::single(u"Paste an invite code"_q))));
 		const auto field = fieldWrap->entity();
 
+		const auto kMaxCanvasHeight = 280;
+		const auto kMinCameraHeight = 140;
+		const auto syncCanvasHeight = [=] {
+			const auto w = canvas->width();
+			if (w <= 0) {
+				return;
+			}
+			auto targetH = kMaxCanvasHeight;
+			if (*scanning) {
+				const auto src = preview->isNull()
+					? QSize(16, 9)
+					: preview->size();
+				const auto fitted = src.scaled(
+					QSize(w, kMaxCanvasHeight),
+					Qt::KeepAspectRatio);
+				targetH = std::clamp(
+					fitted.height(),
+					kMinCameraHeight,
+					kMaxCanvasHeight);
+			}
+			if (canvas->height() != targetH) {
+				canvas->resize(w, targetH);
+			}
+		};
+		canvas->widthValue() | rpl::on_next([=](int) {
+			syncCanvasHeight();
+		}, canvas->lifetime());
+
 		canvas->paintRequest() | rpl::on_next([=] {
-			auto p = QPainter(canvas);
-			p.fillRect(canvas->rect(), Qt::white);
-			const auto &source = *scanning ? *preview : *image;
-			if (!source.isNull()) {
-				const auto size = source.size().scaled(
-					canvas->size() - QSize(24, 24), Qt::KeepAspectRatio);
-				p.drawImage(QRect(QPoint(
-					(canvas->width() - size.width()) / 2,
-					(canvas->height() - size.height()) / 2), size), source);
+			auto p = Painter(canvas);
+			auto hq = PainterHighQualityEnabler(p);
+			if (*scanning) {
+				if (!preview->isNull()) {
+					const auto size = preview->size().scaled(
+						canvas->size(),
+						Qt::KeepAspectRatio);
+					const auto target = QRect(
+						(canvas->width() - size.width()) / 2,
+						(canvas->height() - size.height()) / 2,
+						size.width(),
+						size.height());
+					QPainterPath clip;
+					clip.addRoundedRect(QRectF(target), 10., 10.);
+					p.setClipPath(clip);
+					p.drawImage(target, *preview);
+				}
+			} else {
+				QPainterPath clip;
+				clip.addRoundedRect(QRectF(canvas->rect()), 12., 12.);
+				p.setClipPath(clip);
+				p.fillRect(canvas->rect(), Qt::white);
+				if (!image->isNull()) {
+					const auto size = image->size().scaled(
+						canvas->size() - QSize(24, 24),
+						Qt::KeepAspectRatio);
+					p.drawImage(QRect(QPoint(
+						(canvas->width() - size.width()) / 2,
+						(canvas->height() - size.height()) / 2), size), *image);
+				}
 			}
 		}, canvas->lifetime());
 		const auto weak = QPointer<Ui::GenericBox>(box.get());
@@ -2387,6 +2523,7 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 			[=](const QVideoFrame &frame) {
 				if (!*scanning || !camera->isActive()) return;
 				*preview = frame.toImage();
+				syncCanvasHeight();
 				canvas->update();
 				if (!preview->isNull()) cameraTimeout->stop();
 				if (timer->elapsed() >= 500) {
@@ -2484,9 +2621,32 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 			});
 		};
 		const auto showCode = [=](bool code) {
+			const auto nextScan = !code;
+			if (!slide->initialized) {
+				slide->initialized = true;
+				slide->toScan = nextScan;
+				slide->anim.stop();
+				tabs->update();
+				inviteTab->update();
+				scanTab->update();
+			} else if (slide->toScan != nextScan) {
+				const auto from = slide->anim.value(slide->toScan ? 1. : 0.);
+				slide->toScan = nextScan;
+				slide->anim.start(
+					[=] {
+						tabs->update();
+						inviteTab->update();
+						scanTab->update();
+					},
+					from,
+					nextScan ? 1. : 0.,
+					200,
+					anim::easeOutCubic);
+			}
 			cameraTimeout->stop();
 			camera->stop();
 			*scanning = !code;
+			syncCanvasHeight();
 			canvasWrap->toggle(code, anim::type::instant);
 			actionsWrap->toggle(!code, anim::type::instant);
 			fieldWrap->toggle(!code, anim::type::instant);
@@ -3737,6 +3897,531 @@ void ShowMessageInfo(not_null<Window::SessionController*> controller, int messag
 			box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 		}));
 	});
+}
+
+void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
+	const auto weakController = base::make_weak(controller);
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(u"Accounts"_q));
+		box->setWidth(st::boxWidth);
+		box->setMaxHeight(style::ConvertScale(460));
+
+		struct Entry {
+			bool isCore = false;
+			int coreId = 0;
+			Main::Account *tgAccount = nullptr;
+			QString name;
+			QString subtitle;
+			QString searchBlob;
+			QString avatarPath;
+			QImage avatarImage;
+			QColor color;
+			QString initial;
+			bool active = false;
+		};
+
+		const auto loadRectPhoto = [](const QString &path, int size) {
+			if (path.isEmpty() || !QFileInfo::exists(path)) {
+				return QImage();
+			}
+			const auto ratio = style::DevicePixelRatio();
+			const auto px = size * ratio;
+			auto img = QImage(path);
+			if (img.isNull()) {
+				return QImage();
+			}
+			auto scaled = img.scaled(
+				px,
+				px,
+				Qt::KeepAspectRatioByExpanding,
+				Qt::SmoothTransformation);
+			const auto x = (scaled.width() - px) / 2;
+			const auto y = (scaled.height() - px) / 2;
+			auto cropped = scaled.copy(x, y, px, px)
+				.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+			cropped.setDevicePixelRatio(ratio);
+			return cropped;
+		};
+
+		class AccountSwitcherRow final : public Ui::AbstractButton {
+		public:
+			AccountSwitcherRow(
+				QWidget *parent,
+				const Entry &entry)
+			: AbstractButton(parent)
+			, _entry(entry) {
+				resize(st::boxWidth, st::defaultPeerListItem.height);
+				setPointerCursor(true);
+			}
+
+			void setSelected(bool selected) {
+				if (_selected != selected) {
+					_selected = selected;
+					update();
+				}
+			}
+
+			void setContextActions(
+					Fn<void()> moveToTop,
+					Fn<void()> openSettings,
+					Fn<void()> remove) {
+				_moveToTop = std::move(moveToTop);
+				_openSettings = std::move(openSettings);
+				_remove = std::move(remove);
+			}
+
+		protected:
+			void contextMenuEvent(QContextMenuEvent *e) override {
+				if (!_moveToTop && !_openSettings && !_remove) {
+					return;
+				}
+				_popup = base::make_unique_q<Ui::PopupMenu>(
+					this,
+					st::popupMenuWithIcons);
+				if (_moveToTop) {
+					_popup->addAction(
+						u"Move to top"_q,
+						_moveToTop,
+						&st::menuIconPin);
+				}
+				if (_openSettings) {
+					_popup->addAction(
+						u"Settings"_q,
+						_openSettings,
+						&st::menuIconSettings);
+				}
+				if (_remove) {
+					_popup->addAction(
+						u"Delete"_q,
+						_remove,
+						&st::menuIconDelete);
+				}
+				_popup->popup(e->globalPos());
+				e->accept();
+			}
+
+			void paintEvent(QPaintEvent *) override {
+				auto p = Painter(this);
+				auto hq = PainterHighQualityEnabler(p);
+				const auto over = isOver() || isDown() || _selected;
+				if (over) {
+					p.fillRect(rect(), st::windowBgOver);
+				}
+
+				const auto padX = st::boxRowPadding.left();
+				const auto avatarSize = 36;
+				const auto avatarTop = (height() - avatarSize) / 2;
+				const auto avatarRect = QRect(padX, avatarTop, avatarSize, avatarSize);
+
+				QPainterPath clip;
+				clip.addEllipse(QRectF(avatarRect));
+				p.save();
+				p.setClipPath(clip);
+				if (!_entry.avatarImage.isNull()) {
+					p.drawImage(avatarRect, _entry.avatarImage);
+				} else if (_entry.tgAccount && _entry.tgAccount->sessionExists()) {
+					const auto user = _entry.tgAccount->session().user();
+					if (const auto cloud = user->userpicCloudImage(_tgView)) {
+						p.drawImage(avatarRect, *cloud);
+					} else {
+						p.fillRect(avatarRect, _entry.color);
+						p.setPen(Qt::white);
+						p.setFont(st::semiboldFont);
+						p.drawText(avatarRect, Qt::AlignCenter, _entry.initial);
+					}
+				} else {
+					p.fillRect(avatarRect, _entry.color);
+					p.setPen(Qt::white);
+					p.setFont(st::semiboldFont);
+					p.drawText(avatarRect, Qt::AlignCenter, _entry.initial);
+				}
+				p.restore();
+
+				if (_entry.active) {
+					p.setPen(QPen(st::windowActiveTextFg->c, 2));
+					p.setBrush(Qt::NoBrush);
+					p.drawEllipse(QRectF(avatarRect).adjusted(1, 1, -1, -1));
+				}
+
+				const auto textLeft = padX + avatarSize + 12;
+				const auto badgeWidth = _entry.active ? 54 : 0;
+				const auto textRight = width() - padX - badgeWidth;
+				const auto availW = std::max(0, textRight - textLeft);
+
+				p.setPen(st::windowFg);
+				p.setFont(st::semiboldFont);
+				const auto nameStr = st::semiboldFont->elided(_entry.name, availW);
+				if (_entry.subtitle.isEmpty()) {
+					p.drawText(
+						QRect(textLeft, 0, availW, height()),
+						Qt::AlignVCenter | Qt::AlignLeft,
+						nameStr);
+				} else {
+					const auto nameH = st::semiboldFont->height;
+					const auto subH = st::normalFont->height;
+					const auto totalH = nameH + subH + 2;
+					const auto topY = (height() - totalH) / 2;
+					p.drawText(
+						QRect(textLeft, topY, availW, nameH),
+						Qt::AlignVCenter | Qt::AlignLeft,
+						nameStr);
+					p.setPen(st::windowSubTextFg);
+					p.setFont(st::normalFont);
+					p.drawText(
+						QRect(textLeft, topY + nameH + 2, availW, subH),
+						Qt::AlignVCenter | Qt::AlignLeft,
+						st::normalFont->elided(_entry.subtitle, availW));
+				}
+
+				if (_entry.active) {
+					const auto pillH = 20;
+					const auto pillRect = QRect(
+						width() - padX - 48,
+						(height() - pillH) / 2,
+						48,
+						pillH);
+					auto bg = st::windowActiveTextFg->c;
+					bg.setAlpha(36);
+					p.setPen(Qt::NoPen);
+					p.setBrush(bg);
+					p.drawRoundedRect(pillRect, 6, 6);
+					p.setPen(st::windowActiveTextFg);
+					p.setFont(st::boxTextFont);
+					p.drawText(pillRect, Qt::AlignCenter, u"Active"_q);
+				}
+			}
+
+		private:
+			Entry _entry;
+			mutable Ui::PeerUserpicView _tgView;
+			bool _selected = false;
+			Fn<void()> _moveToTop;
+			Fn<void()> _openSettings;
+			Fn<void()> _remove;
+			base::unique_qptr<Ui::PopupMenu> _popup;
+		};
+
+		struct State {
+			std::vector<Entry> all;
+			std::vector<Entry> visible;
+			std::vector<QPointer<AccountSwitcherRow>> rows;
+			int selected = -1;
+			QString query;
+			QPointer<Ui::VerticalLayout> listHost;
+			QPointer<Ui::InputField> search;
+			QJsonArray coreAccounts;
+			Fn<void()> refreshProfiles;
+		};
+		const auto state = box->lifetime().make_state<State>();
+
+		const auto topWrap = box->setPinnedToTopContent(
+			object_ptr<Ui::PaddingWrap<Ui::InputField>>(
+				box,
+				object_ptr<Ui::InputField>(
+					box,
+					st::dialogsFilter,
+					tr::lng_dlg_filter()),
+				QMargins(
+					st::boxRowPadding.left(),
+					st::boxRowPadding.top(),
+					st::boxRowPadding.right(),
+					st::boxRowPadding.top())));
+		const auto search = topWrap->entity();
+		state->search = search;
+		search->customUpDown(true);
+
+		const auto container = box->verticalLayout();
+		state->listHost = container->add(
+			object_ptr<Ui::VerticalLayout>(container));
+
+		const auto activateEntry = [=](const Entry &entry) {
+			const auto strong = weakController.get();
+			box->closeBox();
+			if (!strong || entry.active) {
+				return;
+			}
+			if (entry.isCore) {
+				auto &domain = Core::App().domain();
+				if (!UsesCoreBackend(&domain.active())) {
+					for (const auto &[idx, account] : domain.accounts()) {
+						if (UsesCoreBackend(account.get())) {
+							domain.activate(account.get());
+							break;
+						}
+					}
+				}
+				SwitchProfile(entry.coreId, crl::guard(strong, [=](QString error) {
+					if (!error.isEmpty()) {
+						strong->showToast(error);
+					}
+				}));
+			} else if (entry.tgAccount) {
+				Core::App().domain().activate(entry.tgAccount);
+			}
+		};
+
+		const auto updateSelection = [=](int next) {
+			if (state->rows.empty()) {
+				state->selected = -1;
+				return;
+			}
+			const auto count = int(state->rows.size());
+			state->selected = std::clamp(next, 0, count - 1);
+			for (auto i = 0; i < count; ++i) {
+				if (const auto row = state->rows[i]) {
+					row->setSelected(i == state->selected);
+				}
+			}
+		};
+
+		const auto rebuildVisible = [=] {
+			if (!state->listHost) {
+				return;
+			}
+			while (state->listHost->count() > 0) {
+				delete state->listHost->widgetAt(0);
+			}
+			state->rows.clear();
+			state->visible.clear();
+
+			const auto q = state->query.trimmed();
+			for (const auto &entry : state->all) {
+				if (q.isEmpty() || entry.searchBlob.contains(q, Qt::CaseInsensitive)) {
+					state->visible.push_back(entry);
+				}
+			}
+
+			if (state->visible.empty()) {
+				state->listHost->add(
+					object_ptr<Ui::FlatLabel>(
+						state->listHost,
+						rpl::single(u"No matching accounts"_q),
+						st::aboutLabel),
+					QMargins(
+						st::boxRowPadding.left(),
+						24,
+						st::boxRowPadding.right(),
+						24));
+				state->selected = -1;
+			} else {
+				for (const auto &entry : state->visible) {
+					const auto row = state->listHost->add(
+						object_ptr<AccountSwitcherRow>(state->listHost, entry));
+					row->setClickedCallback([=] {
+						activateEntry(entry);
+					});
+					const auto openSettings = [=] {
+						const auto strong = weakController.get();
+						box->closeBox();
+						if (!strong) {
+							return;
+						}
+						if (entry.isCore) {
+							auto &domain = Core::App().domain();
+							if (!UsesCoreBackend(&domain.active())) {
+								for (const auto &[idx, account] : domain.accounts()) {
+									if (UsesCoreBackend(account.get())) {
+										domain.activate(account.get());
+										break;
+									}
+								}
+							}
+							if (entry.active) {
+								strong->showSettings();
+							} else {
+								SwitchProfile(
+									entry.coreId,
+									crl::guard(strong, [=](QString error) {
+										if (!error.isEmpty()) {
+											strong->showToast(error);
+										} else {
+											strong->showSettings();
+										}
+									}));
+							}
+						} else if (entry.tgAccount) {
+							Core::App().domain().activate(entry.tgAccount);
+							if (const auto w = strong->widget()->sessionController()) {
+								w->showSettings();
+							}
+						}
+					};
+					if (entry.isCore) {
+						const auto id = entry.coreId;
+						const auto name = entry.name;
+						row->setContextActions(
+							[=] {
+								const auto strong = weakController.get();
+								if (!strong) {
+									return;
+								}
+								MoveProfileToTop(
+									id,
+									crl::guard(strong, [=](QString error) {
+										if (!error.isEmpty()) {
+											strong->show(Ui::MakeInformBox(error));
+										} else if (state->refreshProfiles) {
+											state->refreshProfiles();
+										}
+									}));
+							},
+							openSettings,
+							[=] {
+								const auto strong = weakController.get();
+								if (!strong) {
+									return;
+								}
+								strong->show(Ui::MakeConfirmBox({
+									.text = u"Delete profile %1?"_q.arg(name),
+									.confirmed = crl::guard(strong, [=](Fn<void()> close) {
+										close();
+										RemoveProfile(
+											id,
+											crl::guard(strong, [=](QString error) {
+												if (!error.isEmpty()) {
+													strong->show(Ui::MakeInformBox(error));
+												} else if (state->refreshProfiles) {
+													state->refreshProfiles();
+												}
+											}));
+									}),
+									.confirmText = u"Delete"_q,
+									.confirmStyle = &st::attentionBoxButton,
+								}));
+							});
+					} else {
+						row->setContextActions(nullptr, openSettings, nullptr);
+					}
+					state->rows.push_back(row);
+				}
+				state->selected = -1;
+			}
+			state->listHost->resizeToWidth(st::boxWidth);
+		};
+
+		const auto rebuildAll = [=](const QJsonArray &coreAccounts) {
+			state->coreAccounts = coreAccounts;
+			state->all.clear();
+
+			const auto &domain = Core::App().domain();
+			const auto activeAccount = &domain.active();
+			const auto coreIsActive = UsesCoreBackend(activeAccount);
+
+			for (const auto &value : coreAccounts) {
+				const auto account = value.toObject();
+				if (account.value(u"kind"_q).toString() != u"Configured"_q) {
+					continue;
+				}
+				Entry e;
+				e.isCore = true;
+				e.coreId = account.value(u"id"_q).toInt();
+				e.name = account.value(u"displayName"_q).toString().trimmed();
+				if (e.name.isEmpty()) {
+					e.name = u"Profile"_q;
+				}
+				e.subtitle = account.value(u"privateTag"_q).toString().trimmed();
+				e.color = QColor(account.value(u"color"_q).toString());
+				if (!e.color.isValid()) {
+					e.color = QColor(0x5A, 0x8F, 0xC7);
+				}
+				e.initial = e.name.left(1).toUpper();
+				e.avatarPath = account.value(u"profileImage"_q).toString();
+				e.avatarImage = loadRectPhoto(e.avatarPath, 36);
+				e.active = coreIsActive && account.value(u"selected"_q).toBool();
+				e.searchBlob = e.name + u' ' + e.subtitle + u" core delta"_q;
+				state->all.push_back(std::move(e));
+			}
+
+			for (const auto &account : domain.orderedAccounts()) {
+				if (UsesCoreBackend(account) || !account->sessionExists()) {
+					continue;
+				}
+				const auto user = account->session().user();
+				Entry e;
+				e.isCore = false;
+				e.tgAccount = account;
+				e.name = user->name().trimmed();
+				if (e.name.isEmpty()) {
+					e.name = u"Telegram"_q;
+				}
+				const auto uname = user->username();
+				e.subtitle = uname.isEmpty()
+					? u"Telegram"_q
+					: (u"@"_q + uname + u" · Telegram"_q);
+				e.color = QColor(0x2A, 0x8B, 0xF2);
+				e.initial = e.name.left(1).toUpper();
+				e.active = (account == activeAccount);
+				e.searchBlob = e.name + u' ' + uname + u" telegram"_q;
+				state->all.push_back(std::move(e));
+			}
+
+			rebuildVisible();
+		};
+
+		search->changes() | rpl::on_next([=] {
+			state->query = search->getLastText();
+			rebuildVisible();
+		}, search->lifetime());
+
+		search->submits() | rpl::on_next([=] {
+			const auto idx = (state->selected >= 0)
+				? state->selected
+				: (!state->query.trimmed().isEmpty() && !state->visible.empty()
+					? 0
+					: -1);
+			if (idx >= 0 && idx < int(state->visible.size())) {
+				activateEntry(state->visible[idx]);
+			}
+		}, search->lifetime());
+
+		search->cancelled() | rpl::on_next([=] {
+			box->closeBox();
+		}, search->lifetime());
+
+		base::install_event_filter(search->rawTextEdit(), [=](not_null<QEvent*> e) {
+			if (e->type() == QEvent::KeyPress) {
+				const auto key = static_cast<QKeyEvent*>(e.get())->key();
+				if (key == Qt::Key_Down) {
+					updateSelection(state->selected < 0 ? 0 : state->selected + 1);
+					return base::EventFilterResult::Cancel;
+				} else if (key == Qt::Key_Up) {
+					if (state->selected >= 0) {
+						updateSelection(state->selected - 1);
+					}
+					return base::EventFilterResult::Cancel;
+				}
+			}
+			return base::EventFilterResult::Continue;
+		});
+
+		box->setFocusCallback([=] {
+			search->setFocusFast();
+		});
+
+		state->refreshProfiles = crl::guard(box, [=] {
+			ListProfiles(crl::guard(box, [=](QJsonArray accounts) {
+				rebuildAll(accounts);
+			}));
+		});
+
+		if (const auto cached = CachedProfiles(); !cached.isEmpty()) {
+			rebuildAll(cached);
+		} else {
+			rebuildAll(QJsonArray());
+		}
+		state->refreshProfiles();
+
+		if (UsesCoreBackend(&controller->session())) {
+			box->addLeftButton(rpl::single(u"Add Profile"_q), [=] {
+				const auto strong = weakController.get();
+				box->closeBox();
+				if (strong) {
+					strong->widget()->showDeltaAddProfile();
+				}
+			});
+		}
+		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+	}));
 }
 
 } // namespace Delta

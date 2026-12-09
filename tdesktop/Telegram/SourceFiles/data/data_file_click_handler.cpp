@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_file_click_handler.h"
+#include "delta/delta_bridge.h"
 
 #include "core/click_handler_types.h"
 #include "core/file_utilities.h"
@@ -129,6 +130,15 @@ void DocumentSaveClickHandler::SaveAndTrack(
 		not_null<DocumentData*> document,
 		Mode mode,
 		Fn<void()> started) {
+	if (itemId
+		&& Delta::OwnsSession(&document->session())
+		&& Delta::CanDownloadMessage(int(itemId.msg.bare))) {
+		Delta::DownloadMessage(int(itemId.msg.bare));
+		if (started) {
+			started();
+		}
+		return;
+	}
 	Save(itemId ? itemId : Data::FileOrigin(), document, mode, [=] {
 		if (document->loading() && !document->loadingFilePath().isEmpty()) {
 			if (const auto item = document->owner().message(itemId)) {

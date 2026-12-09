@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/media/history_view_file.h"
+#include "delta/delta_bridge.h"
 
 #include "lang/lang_keys.h"
 #include "ui/text/format_values.h"
@@ -162,6 +163,11 @@ void File::setDocumentLinks(
 		std::make_shared<DocumentOpenClickHandler>(
 			document,
 			crl::guard(this, [=](FullMsgId id) {
+				if (Delta::OwnsSession(&document->session())
+					&& Delta::CanDownloadMessage(int(id.msg.bare))) {
+					Delta::DownloadMessage(int(id.msg.bare));
+					return;
+				}
 				if (!openHook || !openHook()) {
 					_parent->delegate()->elementOpenDocument(document, id);
 				}

@@ -573,6 +573,123 @@ QHash<QString, PendingUpload> PendingUploads;
 		MTPint());
 }
 
+[[nodiscard]] MTPMessageMedia MakePendingDownloadMedia(
+		int id,
+		const QString &kind,
+		const QString &mime,
+		const QString &name,
+		int durationMs,
+		qint64 bytes,
+		int date) {
+	const auto documentId = MessageMediaId(id);
+	const auto seconds = (durationMs > 0)
+		? std::max(1, (durationMs + 999) / 1000)
+		: 0;
+	const auto isVoice = (kind == u"Voice"_q) || LooksLikeVoice(kind, mime, name);
+	const auto isAudio = !isVoice && (kind == u"Audio"_q);
+	auto displayName = name.trimmed();
+	if (displayName.isEmpty()) {
+		if (isVoice) {
+			displayName = u"Voice message.ogg"_q;
+		} else if (isAudio) {
+			displayName = u"Audio"_q;
+		} else if (kind == u"Video"_q) {
+			displayName = u"Video"_q;
+		} else if (kind == u"Image"_q) {
+			displayName = u"Photo"_q;
+		} else if (kind == u"Gif"_q) {
+			displayName = u"GIF"_q;
+		} else if (kind == u"Sticker"_q) {
+			displayName = u"Sticker"_q;
+		} else {
+			displayName = u"File"_q;
+		}
+	}
+	auto docMime = mime.trimmed();
+	if (docMime.isEmpty()) {
+		if (isVoice) {
+			docMime = u"audio/ogg"_q;
+		} else if (isAudio) {
+			docMime = u"audio/mpeg"_q;
+		} else if (kind == u"Video"_q) {
+			docMime = u"video/mp4"_q;
+		} else if (kind == u"Image"_q) {
+			docMime = u"image/jpeg"_q;
+		} else if (kind == u"Gif"_q) {
+			docMime = u"image/gif"_q;
+		} else {
+			docMime = u"application/octet-stream"_q;
+		}
+	}
+	auto attributes = QVector<MTPDocumentAttribute>();
+	auto mediaFlags = MTPDmessageMediaDocument::Flags(
+		MTPDmessageMediaDocument::Flag::f_document);
+	if (isVoice) {
+		mediaFlags |= MTPDmessageMediaDocument::Flag::f_voice;
+		attributes.push_back(MTP_documentAttributeAudio(
+			MTP_flags(MTPDdocumentAttributeAudio::Flag::f_voice),
+			MTP_int(seconds),
+			MTPstring(),
+			MTPstring(),
+			MTPbytes()));
+	} else if (isAudio) {
+		attributes.push_back(MTP_documentAttributeAudio(
+			MTP_flags(MTPDdocumentAttributeAudio::Flag::f_title),
+			MTP_int(seconds),
+			MTP_string(displayName),
+			MTPstring(),
+			MTPbytes()));
+	}
+	attributes.push_back(MTP_documentAttributeFilename(MTP_string(displayName)));
+	return MTP_messageMediaDocument(
+		MTP_flags(mediaFlags),
+		MTP_document(
+			MTP_flags(0),
+			MTP_long(documentId),
+			MTP_long(1),
+			MTP_bytes(QByteArray()),
+			MTP_int(date),
+			MTP_string(docMime),
+			MTP_long(std::max<qint64>(0, bytes)),
+			MTPVector<MTPPhotoSize>(),
+			MTPVector<MTPVideoSize>(),
+			MTP_int(2),
+			MTP_vector<MTPDocumentAttribute>(attributes)),
+		MTPVector<MTPDocument>(),
+		MTPPhoto(),
+		MTPint(),
+		MTPint());
+}
+
+[[nodiscard]] bool IsCoreMediaPlaceholderText(
+		const QString &text,
+		const QString &kind) {
+	const auto trimmed = text.trimmed();
+	if (trimmed.isEmpty()) {
+		return true;
+	}
+	if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+		return true;
+	}
+	static const QStringList kPlaceholders = {
+		u"Voice message"_q,
+		u"\U0001F3A4 Voice message"_q,
+		u"Audio"_q,
+		u"\U0001F3B5 Audio"_q,
+		u"Image"_q,
+		u"\U0001F4F7 Image"_q,
+		u"Photo"_q,
+		u"Video"_q,
+		u"\U0001F3A5 Video"_q,
+		u"GIF"_q,
+		u"Sticker"_q,
+		u"File"_q,
+		u"\U0001F4CE File"_q,
+	};
+	return kPlaceholders.contains(trimmed)
+		|| (!kind.isEmpty() && trimmed.compare(kind, Qt::CaseInsensitive) == 0);
+}
+
 [[nodiscard]] MTPMessage MakeMessage(
 		int id,
 		int peerUser,
@@ -738,6 +855,10 @@ QHash<QString, PendingUpload> PendingUploads;
 	}
 	const auto path = data.value(u"file"_q).toString();
 	const auto mime = data.value(u"fileMime"_q).toString();
+	const auto downloadState = data.value(u"downloadState"_q).toString();
+	const auto pendingDownload = (CanDownloadMessageState(downloadState)
+		|| downloadState == u"InProgress"_q)
+		&& (path.isEmpty() || !QFileInfo::exists(path));
 	auto media = MTPMessageMedia(MTP_messageMediaEmpty());
 	if (kind == u"Webxdc"_q) {
 		const auto info = WebxdcInfos.value(id);
@@ -751,6 +872,18 @@ QHash<QString, PendingUpload> PendingUploads;
 				128,
 				QFileInfo(iconPath).size(),
 				date);
+		}
+	} else if (pendingDownload) {
+		media = MakePendingDownloadMedia(
+			id,
+			kind,
+			mime,
+			data.value(u"fileName"_q).toString(),
+			data.value(u"duration"_q).toInt(),
+			data.value(u"fileBytes"_q).toInteger(),
+			date);
+		if (IsCoreMediaPlaceholderText(text, kind)) {
+			text.clear();
 		}
 	} else if (!path.isEmpty()
 		&& QFileInfo::exists(path)
@@ -2991,12 +3124,18 @@ public:
 		AvatarPng.clear();
 		PendingUploads.clear();
 		ChannelRevision = ChannelRevision.current() + 1;
-		auto users = std::vector<not_null<PeerData*>>();
+		_session->data().contactsNoChatsList()->clear();
+		_session->data().contactsList()->clear();
+		auto users = std::vector<not_null<UserData*>>();
 		_session->data().enumerateUsers([&](not_null<UserData*> user) {
 			users.push_back(user);
 		});
 		for (const auto &user : users) {
+			user->setIsContact(false);
 			user->setAbout(QString());
+			if (user->id != peerFromUser(UserId(kSelfUserId))) {
+				user->setName(QString(), QString(), QString(), QString());
+			}
 			if (const auto history = _session->data().historyLoaded(user)) {
 				const auto pending = history->clientSideMessages();
 				for (const auto item : pending) item->destroy();
@@ -3031,6 +3170,8 @@ public:
 		}
 		_session->data().chatsList()->clear();
 		_session->data().chatsList()->setLoaded(true);
+		_session->data().contactsNoChatsList()->clear();
+		_session->data().contactsList()->clear();
 	}
 
 	[[nodiscard]] MTPUser selfUser() const {

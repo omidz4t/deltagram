@@ -87,5 +87,6 @@ void ShowChannelInvite(
 void ShowCoreShareContactBox(
 	not_null<Window::SessionController*> controller,
 	std::uint64_t userId);
+void ShowAccountSwitcher(not_null<Window::SessionController*> controller);
 
 } // namespace Delta

@@ -49,6 +49,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/download_bar.h"
 #include "ui/controls/jump_down_button.h"
 #include "ui/controls/swipe_handler.h"
+#include "ui/empty_userpic.h"
 #include "ui/painter.h"
 #include "ui/rect.h"
 #include "ui/screen_reader_mode.h"
@@ -79,6 +80,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/components/sponsored_messages.h"
 #include "data/data_session.h"
 #include "delta/account_backend.h"
+#include "delta/avatar_image.h"
 #include "delta/delta_boxes.h"
 #include "delta/search_failure.h"
 #include "delta/delta_bridge.h"
@@ -232,6 +234,102 @@ void CommunityAddChatNarrowButton::paintEvent(QPaintEvent *e) {
 QImage CommunityAddChatNarrowButton::prepareRippleMask() const {
 	return Ui::RippleAnimation::RoundRectMask(size(), height() / 2);
 }
+
+class AccountRectButton final : public Ui::AbstractButton {
+public:
+	AccountRectButton(QWidget *parent, not_null<Main::Session*> session)
+	: AbstractButton(parent)
+	, _session(session) {
+		setPointerCursor(true);
+		const auto refresh = [=] {
+			_userpic = {};
+			const auto name = _session->user()->name().trimmed();
+			setToolTip(name.isEmpty()
+				? u"Switch account"_q
+				: u"%1 — Switch account"_q.arg(name));
+			update();
+		};
+		refresh();
+		_session->changes().peerUpdates(
+			_session->user(),
+			Data::PeerUpdate::Flag::Photo | Data::PeerUpdate::Flag::Name
+		) | rpl::on_next(refresh, lifetime());
+		if (Delta::UsesCoreBackend(_session)) {
+			Delta::AccountViewResets() | rpl::on_next(refresh, lifetime());
+		}
+	}
+
+	void setOpacity(float64 opacity) {
+		if (_opacity != opacity) {
+			_opacity = opacity;
+			update();
+		}
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		if (_opacity < 1.) {
+			p.setOpacity(_opacity);
+		}
+		const auto r = rect();
+		if (r.isEmpty()) {
+			return;
+		}
+		const auto user = _session->user();
+
+		QPainterPath clip;
+		clip.addEllipse(QRectF(r));
+		p.save();
+		p.setClipPath(clip);
+		if (const auto cloud = user->userpicCloudImage(_userpic);
+			cloud && !cloud->isNull()) {
+			const auto ratio = style::DevicePixelRatio();
+			const auto scaled = cloud->scaled(
+				r.size() * ratio,
+				Qt::KeepAspectRatioByExpanding,
+				Qt::SmoothTransformation);
+			const auto sx = (scaled.width() - r.width() * ratio) / 2;
+			const auto sy = (scaled.height() - r.height() * ratio) / 2;
+			p.drawImage(
+				r,
+				scaled,
+				QRect(sx, sy, r.width() * ratio, r.height() * ratio));
+		} else {
+			auto bg = (Delta::OwnsSession(_session)
+				&& Delta::SelfAvatarColor().isValid())
+				? Delta::SelfAvatarColor()
+				: Ui::EmptyUserpic::UserpicColor(user->colorIndex()).color1->c;
+			p.fillRect(r, bg);
+			const auto name = user->name().trimmed();
+			const auto initial = name.isEmpty()
+				? u"?"_q
+				: name.left(1).toUpper();
+			p.setPen(Qt::white);
+			p.setFont(st::boxTextFont);
+			p.drawText(r, Qt::AlignCenter, initial);
+		}
+		if (isOver() || isDown()) {
+			p.fillRect(r, QColor(255, 255, 255, isDown() ? 45 : 24));
+		}
+		p.restore();
+
+		auto border = (isOver() || isDown())
+			? st::windowActiveTextFg->c
+			: st::windowSubTextFg->c;
+		border.setAlpha((isOver() || isDown()) ? 190 : 70);
+		p.setPen(QPen(border, 1));
+		p.setBrush(Qt::NoBrush);
+		p.drawEllipse(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5));
+	}
+
+private:
+	const not_null<Main::Session*> _session;
+	mutable Ui::PeerUserpicView _userpic;
+	float64 _opacity = 1.;
+
+};
 
 } // namespace
 
@@ -414,6 +512,7 @@ Widget::Widget(
 	.under = object_ptr<MenuUnderButton>(_searchControls),
 })
 , _searchForNarrowLayout(_searchControls, st::dialogsSearchForNarrowFilters)
+, _accountButton(object_ptr<AccountRectButton>(_searchControls, &controller->session()))
 , _search(_searchControls, st::dialogsFilter, tr::lng_dlg_filter())
 , _qrButton(_searchControls, st::infoTopBarQr)
 , _chooseFromUser(
@@ -641,6 +740,10 @@ Widget::Widget(
 		_search->setFocusFast();
 	}, lifetime());
 
+	_accountButton->raise();
+	_accountButton->setClickedCallback([=] {
+		Delta::ShowAccountSwitcher(controller);
+	});
 	_qrButton->setClickedCallback([=] {
 		if (Delta::UsesCoreBackend(&session())
 			&& Delta::OwnsSession(&session())) {
@@ -2146,6 +2249,7 @@ void Widget::processSearchFocusChange() {
 	_searchSuggestionsLocked = _suggestions && _suggestions->persist();
 	updateCancelSearch();
 	updateForceDisplayWide();
+	updateControlsGeometry();
 	updateSuggestions(anim::type::normal);
 }
 
@@ -4755,9 +4859,6 @@ void Widget::updateControlsGeometry() {
 
 	auto filterTop = (filterAreaHeight - _search->height()) / 2;
 	filterLeft = anim::interpolate(filterLeft, _narrowWidth, narrowRatio);
-	const auto qrGap = 4;
-	const auto qrIconInset = 8;
-	const auto qrReserve = 24 + qrGap;
 	const auto searchEngaged = _searchHasFocus
 		|| searchActive()
 		|| _searchSuggestionsLocked
@@ -4767,21 +4868,71 @@ void Widget::updateControlsGeometry() {
 		|| _cancelSearch->toggled()
 		|| _chooseFromUser->toggled()
 		|| _jumpToDate->toggled();
+	const auto showAccount = !searchEngaged && (narrowRatio < 0.5);
+	if (_accountButtonShown != showAccount) {
+		const auto from = _accountButtonAnimation.value(
+			_accountButtonShown ? 1. : 0.);
+		_accountButtonShown = showAccount;
+		_accountButtonAnimation.start(
+			[=] { updateControlsGeometry(); },
+			from,
+			showAccount ? 1. : 0.,
+			180,
+			anim::easeOutCubic);
+	}
+	const auto accountProgress = _accountButtonAnimation.value(
+		_accountButtonShown ? 1. : 0.);
+	const auto accountSize = std::max(18, _search->height() - 10);
+	const auto accountInset = (_search->height() - accountSize) / 2;
+	const auto showQr = !searchEngaged && Delta::UsesCoreBackend(&session());
 	const auto qrTop = filterTop
 		+ (_search->height() - _qrButton->height()) / 2;
-	const auto searchWidth = std::max(
-		0,
-		filterWidth - (searchEngaged ? 0 : qrReserve));
-	_qrButton->moveToLeft(
-		filterLeft + searchWidth + qrGap - qrIconInset,
-		qrTop);
-	_qrButton->setVisible(!searchEngaged
-		&& Delta::UsesCoreBackend(&session()));
+	const auto panelRight = std::max(ratiow, smallw);
+	const auto menuGlyphPad = (_mainMenu.toggle->width()
+		- st::dialogsMenuToggle.icon.width()) / 2;
+	const auto outerGap = st::dialogsFilterPadding.x() + menuGlyphPad;
+	const auto qrGlyphWidth = st::infoTopBarQr.icon.width();
+	const auto qrGlyphLeft = panelRight - outerGap - qrGlyphWidth;
+	const auto searchWidth = showQr
+		? std::max(0, (qrGlyphLeft - outerGap) - filterLeft)
+		: std::max(0, filterWidth);
 	_search->setGeometryToLeft(
 		filterLeft,
 		filterTop,
 		searchWidth,
 		_search->height());
+	auto searchMargins = QMargins();
+	const auto accountMargin = anim::interpolate(
+		0,
+		accountInset + accountSize + 2,
+		accountProgress);
+	if (accountMargin > 0) {
+		searchMargins.setLeft(accountMargin);
+	}
+	if (_chooseFromUser->toggled()) {
+		searchMargins.setRight(_chooseFromUser->width());
+	}
+	_search->setAdditionalMargins(searchMargins);
+	const auto accountSlideOffset = anim::interpolate(
+		-accountSize,
+		0,
+		accountProgress);
+	static_cast<AccountRectButton*>(_accountButton.data())->setOpacity(
+		accountProgress);
+	_accountButton->setAttribute(
+		Qt::WA_TransparentForMouseEvents,
+		!_accountButtonShown);
+	_accountButton->setGeometryToLeft(
+		filterLeft + accountInset + accountSlideOffset,
+		filterTop + accountInset,
+		accountSize,
+		accountSize);
+	_accountButton->setVisible(accountProgress > 0.01);
+	_accountButton->raise();
+	_qrButton->moveToLeft(
+		qrGlyphLeft - st::infoTopBarQr.iconPosition.x(),
+		qrTop);
+	_qrButton->setVisible(showQr);
 
 	auto mainMenuLeft = anim::interpolate(
 		st::dialogsFilterPadding.x(),
