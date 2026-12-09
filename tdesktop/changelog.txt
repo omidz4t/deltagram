@@ -1,3 +1,7 @@
+0.5.6 (09.12.26)
+
+- macos: invoke swift-stdlib-tool via xcrun and resolve real swiftc path
+
 0.5.5 (09.12.26)
 
 - ci: prevent macOS clang swap thrashing (-j2) and enable ccache PCH content hashing

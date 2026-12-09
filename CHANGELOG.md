@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: 158483d43a6fed052c1ecc677cab9a3b68a6e8bc -->
+<!-- release-commit: 0ad40c941e62d952b8abe6bbb63db8bda10487e3 -->
+
+## 0.5.6 (2026-12-09)
+
+### Bug Fixes
+- **macos**: invoke swift-stdlib-tool via xcrun and resolve real swiftc path ([0ad40c9](https://github.com/omidz4t/deltagram/commit/0ad40c941e62d952b8abe6bbb63db8bda10487e3))
 
 ## 0.5.5 (2026-12-09)
 
