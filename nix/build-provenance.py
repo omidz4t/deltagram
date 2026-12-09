@@ -67,7 +67,11 @@ def cache_test_token(value):
 
 
 def ci_source_sha():
-    value = os.environ.get("GITHUB_SHA", "").strip().lower()
+    value = (
+        os.environ.get("DELTA_TEL_SOURCE_SHA")
+        or os.environ.get("GITHUB_SHA")
+        or ""
+    ).strip().lower()
     return value if SOURCE_SHA.fullmatch(value) else None
 
 

@@ -175,7 +175,7 @@ jobs:
       - name: Compile and smoke-test
         id: compile
         env:
-          GITHUB_SHA: ${{ needs.release.outputs.sha }}
+          DELTA_TEL_SOURCE_SHA: ${{ needs.release.outputs.sha }}
           TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
           TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
         run: |
@@ -273,6 +273,7 @@ jobs:
       CMAKE_GENERATOR: Ninja
       CMAKE_BUILD_TYPE: Release
       CMAKE_PREFIX_PATH: /opt/homebrew/opt/ffmpeg@6:/opt/homebrew/opt/openal-soft:/opt/homebrew/opt/qtmultimedia:/opt/homebrew/opt/zxing-cpp
+      TG_OWT_REV: e2d0e88d1bde6cc600da5dc92581dc97e4c1e685
       TDE2E_REV: 51743dfd01dff6179e2d8f7095729caa4e2222e9
       TLOTTIE_REV: 31f1b542f8
       CCACHE_DIR: ${{ github.workspace }}/data/ccache-macos
@@ -301,7 +302,7 @@ jobs:
         uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
         with:
           path: ${{ env.LIBS_ROOT }}/local
-          key: macos-libs-v1-${{ runner.arch }}-${{ env.TDE2E_REV }}-${{ env.MACOS_CACHE_KEY }}
+          key: macos-libs-v2-${{ runner.arch }}-${{ env.TG_OWT_REV }}-${{ env.TDE2E_REV }}-${{ env.MACOS_CACHE_KEY }}
 
       - name: Build RNNoise, tg_owt, and tde2e (on cache miss)
         if: steps.macos-libs-cache.outputs.cache-hit != 'true'
@@ -313,8 +314,8 @@ jobs:
           git clone --depth=1 https://github.com/xiph/rnnoise.git
           (cd rnnoise && ./autogen.sh && ./configure --prefix="$LIBS_ROOT/local/rnnoise" --disable-examples --disable-doc && make -j"$JOBS" && make install)
 
-          git clone --depth=1 --recursive --shallow-submodules https://github.com/desktop-app/tg_owt.git
-          (cd tg_owt && cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$LIBS_ROOT/local/tg_owt" && cmake --build build -j"$JOBS" && cmake --install build)
+          git init tg_owt
+          (cd tg_owt && git remote add origin https://github.com/desktop-app/tg_owt.git && git fetch --depth=1 origin "$TG_OWT_REV" && git reset --hard FETCH_HEAD && git submodule update --init --recursive --depth=1 && cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$LIBS_ROOT/local/tg_owt" && cmake --build build -j"$JOBS" && cmake --install build)
 
           git init tde2e
           (cd tde2e && git remote add origin https://github.com/tdlib/td.git && git fetch --depth=1 origin "$TDE2E_REV" && git reset --hard FETCH_HEAD && cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$LIBS_ROOT/local/tde2e" -DTD_E2E_ONLY=ON && cmake --build build -j"$JOBS" && cmake --install build)
