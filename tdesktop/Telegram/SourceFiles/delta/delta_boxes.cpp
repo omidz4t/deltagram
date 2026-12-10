@@ -17,6 +17,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "ui/image/image_location_factory.h"
 #include "styles/style_info.h"
 #include "ui/widgets/popup_menu.h"
+#include "ui/widgets/menu/menu_item_base.h"
 #include "ui/boxes/confirm_box.h"
 #include "styles/style_menu_icons.h"
 #include "ui/empty_userpic.h"
@@ -24,6 +25,8 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <QtGui/QPainterPath>
 #include <QtWidgets/QTextEdit>
 #include "delta/delta_bridge.h"
+#include "delta/delta_rpc.h"
+#include "chat_helpers/compose/compose_show.h"
 #include "delta/group_info.h"
 #include "delta/core_profile_actions.h"
 #include "delta/media_identity.h"
@@ -3961,6 +3964,7 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 			QColor color;
 			QString initial;
 			bool active = false;
+			int unreadCount = 0;
 		};
 
 		const auto loadRectPhoto = [](const QString &path, int size) {
@@ -4002,6 +4006,17 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 					_selected = selected;
 					update();
 				}
+			}
+
+			void setUnreadCount(int count) {
+				if (_entry.unreadCount != count) {
+					_entry.unreadCount = count;
+					update();
+				}
+			}
+
+			[[nodiscard]] bool isCoreId(int coreId) const {
+				return _entry.isCore && _entry.coreId == coreId;
 			}
 
 			void setContextActions(
@@ -4087,8 +4102,21 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 				}
 
 				const auto textLeft = padX + avatarSize + 12;
-				const auto badgeWidth = _entry.active ? 54 : 0;
-				const auto textRight = width() - padX - badgeWidth;
+				const auto activeBadgeW = _entry.active ? 48 : 0;
+				const auto unreadStr = (_entry.unreadCount > 999)
+					? u"999+"_q
+					: (_entry.unreadCount > 0 ? QString::number(_entry.unreadCount) : QString());
+				const auto unreadBadgeW = unreadStr.isEmpty()
+					? 0
+					: std::max(20, st::dialogsUnreadFont->width(unreadStr) + 12);
+				auto rightControlsW = 0;
+				if (activeBadgeW > 0) {
+					rightControlsW += activeBadgeW + 8;
+				}
+				if (unreadBadgeW > 0) {
+					rightControlsW += unreadBadgeW + 8;
+				}
+				const auto textRight = width() - padX - rightControlsW;
 				const auto availW = std::max(0, textRight - textLeft);
 
 				p.setPen(st::windowFg);
@@ -4116,12 +4144,13 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 						st::normalFont->elided(_entry.subtitle, availW));
 				}
 
+				auto rightX = width() - padX;
 				if (_entry.active) {
 					const auto pillH = 20;
 					const auto pillRect = QRect(
-						width() - padX - 48,
+						rightX - activeBadgeW,
 						(height() - pillH) / 2,
-						48,
+						activeBadgeW,
 						pillH);
 					auto bg = st::windowActiveTextFg->c;
 					bg.setAlpha(36);
@@ -4131,6 +4160,22 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 					p.setPen(st::windowActiveTextFg);
 					p.setFont(st::boxTextFont);
 					p.drawText(pillRect, Qt::AlignCenter, u"Active"_q);
+					rightX -= activeBadgeW + 8;
+				}
+
+				if (unreadBadgeW > 0) {
+					const auto badgeH = 20;
+					const auto badgeRect = QRect(
+						rightX - unreadBadgeW,
+						(height() - badgeH) / 2,
+						unreadBadgeW,
+						badgeH);
+					p.setPen(Qt::NoPen);
+					p.setBrush(st::dialogsUnreadBg);
+					p.drawRoundedRect(badgeRect, badgeH / 2, badgeH / 2);
+					p.setPen(st::dialogsUnreadFg);
+					p.setFont(st::dialogsUnreadFont);
+					p.drawText(badgeRect, Qt::AlignCenter, unreadStr);
 				}
 			}
 
@@ -4153,6 +4198,7 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 			QPointer<Ui::VerticalLayout> listHost;
 			QPointer<Ui::InputField> search;
 			QJsonArray coreAccounts;
+			QHash<int, int> unreadByCoreId;
 			Fn<void()> refreshProfiles;
 		};
 		const auto state = box->lifetime().make_state<State>();
@@ -4371,6 +4417,7 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 				e.avatarPath = account.value(u"profileImage"_q).toString();
 				e.avatarImage = loadRectPhoto(e.avatarPath, 36);
 				e.active = coreIsActive && account.value(u"selected"_q).toBool();
+				e.unreadCount = state->unreadByCoreId.value(e.coreId, 0);
 				e.searchBlob = e.name + u' ' + e.subtitle + u" core delta"_q;
 				state->all.push_back(std::move(e));
 			}
@@ -4394,11 +4441,46 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 				e.color = QColor(0x2A, 0x8B, 0xF2);
 				e.initial = e.name.left(1).toUpper();
 				e.active = (account == activeAccount);
+				e.unreadCount = account->session().data().unreadBadge();
 				e.searchBlob = e.name + u' ' + uname + u" telegram"_q;
 				state->all.push_back(std::move(e));
 			}
 
 			rebuildVisible();
+
+			if (const auto rpc = SharedRpc()) {
+				for (const auto &entry : state->all) {
+					if (!entry.isCore || entry.coreId <= 0) {
+						continue;
+					}
+					const auto cid = entry.coreId;
+					rpc->call(
+						u"get_fresh_msgs"_q,
+						{ cid },
+						crl::guard(box, [=](QJsonObject reply) {
+							if (reply.contains(u"error"_q)) {
+								return;
+							}
+							const auto count = reply.value(u"result"_q).toArray().size();
+							state->unreadByCoreId.insert(cid, count);
+							for (auto &e : state->all) {
+								if (e.isCore && e.coreId == cid) {
+									e.unreadCount = count;
+								}
+							}
+							for (auto &e : state->visible) {
+								if (e.isCore && e.coreId == cid) {
+									e.unreadCount = count;
+								}
+							}
+							for (const auto &row : state->rows) {
+								if (row && row->isCoreId(cid)) {
+									row->setUnreadCount(count);
+								}
+							}
+						}));
+				}
+			}
 		};
 
 		search->changes() | rpl::on_next([=] {
@@ -4464,6 +4546,685 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 			});
 		}
 		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+	}));
+}
+
+void AttachCoreForwardProfileSelector(
+		not_null<PeerListBox*> box,
+		std::shared_ptr<ChatHelpers::Show> show,
+		std::vector<int> sourceMessageIds,
+		Fn<void()> successCallback) {
+	if (sourceMessageIds.empty()) {
+		return;
+	}
+	const auto srcAccountId = ActiveAccountId();
+	if (srcAccountId <= 0) {
+		return;
+	}
+
+	struct ProfileEntry {
+		int id = 0;
+		QString name;
+		QString subtitle;
+		QColor color;
+		QString initial;
+		QString avatarPath;
+		QImage avatar;
+	};
+
+	struct ChatRowEntry {
+		int id = 0;
+		QString name;
+		QString subtitle;
+		QColor color;
+		QString initial;
+		QString avatarPath;
+		QImage avatar;
+		bool isSelfTalk = false;
+	};
+
+	const auto loadCirclePhoto = [](const QString &path, int size) -> QImage {
+		if (path.isEmpty()) {
+			return {};
+		}
+		auto reader = QImageReader(path);
+		reader.setAutoTransform(true);
+		const auto raw = reader.read();
+		if (raw.isNull()) {
+			return {};
+		}
+		const auto side = std::min(raw.width(), raw.height());
+		const auto cropped = raw.copy(
+			(raw.width() - side) / 2,
+			(raw.height() - side) / 2,
+			side,
+			side);
+		const auto scaled = cropped.scaled(
+			size * 2,
+			size * 2,
+			Qt::KeepAspectRatioByExpanding,
+			Qt::SmoothTransformation);
+		auto out = QImage(size * 2, size * 2, QImage::Format_ARGB32_Premultiplied);
+		out.fill(Qt::transparent);
+		{
+			auto p = QPainter(&out);
+			p.setRenderHint(QPainter::Antialiasing, true);
+			p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+			QPainterPath clip;
+			clip.addEllipse(0, 0, size * 2, size * 2);
+			p.setClipPath(clip);
+			p.drawImage(QRect(0, 0, size * 2, size * 2), scaled);
+		}
+		out.setDevicePixelRatio(2.0);
+		return out;
+	};
+
+	struct State {
+		int srcAccountId = 0;
+		int selectedAccountId = 0;
+		QString query;
+		int requestSerial = 0;
+		bool forwarding = false;
+		std::vector<ProfileEntry> profiles;
+		std::vector<ChatRowEntry> chats;
+		QString statusText;
+		QPointer<Ui::AbstractButton> selectorButton;
+		QPointer<Ui::RpWidget> overlay;
+		QPointer<Ui::ScrollArea> scroll;
+		QPointer<Ui::VerticalLayout> listLayout;
+		base::unique_qptr<Ui::PopupMenu> menu;
+		Fn<void()> updateButtonGeometry;
+		Fn<void()> loadChats;
+		Fn<void()> rebuildList;
+	};
+
+	const auto state = box->lifetime().make_state<State>();
+	state->srcAccountId = srcAccountId;
+	state->selectedAccountId = srcAccountId;
+
+	const auto currentProfile = [=]() -> const ProfileEntry* {
+		for (const auto &p : state->profiles) {
+			if (p.id == state->selectedAccountId) {
+				return &p;
+			}
+		}
+		return state->profiles.empty() ? nullptr : &state->profiles.front();
+	};
+
+	// Cross-profile chat list overlay (covers PeerListContent below the Search bar).
+	const auto overlay = Ui::CreateChild<Ui::RpWidget>(box.get());
+	state->overlay = overlay;
+	overlay->hide();
+	overlay->paintRequest() | rpl::on_next([=](QRect clip) {
+		auto p = QPainter(overlay);
+		p.fillRect(clip, st::boxBg);
+	}, overlay->lifetime());
+
+	const auto scroll = Ui::CreateChild<Ui::ScrollArea>(overlay, st::defaultScrollArea);
+	state->scroll = scroll;
+	const auto listLayout = scroll->setOwnedWidget(
+		object_ptr<Ui::VerticalLayout>(scroll));
+	state->listLayout = listLayout;
+
+	rpl::combine(
+		box->sizeValue(),
+		box->multiSelectHeightValue()
+	) | rpl::on_next([=](QSize size, int top) {
+		const auto h = std::max(0, size.height() - top);
+		overlay->setGeometry(0, top, size.width(), h);
+		scroll->setGeometry(0, 0, size.width(), h);
+		listLayout->resizeToWidth(size.width());
+	}, overlay->lifetime());
+
+	const auto weakBox = base::make_weak(box);
+	const auto msgIdsJson = [&] {
+		QJsonArray arr;
+		for (const auto id : sourceMessageIds) {
+			arr.append(id);
+		}
+		return arr;
+	}();
+
+	const auto forwardToOtherProfile = [=](const ChatRowEntry &chat) {
+		if (state->forwarding) {
+			return;
+		}
+		const auto rpc = SharedRpc();
+		if (!rpc) {
+			return;
+		}
+		state->forwarding = true;
+		const auto dstAccountId = state->selectedAccountId;
+		const auto chatId = chat.id;
+		const auto chatName = chat.name;
+		const auto prof = currentProfile();
+		const auto profileName = prof ? prof->name : u"Profile"_q;
+		rpc->call(
+			u"forward_messages_to_account"_q,
+			{ state->srcAccountId, msgIdsJson, dstAccountId, chatId },
+			crl::guard(box, [=](QJsonObject reply) {
+				state->forwarding = false;
+				if (reply.contains(u"error"_q)) {
+					const auto errObj = reply.value(u"error"_q).toObject();
+					const auto msg = errObj.value(u"message"_q).toString();
+					show->showToast(msg.isEmpty()
+						? u"Could not forward message."_q
+						: msg);
+					return;
+				}
+				if (const auto strong = weakBox.get()) {
+					strong->closeBox();
+				}
+				if (successCallback) {
+					successCallback();
+				}
+				show->showToast(u"Forwarded to %1 (%2)"_q.arg(chatName, profileName));
+			}));
+	};
+
+	state->rebuildList = [=] {
+		if (!state->listLayout) {
+			return;
+		}
+		state->listLayout->clear();
+		if (!state->statusText.isEmpty()) {
+			auto label = object_ptr<Ui::FlatLabel>(
+				state->listLayout.data(),
+				state->statusText,
+				st::membersAbout);
+			state->listLayout->add(
+				std::move(label),
+				style::margins(16, 24, 16, 16),
+				style::al_top);
+			state->listLayout->resizeToWidth(scroll->width());
+			return;
+		}
+		for (const auto &entry : state->chats) {
+			const auto row = state->listLayout->add(
+				object_ptr<Ui::AbstractButton>(state->listLayout.data()));
+			row->setFixedHeight(56);
+			row->paintRequest() | rpl::on_next([=](QRect clip) {
+				auto p = Painter(row);
+				p.fillRect(clip, row->isOver() ? st::windowBgOver : st::boxBg);
+
+				const auto photoSize = 42;
+				const auto photoX = 16;
+				const auto photoY = (row->height() - photoSize) / 2;
+				if (entry.isSelfTalk) {
+					Ui::EmptyUserpic::PaintSavedMessages(
+						p,
+						photoX,
+						photoY,
+						row->width(),
+						photoSize);
+				} else if (!entry.avatar.isNull()) {
+					p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+					p.drawImage(
+						QRect(photoX, photoY, photoSize, photoSize),
+						entry.avatar);
+				} else {
+					p.setRenderHint(QPainter::Antialiasing, true);
+					p.setPen(Qt::NoPen);
+					p.setBrush(entry.color);
+					p.drawEllipse(photoX, photoY, photoSize, photoSize);
+					p.setPen(Qt::white);
+					p.setFont(st::semiboldFont);
+					p.drawText(
+						QRect(photoX, photoY, photoSize, photoSize),
+						Qt::AlignCenter,
+						entry.initial);
+				}
+
+				const auto textX = photoX + photoSize + 12;
+				const auto textW = std::max(0, row->width() - textX - 16);
+				const auto hasSub = !entry.subtitle.isEmpty();
+
+				p.setFont(st::semiboldFont);
+				p.setPen(st::windowFg);
+				const auto elidedName = st::semiboldFont->elided(
+					entry.name,
+					textW);
+				if (hasSub) {
+					p.drawTextLeft(textX, 9, row->width(), elidedName);
+					p.setFont(st::normalFont);
+					p.setPen(st::windowSubTextFg);
+					const auto elidedSub = st::normalFont->elided(
+						entry.subtitle,
+						textW);
+					p.drawTextLeft(textX, 30, row->width(), elidedSub);
+				} else {
+					p.drawText(
+						QRect(textX, 0, textW, row->height()),
+						Qt::AlignVCenter | Qt::AlignLeft,
+						elidedName);
+				}
+			}, row->lifetime());
+			row->setClickedCallback([=] {
+				forwardToOtherProfile(entry);
+			});
+		}
+		state->listLayout->resizeToWidth(scroll->width());
+	};
+
+	state->loadChats = [=] {
+		if (state->selectedAccountId == state->srcAccountId) {
+			overlay->hide();
+			return;
+		}
+		overlay->show();
+		overlay->raise();
+		const auto rpc = SharedRpc();
+		if (!rpc) {
+			state->chats.clear();
+			state->statusText = u"Core is unavailable."_q;
+			state->rebuildList();
+			return;
+		}
+		const auto serial = ++state->requestSerial;
+		const auto dstAccountId = state->selectedAccountId;
+		const auto trimmedQuery = state->query.trimmed();
+		state->chats.clear();
+		state->statusText = u"Loading chats…"_q;
+		state->rebuildList();
+
+		rpc->call(
+			u"get_chatlist_entries"_q,
+			{
+				dstAccountId,
+				QJsonValue(),
+				trimmedQuery.isEmpty() ? QJsonValue() : QJsonValue(trimmedQuery),
+				QJsonValue(),
+			},
+			crl::guard(box, [=](QJsonObject reply) {
+				if (serial != state->requestSerial
+					|| dstAccountId != state->selectedAccountId) {
+					return;
+				}
+				const auto entries = reply.value(u"result"_q).toArray();
+				if (entries.isEmpty()) {
+					state->chats.clear();
+					state->statusText = trimmedQuery.isEmpty()
+						? u"No chats in this profile."_q
+						: u"No chats found."_q;
+					state->rebuildList();
+					return;
+				}
+				rpc->call(
+					u"get_chatlist_items_by_entries"_q,
+					{ dstAccountId, entries },
+					crl::guard(box, [=](QJsonObject itemsReply) {
+						if (serial != state->requestSerial
+							|| dstAccountId != state->selectedAccountId) {
+							return;
+						}
+						const auto items = itemsReply.value(u"result"_q).toObject();
+						std::vector<ChatRowEntry> selfRows;
+						std::vector<ChatRowEntry> normalRows;
+						for (const auto &entryVal : entries) {
+							const auto chatId = entryVal.toInt();
+							if (chatId <= 0) {
+								continue;
+							}
+							const auto item = items.value(QString::number(chatId)).toObject();
+							if (item.value(u"kind"_q).toString() != u"ChatListItem"_q) {
+								continue;
+							}
+							if (item.value(u"isDeviceTalk"_q).toBool()) {
+								continue;
+							}
+							const auto chatType = item.value(u"chatType"_q).toString();
+							if (chatType == u"InBroadcast"_q) {
+								continue;
+							}
+							ChatRowEntry row;
+							row.id = chatId;
+							row.isSelfTalk = item.value(u"isSelfTalk"_q).toBool();
+							row.name = row.isSelfTalk
+								? u"Saved Messages"_q
+								: item.value(u"name"_q).toString().trimmed();
+							if (row.name.isEmpty()) {
+								row.name = u"Chat"_q;
+							}
+							if (row.isSelfTalk) {
+								row.subtitle = u"Forward messages here for quick access"_q;
+							} else if (chatType == u"Group"_q) {
+								row.subtitle = u"Group"_q;
+							} else if (chatType == u"OutBroadcast"_q) {
+								row.subtitle = u"Channel"_q;
+							} else {
+								const auto s1 = item.value(u"summaryText1"_q).toString().trimmed();
+								const auto s2 = item.value(u"summaryText2"_q).toString().trimmed();
+								row.subtitle = !s1.isEmpty() && !s2.isEmpty()
+									? (s1 + u": "_q + s2)
+									: (!s2.isEmpty() ? s2 : s1);
+							}
+							row.color = QColor(item.value(u"color"_q).toString());
+							if (!row.color.isValid()) {
+								row.color = QColor(0x5A, 0x8F, 0xC7);
+							}
+							row.initial = row.name.left(1).toUpper();
+							row.avatarPath = item.value(u"avatarPath"_q).toString();
+							if (!row.isSelfTalk && !row.avatarPath.isEmpty()) {
+								row.avatar = loadCirclePhoto(row.avatarPath, 42);
+							}
+							if (row.isSelfTalk) {
+								selfRows.push_back(std::move(row));
+							} else {
+								normalRows.push_back(std::move(row));
+							}
+						}
+						state->chats.clear();
+						for (auto &r : selfRows) {
+							state->chats.push_back(std::move(r));
+						}
+						for (auto &r : normalRows) {
+							state->chats.push_back(std::move(r));
+						}
+						state->statusText = state->chats.empty()
+							? (trimmedQuery.isEmpty()
+								? u"No chats in this profile."_q
+								: u"No chats found."_q)
+							: QString();
+						state->rebuildList();
+					}));
+			}));
+	};
+
+	box->appendQueryChangedCallback([=](const QString &q) {
+		state->query = q;
+		if (state->selectedAccountId != state->srcAccountId) {
+			state->loadChats();
+		}
+	});
+
+	// Top-right profile selector pill button in the "Forward to..." header.
+	// Note: ShowForwardMessagesBox calls box->clearButtons() on every selection
+	// change (including immediately after box creation), which destroys all
+	// BoxLayerWidget::_topButtons. Parenting directly to the BoxLayerWidget
+	// keeps the selector alive across clearButtons() calls.
+	const auto headerParent = box->parentWidget()
+		? box->parentWidget()
+		: static_cast<QWidget*>(box.get());
+	const auto selectorBtn = Ui::CreateChild<Ui::AbstractButton>(headerParent);
+	state->selectorButton = selectorBtn;
+	selectorBtn->setCursor(style::cur_pointer);
+	box->lifetime().add([weakBtn = QPointer<Ui::AbstractButton>(selectorBtn)] {
+		if (weakBtn) {
+			delete weakBtn.data();
+		}
+	});
+
+	state->updateButtonGeometry = [=] {
+		if (!state->selectorButton) {
+			return;
+		}
+		const auto prof = currentProfile();
+		const auto name = prof ? prof->name : u"Profile"_q;
+		const auto maxNameW = 128;
+		const auto nameW = std::min(
+			st::semiboldFont->width(name),
+			maxNameW);
+		const auto pillW = 6 + 22 + 6 + nameW + 6 + 8 + 8;
+		const auto totalW = pillW + 14;
+		state->selectorButton->resize(totalW, st::boxTitleHeight);
+		if (const auto parent = state->selectorButton->parentWidget()) {
+			state->selectorButton->moveToRight(0, 0, parent->width());
+			state->selectorButton->raise();
+		}
+		state->selectorButton->update();
+	};
+
+	selectorBtn->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(selectorBtn);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+		const auto prof = currentProfile();
+		const auto name = prof ? prof->name : u"Profile"_q;
+		const auto pillH = 30;
+		const auto pillY = (selectorBtn->height() - pillH) / 2;
+		const auto pillW = std::max(0, selectorBtn->width() - 14);
+		const auto pillRect = QRectF(0, pillY, pillW, pillH);
+
+		p.setPen(Qt::NoPen);
+		p.setBrush((selectorBtn->isOver() || state->menu)
+			? st::windowBgRipple->c
+			: st::windowBgOver->c);
+		p.drawRoundedRect(pillRect, pillH / 2.0, pillH / 2.0);
+
+		const auto avatarSize = 22;
+		const auto avatarX = 5;
+		const auto avatarY = pillY + (pillH - avatarSize) / 2;
+		if (prof && !prof->avatar.isNull()) {
+			p.drawImage(
+				QRect(avatarX, avatarY, avatarSize, avatarSize),
+				prof->avatar);
+		} else {
+			p.setBrush(prof ? prof->color : QColor(0x5A, 0x8F, 0xC7));
+			p.drawEllipse(avatarX, avatarY, avatarSize, avatarSize);
+			p.setPen(Qt::white);
+			p.setFont(st::semiboldFont);
+			p.drawText(
+				QRect(avatarX, avatarY, avatarSize, avatarSize),
+				Qt::AlignCenter,
+				prof ? prof->initial : u"P"_q);
+		}
+
+		const auto textX = avatarX + avatarSize + 6;
+		const auto chevronW = 8;
+		const auto textW = std::max(0, pillW - textX - chevronW - 12);
+		p.setFont(st::semiboldFont);
+		p.setPen(st::windowFg->c);
+		const auto elided = st::semiboldFont->elided(name, textW);
+		p.drawText(
+			QRect(textX, pillY, textW, pillH),
+			Qt::AlignVCenter | Qt::AlignLeft,
+			elided);
+
+		const auto cx = pillW - 12.0;
+		const auto cy = pillY + pillH / 2.0 - 1.5;
+		QPainterPath chev;
+		chev.moveTo(cx - 3.5, cy);
+		chev.lineTo(cx, cy + 3.5);
+		chev.lineTo(cx + 3.5, cy);
+		auto pen = QPen(st::windowSubTextFg->c, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+		p.setPen(pen);
+		p.setBrush(Qt::NoBrush);
+		p.drawPath(chev);
+	}, selectorBtn->lifetime());
+
+	class ProfileMenuItem final : public Ui::Menu::ItemBase {
+	public:
+		ProfileMenuItem(
+			not_null<Ui::Menu::Menu*> parent,
+			const style::Menu &st,
+			QString label,
+			QImage avatar,
+			QColor color,
+			QString initial,
+			bool current,
+			Fn<void()> callback)
+		: ItemBase(parent, st)
+		, _st(st)
+		, _action(Ui::CreateChild<QAction>(this))
+		, _label(std::move(label))
+		, _avatar(std::move(avatar))
+		, _color(color)
+		, _initial(std::move(initial))
+		, _current(current) {
+			_action->setText(_label);
+			connect(_action, &QAction::triggered, this, std::move(callback));
+			enableMouseSelecting();
+			const auto w = std::clamp(
+				12 + 26 + 10 + _st.itemStyle.font->width(_label) + 34,
+				170,
+				260);
+			setMinWidth(w);
+			fitToMenuWidth();
+		}
+
+		not_null<QAction*> action() const override {
+			return _action;
+		}
+		bool isEnabled() const override {
+			return true;
+		}
+
+	protected:
+		int contentHeight() const override {
+			return 40;
+		}
+		void paintEvent(QPaintEvent *e) override {
+			auto p = QPainter(this);
+			p.setRenderHint(QPainter::Antialiasing, true);
+			p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+			const auto selected = isSelected();
+			p.fillRect(rect(), selected ? _st.itemBgOver : _st.itemBg);
+			paintRipple(p, 0, 0);
+
+			const auto avatarSize = 26;
+			const auto avatarX = 12;
+			const auto avatarY = (height() - avatarSize) / 2;
+			if (!_avatar.isNull()) {
+				p.drawImage(
+					QRect(avatarX, avatarY, avatarSize, avatarSize),
+					_avatar);
+			} else {
+				p.setPen(Qt::NoPen);
+				p.setBrush(_color);
+				p.drawEllipse(avatarX, avatarY, avatarSize, avatarSize);
+				p.setPen(Qt::white);
+				p.setFont(st::semiboldFont);
+				p.drawText(
+					QRect(avatarX, avatarY, avatarSize, avatarSize),
+					Qt::AlignCenter,
+					_initial);
+			}
+
+			const auto textX = avatarX + avatarSize + 10;
+			const auto rightPad = _current ? 32 : 14;
+			const auto textW = std::max(0, width() - textX - rightPad);
+			p.setFont(_st.itemStyle.font);
+			p.setPen(selected ? _st.itemFgOver->c : _st.itemFg->c);
+			const auto elided = _st.itemStyle.font->elided(_label, textW);
+			p.drawText(
+				QRect(textX, 0, textW, height()),
+				Qt::AlignVCenter | Qt::AlignLeft,
+				elided);
+
+			if (_current) {
+				const auto cx = width() - 18.0;
+				const auto cy = height() / 2.0;
+				QPainterPath check;
+				check.moveTo(cx - 5.0, cy + 0.5);
+				check.lineTo(cx - 1.5, cy + 4.0);
+				check.lineTo(cx + 5.5, cy - 3.5);
+				p.setPen(QPen(
+					st::windowActiveTextFg->c,
+					2.0,
+					Qt::SolidLine,
+					Qt::RoundCap,
+					Qt::RoundJoin));
+				p.setBrush(Qt::NoBrush);
+				p.drawPath(check);
+			}
+		}
+
+	private:
+		const style::Menu &_st;
+		not_null<QAction*> _action;
+		QString _label;
+		QImage _avatar;
+		QColor _color;
+		QString _initial;
+		bool _current = false;
+	};
+
+	selectorBtn->setClickedCallback([=] {
+		if (state->menu) {
+			state->menu = nullptr;
+			selectorBtn->update();
+			return;
+		}
+		if (state->profiles.empty()) {
+			return;
+		}
+		state->menu.emplace(selectorBtn, st::popupMenuWithIcons);
+		for (const auto &prof : state->profiles) {
+			const auto profId = prof.id;
+			const auto label = prof.subtitle.isEmpty()
+				? prof.name
+				: (prof.name + u" · "_q + prof.subtitle);
+			const auto isCurrent = (profId == state->selectedAccountId);
+			const auto menuAvatar = !prof.avatarPath.isEmpty()
+				? loadCirclePhoto(prof.avatarPath, 26)
+				: prof.avatar;
+			state->menu->addAction(base::make_unique_q<ProfileMenuItem>(
+				state->menu->menu(),
+				st::popupMenuWithIcons.menu,
+				label,
+				menuAvatar,
+				prof.color,
+				prof.initial,
+				isCurrent,
+				[=] {
+					if (state->selectedAccountId == profId) {
+						return;
+					}
+					state->selectedAccountId = profId;
+					state->updateButtonGeometry();
+					state->loadChats();
+				}));
+		}
+		state->menu->setDestroyedCallback([=] {
+			if (state->selectorButton) {
+				state->selectorButton->update();
+			}
+		});
+		const auto pos = selectorBtn->mapToGlobal(
+			QPoint(0, (selectorBtn->height() + 30) / 2 + 4));
+		state->menu->popup(pos);
+		selectorBtn->update();
+	});
+
+	const auto rebuildProfiles = [=](const QJsonArray &accounts) {
+		state->profiles.clear();
+		for (const auto &val : accounts) {
+			const auto obj = val.toObject();
+			if (obj.value(u"kind"_q).toString() != u"Configured"_q) {
+				continue;
+			}
+			ProfileEntry p;
+			p.id = obj.value(u"id"_q).toInt();
+			p.name = obj.value(u"displayName"_q).toString().trimmed();
+			if (p.name.isEmpty()) {
+				p.name = u"Profile"_q;
+			}
+			p.subtitle = obj.value(u"privateTag"_q).toString().trimmed();
+			p.color = QColor(obj.value(u"color"_q).toString());
+			if (!p.color.isValid()) {
+				p.color = QColor(0x5A, 0x8F, 0xC7);
+			}
+			p.initial = p.name.left(1).toUpper();
+			p.avatarPath = obj.value(u"profileImage"_q).toString();
+			p.avatar = loadCirclePhoto(p.avatarPath, 22);
+			state->profiles.push_back(std::move(p));
+		}
+		state->updateButtonGeometry();
+	};
+
+	if (const auto cached = CachedProfiles(); !cached.isEmpty()) {
+		rebuildProfiles(cached);
+	}
+	state->updateButtonGeometry();
+	selectorBtn->show();
+	selectorBtn->raise();
+	box->widthValue() | rpl::on_next([=](int) {
+		state->updateButtonGeometry();
+	}, selectorBtn->lifetime());
+
+	ListProfiles(crl::guard(box, [=](QJsonArray accounts) {
+		rebuildProfiles(accounts);
 	}));
 }
 

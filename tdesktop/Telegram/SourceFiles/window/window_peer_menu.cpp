@@ -3651,6 +3651,18 @@ base::weak_qptr<Ui::BoxContent> ShowForwardMessagesBox(
 				== Data::ForwardOptions::NoNamesAndCaptions),
 		});
 		show->showBox(std::move(box));
+		if (Delta::UsesCoreBackend(session) && Delta::OwnsSession(session)) {
+			auto coreMsgIds = std::vector<int>();
+			coreMsgIds.reserve(msgIds.size());
+			for (const auto &id : msgIds) {
+				coreMsgIds.push_back(int(id.msg.bare));
+			}
+			Delta::AttachCoreForwardProfileSelector(
+				boxRaw,
+				show,
+				std::move(coreMsgIds),
+				successCallback);
+		}
 		auto state = State{ boxRaw, controllerRaw };
 		return boxRaw->lifetime().make_state<State>(std::move(state));
 	}();

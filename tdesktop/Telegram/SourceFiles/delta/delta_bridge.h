@@ -130,6 +130,7 @@ void LoadFullMessage(
 [[nodiscard]] std::optional<int> ChannelViewCount(int messageId);
 void MessageInfo(int messageId, Fn<void(QString text, QString error)> done);
 void DeleteContact(int contactId, bool deleteChat, Fn<void(QString error)> done);
+void DeleteChatAndContact(uint64 userId);
 void ListBlockedContacts(Fn<void(std::vector<BlockedContact>, QString)> done);
 void SetContactBlocked(int contactId, bool blocked, Fn<void(QString)> done);
 [[nodiscard]] QJsonObject SharedContactData(int messageId);

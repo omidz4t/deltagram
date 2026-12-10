@@ -13,6 +13,11 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <vector>
 
 class PeerData;
+class PeerListBox;
+
+namespace ChatHelpers {
+class Show;
+} // namespace ChatHelpers
 
 namespace Main {
 class Session;
@@ -88,5 +93,10 @@ void ShowCoreShareContactBox(
 	not_null<Window::SessionController*> controller,
 	std::uint64_t userId);
 void ShowAccountSwitcher(not_null<Window::SessionController*> controller);
+void AttachCoreForwardProfileSelector(
+	not_null<PeerListBox*> box,
+	std::shared_ptr<ChatHelpers::Show> show,
+	std::vector<int> sourceMessageIds,
+	Fn<void()> successCallback);
 
 } // namespace Delta

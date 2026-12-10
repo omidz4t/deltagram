@@ -6438,6 +6438,46 @@ void DeleteContact(int contactId, bool deleteChat, Fn<void(QString)> done) {
 	});
 }
 
+void DeleteChatAndContact(uint64 userId) {
+	if (!GlobalBridge || !userId) {
+		return;
+	}
+	const auto chatId = ChatIdForUser(userId);
+	if (chatId <= 0) {
+		return;
+	}
+	const auto bridge = GlobalBridge;
+	const auto guard = bridge->_alive;
+	const auto epoch = bridge->_dialogsEpoch;
+	const auto valid = [=] { return !guard.expired() && epoch == bridge->_dialogsEpoch; };
+	bridge->call(u"get_chat_contacts"_q, { bridge->_accountId, chatId }, [=](QJsonObject contactsReply) {
+		if (!valid()) return;
+		auto contactId = 0;
+		for (const auto &v : contactsReply.value(u"result"_q).toArray()) {
+			const auto cid = v.toInt();
+			if (cid > 9) {
+				contactId = cid;
+				break;
+			}
+		}
+		bridge->call(u"delete_chat"_q, { bridge->_accountId, chatId }, [=](QJsonObject reply) {
+			if (!valid()) return;
+			if (!HasError(reply)) {
+				if (const auto peer = bridge->_session->data().userLoaded(UserId(userId))) {
+					bridge->_session->data().deleteConversationLocally(peer);
+				}
+			}
+			bridge->_reload.start();
+			if (contactId > 9 && !HasError(reply)) {
+				bridge->call(u"delete_contact"_q, { bridge->_accountId, contactId }, [=](QJsonObject) {
+					if (!valid()) return;
+					bridge->_reload.start();
+				});
+			}
+		});
+	});
+}
+
 bool IsChannel(uint64 userId) {
 	const auto type = ChannelInfos.value(userId).value(u"chatType"_q).toString();
 	return Active() && (type == u"OutBroadcast"_q || type == u"InBroadcast"_q);

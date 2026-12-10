@@ -30,6 +30,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "data/stickers/data_custom_emoji.h"
+#include "delta/account_backend.h"
+#include "delta/delta_bridge.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "lang/lang_keys.h"
@@ -1605,19 +1607,58 @@ void DeleteChatBox(not_null<Ui::GenericBox*> box, not_null<PeerData*> peer) {
 	Ui::AddSkip(container);
 	Ui::AddSkip(container);
 
-	box->addRow(
-		object_ptr<Ui::FlatLabel>(
-			container,
-			peer->isSelf()
-				? tr::lng_sure_delete_saved_messages()
-				: maybeUser
-				? tr::lng_sure_delete_history(
-					lt_contact,
-					rpl::single(peer->name()))
-				: (peer->isChannel() && !peer->isMegagroup())
-				? tr::lng_sure_leave_channel()
-				: tr::lng_sure_leave_group(),
-			st::boxLabel));
+	const auto isCoreDirectContact = maybeUser
+		&& !peer->isSelf()
+		&& Delta::UsesCoreBackend(&peer->session())
+		&& Delta::OwnsSession(&peer->session())
+		&& !Delta::IsGroup(peerToUser(peer->id).bare)
+		&& !Delta::IsChannel(peerToUser(peer->id).bare)
+		&& !Delta::IsSystemUser(peerToUser(peer->id).bare);
+
+	Ui::Checkbox *maybeCoreDeleteContactCheckbox = nullptr;
+	if (isCoreDirectContact) {
+		const auto fullText = tr::lng_sure_delete_history(
+			tr::now,
+			lt_contact,
+			peer->name());
+		const auto parts = fullText.split(u"\n\n"_q);
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				container,
+				parts.isEmpty() ? fullText : parts.first(),
+				st::boxLabel));
+		Ui::AddSkip(container);
+		Ui::AddSkip(container);
+		maybeCoreDeleteContactCheckbox = box->addRow(
+			object_ptr<Ui::Checkbox>(
+				container,
+				u"Also delete contact"_q,
+				false,
+				st::defaultBoxCheckbox));
+		if (parts.size() > 1) {
+			Ui::AddSkip(container);
+			Ui::AddSkip(container);
+			box->addRow(
+				object_ptr<Ui::FlatLabel>(
+					container,
+					parts.mid(1).join(u"\n\n"_q),
+					st::boxLabel));
+		}
+	} else {
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				container,
+				peer->isSelf()
+					? tr::lng_sure_delete_saved_messages()
+					: maybeUser
+					? tr::lng_sure_delete_history(
+						lt_contact,
+						rpl::single(peer->name()))
+					: (peer->isChannel() && !peer->isMegagroup())
+					? tr::lng_sure_leave_channel()
+					: tr::lng_sure_leave_group(),
+				st::boxLabel));
+	}
 
 	const auto maybeCheckbox = [&]() -> Ui::Checkbox* {
 		if (!peer->canRevokeFullHistory()) {
@@ -1702,6 +1743,8 @@ void DeleteChatBox(not_null<Ui::GenericBox*> box, not_null<PeerData*> peer) {
 	const auto close = crl::guard(box, [=] { box->closeBox(); });
 	box->addButton(std::move(buttonText), [=] {
 		const auto revoke = maybeCheckbox && maybeCheckbox->checked();
+		const auto deleteCoreContact = maybeCoreDeleteContactCheckbox
+			&& maybeCoreDeleteContactCheckbox->checked();
 		const auto stopBot = maybeBotCheckbox && maybeBotCheckbox->checked();
 		const auto removeFromChats = maybeChatsFiltersCheckbox
 			&& maybeChatsFiltersCheckbox->checked();
@@ -1738,7 +1781,11 @@ void DeleteChatBox(not_null<Ui::GenericBox*> box, not_null<PeerData*> peer) {
 		//if (const auto from = peer->migrateFrom()) {
 		//	peer->session().api().deleteConversation(from, false);
 		//}
-		peer->session().api().deleteConversation(peer, revoke);
+		if (deleteCoreContact) {
+			Delta::DeleteChatAndContact(peerToUser(peer->id).bare);
+		} else {
+			peer->session().api().deleteConversation(peer, revoke);
+		}
 		close();
 	}, st::attentionBoxButton);
 	box->addButton(tr::lng_cancel(), close);
