@@ -14,6 +14,15 @@ on:
         description: Build and verify portable and distribution packages without publishing
         type: boolean
         default: false
+      platform:
+        description: Platform to build (workflow_dispatch only)
+        type: choice
+        default: all
+        options:
+          - all
+          - linux
+          - macos
+          - windows
 
 permissions:
   contents: write
@@ -111,7 +120,7 @@ jobs:
   linux:
     name: Linux x86_64
     needs: release
-    if: needs.release.outputs.compile_required == 'true'
+    if: needs.release.outputs.compile_required == 'true' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'linux')
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -266,7 +275,7 @@ jobs:
   macos:
     name: macOS arm64
     needs: release
-    if: needs.release.outputs.compile_required == 'true'
+    if: needs.release.outputs.compile_required == 'true' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos')
     runs-on: macos-15
     timeout-minutes: 240
     env:
@@ -455,7 +464,7 @@ jobs:
   windows:
     name: Windows x64
     needs: release
-    if: needs.release.outputs.compile_required == 'true'
+    if: needs.release.outputs.compile_required == 'true' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows')
     runs-on: windows-latest
     timeout-minutes: 360
     env:
@@ -470,28 +479,42 @@ jobs:
           persist-credentials: false
 
       - name: Prepare Windows build directories and cache key
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          TBUILD_WIN="$(cygpath -w "$RUNNER_TEMP/TBuild")"
-          LIBS_WIN="${TBUILD_WIN}\\Libraries\\win64"
-          mkdir -p "$RUNNER_TEMP/TBuild/Libraries/win64" "$RUNNER_TEMP/TBuild/ThirdParty"
-          cmd //c "mklink /d \"${TBUILD_WIN}\\tdesktop\" \"$(cygpath -w "$GITHUB_WORKSPACE/tdesktop")\""
-          echo "TBUILD=$TBUILD_WIN" >> "$GITHUB_ENV"
-          echo "LibrariesPath=$LIBS_WIN" >> "$GITHUB_ENV"
+          $ErrorActionPreference = "Stop"
+          $tbuild = Join-Path $env:RUNNER_TEMP "TBuild"
+          $libs = Join-Path $tbuild "Libraries\win64"
+          $thirdParty = Join-Path $tbuild "ThirdParty"
+          New-Item -ItemType Directory -Force -Path $libs, $thirdParty | Out-Null
 
-          DOCPATH="$GITHUB_WORKSPACE/tdesktop/docs/building-win.md"
-          SDK="$(grep "SDK version" "$DOCPATH" | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/' || true)"
-          echo "SDK=$SDK" >> "$GITHUB_ENV"
+          $linkPath = Join-Path $tbuild "tdesktop"
+          if (Test-Path $linkPath) {
+            Remove-Item -Force $linkPath
+          }
+          New-Item -ItemType Junction -Path $linkPath -Target (Join-Path $env:GITHUB_WORKSPACE "tdesktop") | Out-Null
 
-          {
-            sha256sum "$GITHUB_WORKSPACE/tdesktop/Telegram/build/prepare/prepare.py" | awk '{ print $1 }'
-            echo "$SDK"
-          } > WIN_CACHE_KEY.txt
-          echo "WIN_CACHE_KEY=$(sha256sum WIN_CACHE_KEY.txt | awk '{ print $1 }')" >> "$GITHUB_ENV"
+          "TBUILD=$tbuild" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "LibrariesPath=$libs" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          $docPath = Join-Path $env:GITHUB_WORKSPACE "tdesktop\docs\building-win.md"
+          $sdk = ""
+          foreach ($line in Get-Content $docPath) {
+            if ($line -match '\*\*([0-9.]+)\*\*\s+SDK version') {
+              $sdk = $Matches[1]
+              break
+            }
+          }
+          "SDK=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          $prepHash = (Get-FileHash -Path (Join-Path $env:GITHUB_WORKSPACE "tdesktop\Telegram\build\prepare\prepare.py") -Algorithm SHA256).Hash.ToLowerInvariant()
+          $keyInput = "$prepHash`n$sdk`n"
+          $sha256 = [System.Security.Cryptography.SHA256]::Create()
+          $keyHash = ([BitConverter]::ToString($sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($keyInput))) -replace '-', '').ToLowerInvariant()
+          "WIN_CACHE_KEY=$keyHash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
           git config --global user.email "ci@deltagram.org"
           git config --global user.name "Deltagram-CI"
+          Write-Host "TBUILD=$tbuild  SDK=$sdk  WIN_CACHE_KEY=$keyHash"
 
       - name: Install ccache
         shell: pwsh
@@ -546,7 +569,7 @@ jobs:
           call "%TBUILD%\tdesktop\Telegram\build\prepare\win.bat" silent qt6
 
       - name: Prune intermediate build objects in Windows Libraries
-        if: always() && (steps.win-libs.outputs.cache-hit != 'true' || steps.win-qt6.outputs.cache-hit != 'true')
+        if: always() && env.LibrariesPath != '' && (steps.win-libs.outputs.cache-hit != 'true' || steps.win-qt6.outputs.cache-hit != 'true')
         shell: bash
         run: |
           LIBS_POSIX="$(cygpath -u "$LibrariesPath")"
@@ -555,14 +578,14 @@ jobs:
           fi
 
       - name: Save Windows ThirdParty cache
-        if: always() && steps.win-third-party.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        if: always() && steps.win-third-party.outputs.cache-primary-key != '' && steps.win-third-party.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
         with:
           path: ${{ env.TBUILD }}\ThirdParty
           key: ${{ steps.win-third-party.outputs.cache-primary-key }}
 
       - name: Save Windows Libraries cache
-        if: always() && steps.win-libs.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        if: always() && steps.win-libs.outputs.cache-primary-key != '' && steps.win-libs.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
         with:
           path: |
@@ -574,7 +597,7 @@ jobs:
           key: ${{ steps.win-libs.outputs.cache-primary-key }}
 
       - name: Save Windows Qt6 cache
-        if: always() && steps.win-qt6.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        if: always() && steps.win-qt6.outputs.cache-primary-key != '' && steps.win-qt6.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
         with:
           path: |
