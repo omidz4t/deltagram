@@ -465,9 +465,11 @@ jobs:
     name: Windows x64
     needs: release
     if: needs.release.outputs.compile_required == 'true' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows')
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 360
     env:
+      TBUILD: ${{ github.workspace }}
+      LibrariesPath: ${{ github.workspace }}\Libraries\win64
       CCACHE_DIR: ${{ github.workspace }}\data\ccache-win64
       CCACHE_MAXSIZE: 5G
       CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
@@ -482,19 +484,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $tbuild = Join-Path $env:RUNNER_TEMP "TBuild"
-          $libs = Join-Path $tbuild "Libraries\win64"
-          $thirdParty = Join-Path $tbuild "ThirdParty"
-          New-Item -ItemType Directory -Force -Path $libs, $thirdParty | Out-Null
-
-          $linkPath = Join-Path $tbuild "tdesktop"
-          if (Test-Path $linkPath) {
-            Remove-Item -Force $linkPath
-          }
-          New-Item -ItemType Junction -Path $linkPath -Target (Join-Path $env:GITHUB_WORKSPACE "tdesktop") | Out-Null
-
-          "TBUILD=$tbuild" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "LibrariesPath=$libs" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          New-Item -ItemType Directory -Force -Path $env:LibrariesPath, (Join-Path $env:TBUILD "ThirdParty") | Out-Null
 
           $docPath = Join-Path $env:GITHUB_WORKSPACE "tdesktop\docs\building-win.md"
           $sdk = ""
@@ -507,14 +497,14 @@ jobs:
           "SDK=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
           $prepHash = (Get-FileHash -Path (Join-Path $env:GITHUB_WORKSPACE "tdesktop\Telegram\build\prepare\prepare.py") -Algorithm SHA256).Hash.ToLowerInvariant()
-          $keyInput = "$prepHash`n$sdk`n"
+          $keyInput = "windows-2022`n$prepHash`n$sdk`n"
           $sha256 = [System.Security.Cryptography.SHA256]::Create()
           $keyHash = ([BitConverter]::ToString($sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($keyInput))) -replace '-', '').ToLowerInvariant()
           "WIN_CACHE_KEY=$keyHash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
           git config --global user.email "ci@deltagram.org"
           git config --global user.name "Deltagram-CI"
-          Write-Host "TBUILD=$tbuild  SDK=$sdk  WIN_CACHE_KEY=$keyHash"
+          Write-Host "TBUILD=$env:TBUILD  LibrariesPath=$env:LibrariesPath  SDK=$sdk  WIN_CACHE_KEY=$keyHash"
 
       - name: Install ccache
         shell: pwsh
@@ -536,8 +526,8 @@ jobs:
         uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
         with:
           path: ${{ env.TBUILD }}\ThirdParty
-          key: win64-third-party-v1-${{ env.WIN_CACHE_KEY }}
-          restore-keys: win64-third-party-v1-
+          key: win64-third-party-v2-${{ env.WIN_CACHE_KEY }}
+          restore-keys: win64-third-party-v2-
 
       - name: Restore Windows Libraries cache
         id: win-libs
@@ -549,8 +539,8 @@ jobs:
             !${{ env.LibrariesPath }}\[qQ]t[_-]*
             ${{ env.LibrariesPath }}\cache_keys\*
             !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
-          key: win64-libs-v1-${{ env.WIN_CACHE_KEY }}
-          restore-keys: win64-libs-v1-
+          key: win64-libs-v2-${{ env.WIN_CACHE_KEY }}
+          restore-keys: win64-libs-v2-
 
       - name: Restore Windows Qt6 cache
         id: win-qt6
@@ -559,8 +549,8 @@ jobs:
           path: |
             ${{ env.LibrariesPath }}\[qQ]t[_-]*
             ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
-          key: win64-qt6-v1-${{ env.WIN_CACHE_KEY }}
-          restore-keys: win64-qt6-v1-
+          key: win64-qt6-v2-${{ env.WIN_CACHE_KEY }}
+          restore-keys: win64-qt6-v2-
 
       - name: Build Windows third-party libraries and Qt6 (on cache miss)
         if: steps.win-third-party.outputs.cache-hit != 'true' || steps.win-libs.outputs.cache-hit != 'true' || steps.win-qt6.outputs.cache-hit != 'true'
