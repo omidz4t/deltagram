@@ -67,6 +67,27 @@ enum class CallType {
 	Outgoing,
 };
 
+struct CoreCallAccountInfo {
+	int accountId = 0;
+	int chatId = 0;
+	QString name;
+	QString avatarPath;
+	QColor fallbackColor;
+	std::vector<QColor> themeGradient;
+
+	[[nodiscard]] bool operator==(const CoreCallAccountInfo &other) const = default;
+};
+
+struct CoreCallCallbacks {
+	Fn<void(bool video)> answer;
+	Fn<void()> hangup;
+	Fn<void(bool muted)> setMuted;
+	Fn<void(bool enabled)> setVideoEnabled;
+	Fn<void(QString deviceId)> switchCamera;
+	Fn<void()> redial;
+	Fn<void()> openChat;
+};
+
 class Call final
 	: public base::has_weak_ptr
 	, private Webrtc::CaptureMuteTracker {
@@ -99,12 +120,20 @@ public:
 
 	static constexpr auto kSoundSampleMs = 100;
 
+	struct CoreTag {};
 	using Type = CallType;
 	Call(
 		not_null<Delegate*> delegate,
 		not_null<UserData*> user,
 		Type type,
 		bool video);
+	Call(
+		CoreTag,
+		not_null<Delegate*> delegate,
+		not_null<UserData*> user,
+		Type type,
+		bool video,
+		CoreCallCallbacks callbacks);
 	Call(
 		not_null<Delegate*> delegate,
 		not_null<UserData*> user,
@@ -135,6 +164,10 @@ public:
 	-> const std::vector<not_null<PeerData*>> & {
 		return _conferenceParticipants;
 	}
+	[[nodiscard]] bool isCoreCall() const {
+		return _isCoreCall;
+	}
+
 	[[nodiscard]] bool isIncomingWaiting() const;
 
 	void start(bytes::const_span random);
@@ -166,6 +199,15 @@ public:
 	[[nodiscard]] rpl::producer<State> stateValue() const {
 		return _state.value();
 	}
+	void applyCoreState(State state);
+	void applyCoreRemoteMediaState(bool audioEnabled, bool videoEnabled);
+	void applyCoreRelayUsed(bool relayUsed);
+	[[nodiscard]] rpl::producer<std::optional<bool>> coreRelayUsedValue() const;
+	void applyCoreAccountInfo(CoreCallAccountInfo info);
+	[[nodiscard]] rpl::producer<CoreCallAccountInfo> coreAccountInfoValue() const;
+	void openCoreChat();
+	void setCoreAudioDeviceCallback(
+		Fn<void(Webrtc::DeviceResolvedId)> callback);
 
 	[[nodiscard]] rpl::producer<Error> errors() const {
 		return _errors.events();
@@ -396,6 +438,11 @@ private:
 	const std::unique_ptr<Webrtc::VideoTrack> _videoOutgoing;
 
 	std::unique_ptr<Media::Audio::Track> _waitingTrack;
+
+	bool _isCoreCall = false;
+	CoreCallCallbacks _coreCallbacks;
+	rpl::variable<std::optional<bool>> _coreRelayUsed;
+	rpl::variable<CoreCallAccountInfo> _coreAccountInfo;
 
 	rpl::lifetime _instanceLifetime;
 	rpl::lifetime _lifetime;

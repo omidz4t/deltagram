@@ -605,14 +605,48 @@ void Launcher::prepareSettings() {
 }
 
 void Launcher::initQtMessageLogging() {
-	static QtMessageHandler OriginalMessageHandler = nullptr;
-	OriginalMessageHandler = qInstallMessageHandler([](
+	qInstallMessageHandler([](
 			QtMsgType type,
 			const QMessageLogContext &context,
 			const QString &msg) {
-		if (OriginalMessageHandler) {
-			OriginalMessageHandler(type, context, msg);
+		const auto level = [&] {
+			switch (type) {
+			case QtDebugMsg: return u"DEBUG"_q;
+			case QtInfoMsg: return u"INFO"_q;
+			case QtWarningMsg: return u"WARN"_q;
+			case QtCriticalMsg: return u"CRIT"_q;
+			case QtFatalMsg: return u"FATAL"_q;
+			}
+			return u"LOG"_q;
+		}();
+		const auto stamp = QTime::currentTime().toString(u"HH:mm:ss.zzz"_q);
+		const auto category = (context.category
+			&& *context.category
+			&& std::strcmp(context.category, "default") != 0)
+			? u"[%1] "_q.arg(QString::fromUtf8(context.category))
+			: QString();
+		QString loc;
+		if (context.file && *context.file) {
+			loc = u" (%1:%2"_q.arg(
+				QString::fromUtf8(context.file),
+				QString::number(context.line));
+			if (context.function && *context.function) {
+				loc += u" %1"_q.arg(QString::fromUtf8(context.function));
+			}
+			loc += u")"_q;
+		} else if (context.function && *context.function) {
+			loc = u" (%1)"_q.arg(QString::fromUtf8(context.function));
 		}
+		const auto formatted = u"[%1] [%2] %3%4%5"_q.arg(
+			stamp,
+			level,
+			category,
+			msg,
+			loc);
+		const auto utf8 = formatted.toUtf8();
+		std::fwrite(utf8.constData(), 1, size_t(utf8.size()), stderr);
+		std::fputc('\n', stderr);
+		std::fflush(stderr);
 		// Warnings carry RHI and DirectComposition diagnostics of user reports.
 		if (Logs::DebugEnabled()
 			|| !Logs::started()
@@ -620,8 +654,11 @@ void Launcher::initQtMessageLogging() {
 			|| type == QtCriticalMsg) {
 			if (!Logs::WritingEntry()) {
 				// Sometimes Qt logs something inside our own logging.
-				LOG((msg));
+				LOG((formatted));
 			}
+		}
+		if (type == QtFatalMsg) {
+			std::abort();
 		}
 	});
 }

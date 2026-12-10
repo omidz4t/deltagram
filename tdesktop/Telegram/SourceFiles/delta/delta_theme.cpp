@@ -286,4 +286,54 @@ void InitProfileThemeSync() {
 	}, state.lifetime);
 }
 
+std::vector<QColor> CallThemeGradientForAccount(int accountId) {
+	EnsureLoaded();
+	auto &state = State();
+	SavedProfileTheme theme;
+	const auto key = CoreProfileThemeKey(accountId);
+	if (!state.shareAll && accountId > 0 && state.profiles.contains(key)) {
+		theme = state.profiles.value(key);
+	} else {
+		theme = CaptureCurrentTheme();
+	}
+
+	QColor accent;
+	if (!theme.accent.isEmpty()) {
+		accent = QColor(theme.accent);
+	}
+	if (!accent.isValid()) {
+		for (const auto &scheme : Window::Theme::EmbeddedThemes()) {
+			if (scheme.path == theme.path) {
+				accent = scheme.accentColor;
+				break;
+			}
+		}
+	}
+	if (!accent.isValid()) {
+		accent = QColor(0x40, 0xa7, 0xe3);
+	}
+
+	const auto mix = [](const QColor &base, const QColor &tint, float ratio) {
+		const auto inv = 1.0f - ratio;
+		return QColor(
+			std::clamp(int(std::lround(base.red() * inv + tint.red() * ratio)), 0, 255),
+			std::clamp(int(std::lround(base.green() * inv + tint.green() * ratio)), 0, 255),
+			std::clamp(int(std::lround(base.blue() * inv + tint.blue() * ratio)), 0, 255));
+	};
+
+	const auto isDark = theme.nightMode
+		|| theme.path.contains(u"night"_q, Qt::CaseInsensitive)
+		|| theme.path.contains(u"tinted"_q, Qt::CaseInsensitive);
+	if (isDark) {
+		return {
+			mix(QColor(0x16, 0x1b, 0x24), accent, 0.28f),
+			mix(QColor(0x0c, 0x10, 0x17), accent, 0.12f),
+		};
+	}
+	return {
+		mix(QColor(0x1c, 0x26, 0x36), accent, 0.52f),
+		mix(QColor(0x10, 0x17, 0x24), accent, 0.26f),
+	};
+}
+
 } // namespace Delta

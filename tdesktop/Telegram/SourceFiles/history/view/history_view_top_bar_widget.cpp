@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "delta/account_backend.h"
 #include "delta/delta_bridge.h"
 #include "delta/delta_boxes.h"
+#include "delta/delta_calls.h"
 
 #include "history/history.h"
 #include "history/view/history_view_send_action.h"
@@ -313,6 +314,10 @@ void TopBarWidget::call(Calls::StartOutgoingCallArgs args) {
 		return;
 	} else if (const auto peer = _activeChat.key.peer()) {
 		if (const auto user = peer->asUser()) {
+			if (Delta::OwnsSession(&_controller->session())) {
+				Delta::StartCoreCall(_controller, user, args.video);
+				return;
+			}
 			Core::App().calls().startOutgoingCall(user, std::move(args));
 		}
 	}
@@ -1509,9 +1514,14 @@ void TopBarWidget::updateControlsVisibility() {
 		&& _controller->canShowThirdSection()
 		&& !_chooseForReportReason);
 	const auto callsEnabled = [&] {
-		if (Delta::UsesCoreBackend(&_controller->session())) return false;
 		if (const auto peer = _activeChat.key.peer()) {
 			if (const auto user = peer->asUser()) {
+				if (Delta::UsesCoreBackend(&_controller->session())) {
+					return Delta::OwnsSession(&_controller->session())
+						&& !user->isSelf()
+						&& !Delta::IsGroup(user->id.value)
+						&& !Delta::IsChannel(user->id.value);
+				}
 				return !user->isSelf()
 					&& !user->isBot()
 					&& !user->isInaccessible()

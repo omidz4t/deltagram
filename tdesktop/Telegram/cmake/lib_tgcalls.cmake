@@ -77,6 +77,8 @@ PRIVATE
     v2/InstanceV2ReferenceImpl.h
     v2/InstanceV2Impl.cpp
     v2/InstanceV2Impl.h
+    DeltaCallEngine.cpp
+    DeltaCallEngine.h
     v2/MtProtoIceTransport.cpp
     v2/MtProtoIceTransport.h
     v2/NativeNetworkingImpl.cpp

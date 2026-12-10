@@ -59,6 +59,20 @@ PanelBackground::PanelBackground(
 	}, _lifetime);
 }
 
+void PanelBackground::setCustomGradient(std::vector<QColor> colors) {
+	if (colors.empty()) {
+		updateColors();
+	} else {
+		Data::ColorProfileSet set;
+		set.bg = std::move(colors);
+		_colors = std::move(set);
+	}
+	_brushSize = QSize();
+	if (_updateCallback) {
+		_updateCallback();
+	}
+}
+
 void PanelBackground::paint(
 		QPainter &p,
 		QSize widgetSize,

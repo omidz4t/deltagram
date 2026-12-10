@@ -49,6 +49,7 @@ namespace Calls {
 
 class Call;
 enum class CallType;
+struct CoreCallCallbacks;
 class GroupCall;
 class Panel;
 struct DhConfig;
@@ -86,6 +87,11 @@ public:
 	~Instance();
 
 	void startOutgoingCall(not_null<UserData*> user, StartOutgoingCallArgs);
+	Call *createCoreCall(
+		not_null<UserData*> user,
+		CallType type,
+		bool video,
+		CoreCallCallbacks callbacks);
 	void startOrJoinGroupCall(
 		std::shared_ptr<Ui::Show> show,
 		not_null<PeerData*> peer,

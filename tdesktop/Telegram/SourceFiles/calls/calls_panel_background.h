@@ -36,6 +36,7 @@ public:
 		int photoTop,
 		int photoSize,
 		const QRegion &region);
+	void setCustomGradient(std::vector<QColor> colors);
 
 	[[nodiscard]] rpl::lifetime &lifetime();
 

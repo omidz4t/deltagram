@@ -11,7 +11,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "delta/account_backend.h"
 #include "delta/delta_boxes.h"
 #include "delta/delta_bridge.h"
+#include "delta/delta_core_manager.h"
 #include "delta/unread_aggregation.h"
+#include "settings/sections/settings_advanced.h"
 #include "ui/image/image_prepare.h"
 #include "data/data_peer_id.h"
 #include "base/event_filter.h"
@@ -531,10 +533,59 @@ MainMenu::MainMenu(
 		}
 	});
 
-	_footer->heightValue(
+	const auto madcoreFooter = Ui::CreateChild<Ui::AbstractButton>(_footer.get());
+	madcoreFooter->setCursor(style::cur_pointer);
+	madcoreFooter->setClickedCallback([=] {
+		controller->showSettings(Settings::AdvancedId());
+	});
+	const auto madcoreIcon = madcoreFooter->lifetime().make_state<QImage>(
+		Delta::CoreIconImage(Delta::CoreKind::Madcore, 14));
+	const auto madcoreActive = madcoreFooter->lifetime().make_state<Delta::ActiveCoreInfo>(
+		Delta::CoreManager::Instance().activeCore());
+	const auto positionFooter = [=] {
+		const auto showMadcore = (madcoreActive->kind == Delta::CoreKind::Madcore);
+		const auto shift = showMadcore ? 20 : 0;
+		_telegram->moveToLeft(
+			st::mainMenuFooterLeft,
+			_footer->height() - st::mainMenuTelegramBottom - _telegram->height() - shift);
+		_version->moveToLeft(
+			st::mainMenuFooterLeft,
+			_footer->height() - st::mainMenuVersionBottom - _version->height() - shift);
+		madcoreFooter->setVisible(showMadcore);
+		if (showMadcore) {
+			madcoreFooter->setGeometry(
+				st::mainMenuFooterLeft,
+				_footer->height() - st::mainMenuVersionBottom - 16,
+				std::max(0, _footer->width() - st::mainMenuFooterLeft * 2),
+				18);
+		}
+	};
+	madcoreFooter->paintRequest() | rpl::on_next([=](QRect) {
+		Painter p(madcoreFooter);
+		if (!madcoreIcon->isNull()) {
+			p.drawImage(QRect(0, (madcoreFooter->height() - 14) / 2, 14, 14), *madcoreIcon);
+		}
+		const auto text = u"Madcore %1"_q.arg(madcoreActive->version);
+		p.setPen(st::windowSubTextFg);
+		p.setFont(st::mainMenuVersionLabel.style.font);
+		const auto availW = std::max(20, madcoreFooter->width() - 20);
+		p.drawText(
+			QRect(20, 0, availW, madcoreFooter->height()),
+			Qt::AlignVCenter | Qt::AlignLeft,
+			p.fontMetrics().elidedText(text, Qt::ElideRight, availW));
+	}, madcoreFooter->lifetime());
+	Delta::CoreManager::Instance().activeCoreValue(
+	) | rpl::on_next([=](const Delta::ActiveCoreInfo &info) {
+		*madcoreActive = info;
+		positionFooter();
+		madcoreFooter->update();
+	}, madcoreFooter->lifetime());
+
+	rpl::combine(
+		_footer->widthValue(),
+		_footer->heightValue()
 	) | rpl::on_next([=] {
-		_telegram->moveToLeft(st::mainMenuFooterLeft, _footer->height() - st::mainMenuTelegramBottom - _telegram->height());
-		_version->moveToLeft(st::mainMenuFooterLeft, _footer->height() - st::mainMenuVersionBottom - _version->height());
+		positionFooter();
 	}, _footer->lifetime());
 
 	rpl::combine(
@@ -1111,9 +1162,11 @@ void MainMenu::updateInnerControlsGeometry() {
 		+ st::mainMenuSkip
 		+ _menu->height();
 	const auto available = height() - st::mainMenuCoverHeight - contentHeight;
+	const auto extraFooter = (Delta::CoreManager::Instance().activeCore().kind
+		== Delta::CoreKind::Madcore) ? 20 : 0;
 	const auto footerHeight = std::max(
 		available,
-		st::mainMenuFooterHeightMin);
+		st::mainMenuFooterHeightMin + extraFooter);
 	if (_footer->height() != footerHeight) {
 		_footer->resize(_footer->width(), footerHeight);
 	}

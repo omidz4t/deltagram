@@ -68,6 +68,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "webrtc/webrtc_environment.h"
 #include "webrtc/webrtc_video_track.h"
 #include "styles/style_calls.h"
+#include "styles/style_menu_icons.h"
 #include "styles/style_chat_helpers.h"
 
 #include <QtWidgets/QApplication>
@@ -336,6 +337,11 @@ void Panel::initWindow() {
 				_answerHangupRedial->height()).contains(widgetPoint)
 			|| (_rateCall && _rateCall->geometry().contains(widgetPoint))
 			|| (_rateClose && _rateClose->geometry().contains(widgetPoint))
+			|| (_call && _call->isCoreCall()
+				&& ((_userpic && _userpic->geometry().contains(widgetPoint))
+					|| (_name && _name->geometry().contains(widgetPoint))
+					|| (_coreAccountBadge
+						&& _coreAccountBadge->geometry().contains(widgetPoint))))
 			|| (!_outgoingPreviewInBody
 				&& _outgoingVideoBubble->geometry().contains(widgetPoint));
 		if (inControls) {
@@ -385,6 +391,35 @@ void Panel::initWindow() {
 
 void Panel::initWidget() {
 	widget()->setMouseTracking(true);
+
+	widget()->events(
+	) | rpl::on_next([=](not_null<QEvent*> e) {
+		if (e->type() != QEvent::ContextMenu || !_call || !_call->isCoreCall()) {
+			return;
+		}
+		const auto ce = static_cast<QContextMenuEvent*>(e.get());
+		const auto pos = ce->pos();
+		const auto onProfile = (_userpic && _userpic->geometry().contains(pos))
+			|| (_name && _name->geometry().contains(pos))
+			|| (_coreAccountBadge
+				&& _coreAccountBadge->geometry().contains(pos));
+		if (!onProfile) {
+			return;
+		}
+		ce->accept();
+		_profileContextMenu = base::make_unique_q<Ui::PopupMenu>(
+			widget(),
+			st::popupMenuWithIcons);
+		_profileContextMenu->addAction(
+			u"Go to Chat"_q,
+			[=] {
+				if (_call) {
+					_call->openCoreChat();
+				}
+			},
+			&st::menuIconChatBubble);
+		_profileContextMenu->popup(ce->globalPos());
+	}, lifetime());
 
 	widget()->paintRequest(
 	) | rpl::on_next([=](QRect clip) {
@@ -715,6 +750,119 @@ void Panel::reinitWithCall(Call *call) {
 			_remoteLowBattery = nullptr;
 		}
 	}, _callLifetime);
+	_coreRelayBadge = nullptr;
+	_coreRelayUsed = std::nullopt;
+	_coreAccountBadge = nullptr;
+	_coreAccountInfo = {};
+	_coreAccountAvatar = QImage();
+	if (_call->isCoreCall()) {
+		_call->coreAccountInfoValue(
+		) | rpl::on_next([=](const CoreCallAccountInfo &info) {
+			_coreAccountInfo = info;
+			if (!info.themeGradient.empty() && _background) {
+				_background->setCustomGradient(info.themeGradient);
+			}
+			_coreAccountAvatar = QImage();
+			if (!info.avatarPath.isEmpty()) {
+				QImage img(info.avatarPath);
+				if (!img.isNull()) {
+					const auto dpr = widget()->devicePixelRatioF();
+					const auto px = int(std::lround(32 * dpr));
+					_coreAccountAvatar = img.scaled(
+						px,
+						px,
+						Qt::KeepAspectRatioByExpanding,
+						Qt::SmoothTransformation);
+					if (_coreAccountAvatar.width() > px
+						|| _coreAccountAvatar.height() > px) {
+						_coreAccountAvatar = _coreAccountAvatar.copy(
+							(_coreAccountAvatar.width() - px) / 2,
+							(_coreAccountAvatar.height() - px) / 2,
+							px,
+							px);
+					}
+					_coreAccountAvatar.setDevicePixelRatio(dpr);
+				}
+			}
+			if (info.accountId <= 0 && info.name.isEmpty() && _coreAccountAvatar.isNull()) {
+				_coreAccountBadge = nullptr;
+				return;
+			}
+			if (!_coreAccountBadge) {
+				_coreAccountBadge = base::make_unique_q<Ui::RpWidget>(widget());
+				_coreAccountBadge->resize(32, 32);
+				_coreAccountBadge->paintRequest(
+				) | rpl::on_next([=] {
+					auto p = QPainter(_coreAccountBadge.get());
+					auto hq = PainterHighQualityEnabler(p);
+					const auto r = QRectF(_coreAccountBadge->rect()).adjusted(1.5, 1.5, -1.5, -1.5);
+					QPainterPath clip;
+					clip.addEllipse(r);
+					p.save();
+					p.setClipPath(clip);
+					if (!_coreAccountAvatar.isNull()) {
+						p.drawImage(r, _coreAccountAvatar);
+					} else {
+						const auto bg = _coreAccountInfo.fallbackColor.isValid()
+							? _coreAccountInfo.fallbackColor
+							: QColor(0x40, 0xa7, 0xe3);
+						p.fillRect(r, bg);
+						const auto letter = _coreAccountInfo.name.isEmpty()
+							? u"?"_q
+							: _coreAccountInfo.name.left(1).toUpper();
+						p.setFont(st::semiboldFont);
+						p.setPen(Qt::white);
+						p.drawText(r, Qt::AlignCenter, letter);
+					}
+					p.restore();
+					p.setPen(QPen(QColor(255, 255, 255, 190), 1.5));
+					p.setBrush(Qt::NoBrush);
+					p.drawEllipse(r);
+				}, _coreAccountBadge->lifetime());
+			}
+			if (!info.name.isEmpty()) {
+				_coreAccountBadge->setToolTip(u"Profile: "_q + info.name);
+			}
+			_coreAccountBadge->show();
+			_coreAccountBadge->raise();
+			_coreAccountBadge->update();
+			updateControlsGeometry();
+		}, _callLifetime);
+		_call->coreRelayUsedValue(
+		) | rpl::on_next([=](std::optional<bool> relayUsed) {
+			_coreRelayUsed = relayUsed;
+			if (!relayUsed.has_value()) {
+				_coreRelayBadge = nullptr;
+				return;
+			}
+			const auto isRelay = *relayUsed;
+			const auto label = isRelay ? u"non-P2P"_q : u"P2P"_q;
+			if (!_coreRelayBadge) {
+				_coreRelayBadge = base::make_unique_q<Ui::RpWidget>(widget());
+				_coreRelayBadge->setAttribute(Qt::WA_TransparentForMouseEvents);
+				_coreRelayBadge->paintRequest(
+				) | rpl::on_next([=] {
+					if (!_coreRelayUsed.has_value()) {
+						return;
+					}
+					const auto relay = *_coreRelayUsed;
+					const auto text = relay ? u"non-P2P"_q : u"P2P"_q;
+					auto p = QPainter(_coreRelayBadge.get());
+					const auto r = _coreRelayBadge->rect();
+					p.setFont(st::normalFont);
+					p.setPen(QColor(255, 255, 255, 175));
+					p.drawText(r, Qt::AlignVCenter | Qt::AlignLeft, text);
+				}, _coreRelayBadge->lifetime());
+			}
+			const auto fm = QFontMetrics(st::normalFont);
+			const auto textW = fm.horizontalAdvance(label);
+			_coreRelayBadge->resize(textW + 4, fm.height());
+			_coreRelayBadge->show();
+			_coreRelayBadge->raise();
+			_coreRelayBadge->update();
+			updateControlsGeometry();
+		}, _callLifetime);
+	}
 	_userpic = std::make_unique<Userpic>(
 		widget(),
 		_user,
@@ -1508,6 +1656,23 @@ void Panel::updateControlsGeometry() {
 	if (_rateClose) {
 		_rateClose->setGeometry(rateCloseRect());
 	}
+	if (_coreRelayBadge) {
+		_coreRelayBadge->moveToLeft(
+			st::callInnerPadding,
+			widget()->height()
+				- st::callInnerPadding
+				- _coreRelayBadge->height());
+		_coreRelayBadge->raise();
+	}
+	if (_coreAccountBadge) {
+		const auto topOffset = Platform::IsMac()
+			? 36
+			: st::callInnerPadding;
+		_coreAccountBadge->moveToLeft(
+			st::callInnerPadding,
+			topOffset);
+		_coreAccountBadge->raise();
+	}
 	updateButtonTooltipGeometry();
 }
 
@@ -1535,9 +1700,15 @@ void Panel::updateHangupGeometry() {
 	// Screencast - Camera - Cancel/Decline - Answer/Hangup/Redial - Mute.
 	const auto buttonWidth = st::callCancel.button.width;
 	const auto cancelWidth = buttonWidth * (1. - hangupProgress);
+	const auto coreThreeButtons = (_call && _call->isCoreCall())
+		&& !isBusy
+		&& !incomingWaiting
+		&& !isWaitingUser;
 	const auto cancelLeft = (widget()->width() - buttonWidth) / 2
 		- ((isBusy || incomingWaiting) ? buttonWidth : 0)
-		+ ((isWaitingUser || _conferenceSupported) ? 0 : (buttonWidth / 2));
+		+ ((isWaitingUser || _conferenceSupported || coreThreeButtons)
+			? 0
+			: (buttonWidth / 2));
 
 	_cancel->moveToLeft(cancelLeft, _buttonsTop);
 	_decline->moveToLeft(cancelLeft, _buttonsTop);
@@ -1823,7 +1994,8 @@ void Panel::stateChanged(State state) {
 		toggleButton(_mute, !isWaitingUser);
 		toggleButton(
 			_screencast,
-			!(isBusy || isWaitingUser || incomingWaiting));
+			!(isBusy || isWaitingUser || incomingWaiting)
+				&& !_call->isCoreCall());
 		toggleButton(_addPeople, !isWaitingUser && _conferenceSupported);
 		const auto hangupShown = !_decline->toggled()
 			&& !_cancel->toggled();

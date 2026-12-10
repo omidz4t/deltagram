@@ -263,6 +263,19 @@ int Strip::fillChosenIconGetIndex(ChosenReaction &chosen) const {
 		chosen.icon = appear->frame(_st.textFg->c);
 	} else if (const auto &select = icon.select; select && select->valid()) {
 		chosen.icon = select->frame(_st.textFg->c);
+	} else if (!icon.id.emoji().isEmpty()) {
+		if (const auto emoji = Ui::Emoji::Find(icon.id.emoji())) {
+			const auto esize = Ui::Emoji::GetSizeLarge();
+			auto img = QImage(
+				QSize(esize, esize),
+				QImage::Format_ARGB32_Premultiplied);
+			img.fill(Qt::transparent);
+			{
+				auto ep = QPainter(&img);
+				Ui::Emoji::Draw(ep, emoji, esize, 0, 0);
+			}
+			chosen.icon = std::move(img);
+		}
 	}
 	return (i - begin(_icons));
 }
@@ -580,6 +593,22 @@ Ui::ImageSubrect Strip::validateEmoji(int frameIndex, float64 scale) {
 		&& _mainReactionIcon) {
 		_mainReactionImage = base::take(_mainReactionIcon)->frame(
 			_st.textFg->c);
+	}
+	if (_mainReactionImage.isNull()
+		&& !_icons.empty()
+		&& !_icons.front().id.emoji().isEmpty()) {
+		if (const auto emoji = Ui::Emoji::Find(_icons.front().id.emoji())) {
+			const auto esize = Ui::Emoji::GetSizeLarge();
+			auto img = QImage(
+				QSize(esize, esize),
+				QImage::Format_ARGB32_Premultiplied);
+			img.fill(Qt::transparent);
+			{
+				auto ep = QPainter(&img);
+				Ui::Emoji::Draw(ep, emoji, esize, 0, 0);
+			}
+			_mainReactionImage = std::move(img);
+		}
 	}
 	if (!_mainReactionImage.isNull()) {
 		const auto target = QRect(

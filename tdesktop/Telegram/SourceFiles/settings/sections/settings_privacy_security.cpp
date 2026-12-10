@@ -8,6 +8,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/sections/settings_privacy_security.h"
 
 #include "delta/account_backend.h"
+#include "delta/delta_bridge.h"
+#include "delta/delta_calls.h"
 
 #include "settings/settings_common_session.h"
 
@@ -59,6 +61,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/boxes/confirm_box.h"
 #include "ui/effects/premium_graphics.h"
 #include "ui/layers/generic_box.h"
+#include "ui/painter.h"
 #include "ui/rect.h"
 #include "ui/text/format_values.h"
 #include "ui/text/text_utilities.h"
@@ -70,11 +73,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
+#include "styles/style_boxes.h"
+#include "styles/style_dialogs.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 
+#include <QtCore/QFileInfo>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QPainterPath>
 #include <QtSvg/QSvgRenderer>
 
 namespace Settings {
@@ -815,6 +822,514 @@ void BuildSecuritySection(
 
 }
 
+void OpenCoreCallExceptionsBox(
+		not_null<Ui::GenericBox*> box,
+		const QString &title,
+		QStringList currentAddresses,
+		Fn<void(QStringList)> onSave) {
+	auto boxStyle = box->lifetime().make_state<style::Box>(st::defaultBox);
+	boxStyle->shadowIgnoreTopSkip = true;
+	box->setStyle(*boxStyle);
+	box->setTitle(rpl::single(title));
+	box->setWidth(st::boxWidth);
+	box->setMaxHeight(style::ConvertScale(460));
+
+	struct ContactEntry {
+		QString address;
+		QString name;
+		QString subtitle;
+		QString initial;
+		QColor color;
+		QImage avatar;
+	};
+
+	const auto loadAvatar = [](const QString &path, int size) {
+		if (path.isEmpty() || !QFileInfo::exists(path)) {
+			return QImage();
+		}
+		const auto ratio = style::DevicePixelRatio();
+		const auto px = size * ratio;
+		auto img = QImage(path);
+		if (img.isNull()) {
+			return QImage();
+		}
+		auto scaled = img.scaled(
+			px,
+			px,
+			Qt::KeepAspectRatioByExpanding,
+			Qt::SmoothTransformation);
+		const auto x = (scaled.width() - px) / 2;
+		const auto y = (scaled.height() - px) / 2;
+		auto cropped = scaled.copy(x, y, px, px)
+			.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+		cropped.setDevicePixelRatio(ratio);
+		return cropped;
+	};
+
+	class CallExceptionRow final : public Ui::AbstractButton {
+	public:
+		CallExceptionRow(
+			QWidget *parent,
+			const ContactEntry &entry,
+			bool checked)
+		: AbstractButton(parent)
+		, _entry(entry)
+		, _checked(checked) {
+			resize(st::boxWidth, st::defaultPeerListItem.height);
+			setPointerCursor(true);
+		}
+
+		void setChecked(bool checked) {
+			if (_checked != checked) {
+				_checked = checked;
+				update();
+			}
+		}
+
+		[[nodiscard]] bool checked() const {
+			return _checked;
+		}
+
+	protected:
+		void paintEvent(QPaintEvent *) override {
+			auto p = QPainter(this);
+			auto hq = PainterHighQualityEnabler(p);
+
+			if (isOver()) {
+				p.fillRect(rect(), st::windowBgOver);
+			}
+
+			const auto padX = st::boxRowPadding.left();
+			const auto avatarSize = st::defaultPeerListItem.photoSize;
+			const auto avatarTop = (height() - avatarSize) / 2;
+			const auto avatarRect = QRect(padX, avatarTop, avatarSize, avatarSize);
+
+			QPainterPath clip;
+			clip.addEllipse(QRectF(avatarRect));
+			p.save();
+			p.setClipPath(clip);
+			if (!_entry.avatar.isNull()) {
+				p.drawImage(avatarRect, _entry.avatar);
+			} else {
+				p.fillRect(avatarRect, _entry.color);
+				p.setPen(Qt::white);
+				p.setFont(st::semiboldFont);
+				p.drawText(avatarRect, Qt::AlignCenter, _entry.initial);
+			}
+			p.restore();
+
+			if (_checked) {
+				p.setPen(QPen(st::windowActiveTextFg->c, 2.0));
+				p.setBrush(Qt::NoBrush);
+				p.drawEllipse(QRectF(avatarRect).adjusted(1, 1, -1, -1));
+
+				const auto badgeD = 18;
+				const auto badgeRect = QRectF(
+					avatarRect.right() - badgeD + 3,
+					avatarRect.bottom() - badgeD + 3,
+					badgeD,
+					badgeD);
+				p.setPen(QPen(isOver() ? st::windowBgOver->c : st::windowBg->c, 2.0));
+				p.setBrush(st::windowActiveTextFg->c);
+				p.drawEllipse(badgeRect);
+
+				QPainterPath check;
+				const auto cx = badgeRect.center().x();
+				const auto cy = badgeRect.center().y();
+				check.moveTo(cx - 3.6, cy + 0.1);
+				check.lineTo(cx - 1.1, cy + 2.7);
+				check.lineTo(cx + 3.8, cy - 2.6);
+				p.setPen(QPen(Qt::white, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+				p.setBrush(Qt::NoBrush);
+				p.drawPath(check);
+			}
+
+			const auto textLeft = padX + avatarSize + 12;
+			const auto availW = std::max(0, width() - padX - textLeft);
+
+			p.setPen(st::windowFg);
+			p.setFont(st::semiboldFont);
+			const auto nameStr = st::semiboldFont->elided(_entry.name, availW);
+			if (_entry.subtitle.isEmpty()) {
+				p.drawText(
+					QRect(textLeft, 0, availW, height()),
+					Qt::AlignVCenter | Qt::AlignLeft,
+					nameStr);
+			} else {
+				const auto nameH = st::semiboldFont->height;
+				const auto subH = st::normalFont->height;
+				const auto totalH = nameH + subH + 2;
+				const auto topY = (height() - totalH) / 2;
+				p.drawText(
+					QRect(textLeft, topY, availW, nameH),
+					Qt::AlignVCenter | Qt::AlignLeft,
+					nameStr);
+				p.setPen(st::windowSubTextFg);
+				p.setFont(st::normalFont);
+				p.drawText(
+					QRect(textLeft, topY + nameH + 2, availW, subH),
+					Qt::AlignVCenter | Qt::AlignLeft,
+					st::normalFont->elided(_entry.subtitle, availW));
+			}
+		}
+
+	private:
+		ContactEntry _entry;
+		bool _checked = false;
+	};
+
+	struct State {
+		QSet<QString> selected;
+		std::vector<ContactEntry> contacts;
+		Ui::VerticalLayout *listHost = nullptr;
+	};
+	const auto state = box->lifetime().make_state<State>();
+	for (const auto &a : currentAddresses) {
+		state->selected.insert(a.trimmed().toLower());
+	}
+
+	const auto filterWrap = box->setPinnedToTopContent(
+		object_ptr<Ui::PaddingWrap<Ui::InputField>>(
+			box,
+			object_ptr<Ui::InputField>(
+				box,
+				st::dialogsFilter,
+				tr::lng_dlg_filter()),
+			QMargins(
+				st::boxRowPadding.left(),
+				st::boxRowPadding.top(),
+				st::boxRowPadding.right(),
+				st::boxRowPadding.top())));
+	const auto filter = filterWrap->entity();
+
+	const auto container = box->verticalLayout();
+	state->listHost = container->add(
+		object_ptr<Ui::VerticalLayout>(container));
+
+	const auto rebuild = [=] {
+		if (!state->listHost) {
+			return;
+		}
+		while (state->listHost->count() > 0) {
+			delete state->listHost->widgetAt(0);
+		}
+		const auto q = filter->getLastText().trimmed().toLower();
+		int shown = 0;
+		for (const auto &entry : state->contacts) {
+			if (!q.isEmpty()
+				&& !entry.name.toLower().contains(q)
+				&& !entry.address.contains(q)) {
+				continue;
+			}
+			const auto row = state->listHost->add(
+				object_ptr<CallExceptionRow>(
+					state->listHost,
+					entry,
+					state->selected.contains(entry.address)));
+			const auto addr = entry.address;
+			row->setClickedCallback([=] {
+				const auto next = !row->checked();
+				row->setChecked(next);
+				if (next) {
+					state->selected.insert(addr);
+				} else {
+					state->selected.remove(addr);
+				}
+			});
+			++shown;
+		}
+		if (shown == 0) {
+			state->listHost->add(
+				object_ptr<Ui::FlatLabel>(
+					state->listHost,
+					u"No matching contacts."_q,
+					st::boxDividerLabel),
+				st::boxRowPadding);
+		}
+		state->listHost->resizeToWidth(box->width());
+	};
+
+	filter->changes() | rpl::on_next(rebuild, filter->lifetime());
+
+	state->listHost->add(
+		object_ptr<Ui::FlatLabel>(
+			state->listHost,
+			u"Loading contacts…"_q,
+			st::boxDividerLabel),
+		st::boxRowPadding);
+
+	const auto weak = base::make_weak(box);
+	Delta::ListContacts([=](std::vector<Delta::ContactRow> contacts, QString) {
+		if (!weak) {
+			return;
+		}
+		state->contacts.clear();
+		state->contacts.reserve(contacts.size());
+		const auto avatarSize = st::defaultPeerListItem.photoSize;
+		for (const auto &c : contacts) {
+			const auto addr = c.address.trimmed().toLower();
+			if (addr.isEmpty()) {
+				continue;
+			}
+			ContactEntry e;
+			e.address = addr;
+			e.name = c.name.trimmed().isEmpty() ? c.address.trimmed() : c.name.trimmed();
+			e.subtitle = (e.name.compare(c.address.trimmed(), Qt::CaseInsensitive) == 0)
+				? QString()
+				: c.address.trimmed();
+			e.initial = e.name.left(1).toUpper();
+			e.color = QColor(0x40, 0xa7, 0xe3);
+			e.avatar = loadAvatar(c.avatar, avatarSize);
+			state->contacts.push_back(std::move(e));
+		}
+		rebuild();
+	});
+
+	box->addButton(tr::lng_settings_save(), [=] {
+		QStringList result;
+		for (const auto &a : state->selected) {
+			result.push_back(a);
+		}
+		result.sort();
+		if (onSave) {
+			onSave(std::move(result));
+		}
+		box->closeBox();
+	});
+	box->addButton(tr::lng_cancel(), [=] {
+		box->closeBox();
+	});
+}
+
+void OpenCoreCallPrivacyBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller,
+		int accountId) {
+	box->setTitle(tr::lng_edit_privacy_calls_title());
+	box->setWidth(st::boxWidth);
+
+	struct State {
+		Delta::CoreCallPrivacy privacy;
+		rpl::variable<QString> whoAlwaysLabel;
+		rpl::variable<QString> whoNeverLabel;
+		rpl::variable<QString> p2pAlwaysLabel;
+		rpl::variable<QString> p2pNeverLabel;
+		rpl::variable<bool> whoShowAlways = false;
+		rpl::variable<bool> whoShowNever = false;
+		rpl::variable<bool> p2pShowAlways = false;
+		rpl::variable<bool> p2pShowNever = false;
+	};
+	const auto state = box->lifetime().make_state<State>();
+	state->privacy = Delta::GetCoreCallPrivacy(accountId);
+
+	const auto countLabel = [](const QStringList &list) {
+		if (list.isEmpty()) {
+			return u"Add"_q;
+		}
+		return (list.size() == 1)
+			? u"1 contact"_q
+			: u"%1 contacts"_q.arg(list.size());
+	};
+
+	const auto refreshLabels = [=] {
+		const auto &p = state->privacy;
+		state->whoAlwaysLabel = countLabel(p.whoAlwaysAllow);
+		state->whoNeverLabel = countLabel(p.whoNeverAllow);
+		state->p2pAlwaysLabel = countLabel(p.p2pAlwaysAllow);
+		state->p2pNeverLabel = countLabel(p.p2pNeverAllow);
+		state->whoShowAlways = (p.whoCanCall != Delta::CallPrivacyOption::Everybody);
+		state->whoShowNever = (p.whoCanCall != Delta::CallPrivacyOption::Nobody);
+		state->p2pShowAlways = (p.p2p != Delta::CallPrivacyOption::Everybody);
+		state->p2pShowNever = (p.p2p != Delta::CallPrivacyOption::Nobody);
+	};
+	refreshLabels();
+
+	const auto container = box->verticalLayout();
+
+	const auto addOptionGroup = [&](
+			const QString &heading,
+			Delta::CallPrivacyOption initial,
+			Fn<void(Delta::CallPrivacyOption)> onChanged,
+			rpl::variable<bool> &showAlways,
+			rpl::variable<QString> &alwaysLabel,
+			Fn<void()> onAlwaysClick,
+			rpl::variable<bool> &showNever,
+			rpl::variable<QString> &neverLabel,
+			Fn<void()> onNeverClick) {
+		Ui::AddSubsectionTitle(container, rpl::single(heading));
+		const auto group = std::make_shared<Ui::RadiobuttonGroup>(int(initial));
+		const auto addRadio = [&](Delta::CallPrivacyOption opt, const QString &text) {
+			container->add(
+				object_ptr<Ui::Radiobutton>(
+					container,
+					group,
+					int(opt),
+					text,
+					st::defaultBoxCheckbox),
+				QMargins(
+					st::boxRowPadding.left(),
+					st::defaultVerticalListSkip,
+					st::boxRowPadding.right(),
+					0));
+		};
+		addRadio(Delta::CallPrivacyOption::Everybody, u"Everybody"_q);
+		addRadio(Delta::CallPrivacyOption::MyContacts, u"My Contacts"_q);
+		addRadio(Delta::CallPrivacyOption::Nobody, u"Nobody"_q);
+		group->setChangedCallback([=](int value) {
+			onChanged(static_cast<Delta::CallPrivacyOption>(value));
+			refreshLabels();
+		});
+
+		Ui::AddSkip(container);
+		const auto alwaysWrap = container->add(
+			object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+				container,
+				object_ptr<Ui::VerticalLayout>(container)));
+		AddButtonWithLabel(
+			alwaysWrap->entity(),
+			rpl::single(u"Always Allow"_q),
+			alwaysLabel.value(),
+			st::settingsButtonNoIcon
+		)->setClickedCallback(std::move(onAlwaysClick));
+		alwaysWrap->toggleOn(showAlways.value(), anim::type::instant);
+
+		const auto neverWrap = container->add(
+			object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+				container,
+				object_ptr<Ui::VerticalLayout>(container)));
+		AddButtonWithLabel(
+			neverWrap->entity(),
+			rpl::single(u"Never Allow"_q),
+			neverLabel.value(),
+			st::settingsButtonNoIcon
+		)->setClickedCallback(std::move(onNeverClick));
+		neverWrap->toggleOn(showNever.value(), anim::type::instant);
+	};
+
+	const auto removeConflicts = [](QStringList &opposite, const QStringList &chosen) {
+		for (const auto &a : chosen) {
+			opposite.removeAll(a);
+		}
+	};
+
+	addOptionGroup(
+		u"Who can call me"_q,
+		state->privacy.whoCanCall,
+		[=](Delta::CallPrivacyOption opt) { state->privacy.whoCanCall = opt; },
+		state->whoShowAlways,
+		state->whoAlwaysLabel,
+		[=] {
+			controller->show(Box(
+				OpenCoreCallExceptionsBox,
+				u"Always Allow Calls"_q,
+				state->privacy.whoAlwaysAllow,
+				[=](QStringList chosen) {
+					state->privacy.whoAlwaysAllow = chosen;
+					removeConflicts(state->privacy.whoNeverAllow, chosen);
+					refreshLabels();
+				}));
+		},
+		state->whoShowNever,
+		state->whoNeverLabel,
+		[=] {
+			controller->show(Box(
+				OpenCoreCallExceptionsBox,
+				u"Never Allow Calls"_q,
+				state->privacy.whoNeverAllow,
+				[=](QStringList chosen) {
+					state->privacy.whoNeverAllow = chosen;
+					removeConflicts(state->privacy.whoAlwaysAllow, chosen);
+					refreshLabels();
+				}));
+		});
+
+	Ui::AddSkip(container);
+	Ui::AddDivider(container);
+	Ui::AddSkip(container);
+
+	addOptionGroup(
+		u"Peer-to-Peer"_q,
+		state->privacy.p2p,
+		[=](Delta::CallPrivacyOption opt) { state->privacy.p2p = opt; },
+		state->p2pShowAlways,
+		state->p2pAlwaysLabel,
+		[=] {
+			controller->show(Box(
+				OpenCoreCallExceptionsBox,
+				u"Always Allow Peer-to-Peer"_q,
+				state->privacy.p2pAlwaysAllow,
+				[=](QStringList chosen) {
+					state->privacy.p2pAlwaysAllow = chosen;
+					removeConflicts(state->privacy.p2pNeverAllow, chosen);
+					refreshLabels();
+				}));
+		},
+		state->p2pShowNever,
+		state->p2pNeverLabel,
+		[=] {
+			controller->show(Box(
+				OpenCoreCallExceptionsBox,
+				u"Never Allow Peer-to-Peer"_q,
+				state->privacy.p2pNeverAllow,
+				[=](QStringList chosen) {
+					state->privacy.p2pNeverAllow = chosen;
+					removeConflicts(state->privacy.p2pAlwaysAllow, chosen);
+					refreshLabels();
+				}));
+		});
+
+	Ui::AddSkip(container);
+	Ui::AddDividerText(
+		container,
+		rpl::single(u"Peer-to-peer calls reveal your IP address to the other participant. Choosing Nobody forces calls through the relay server (non-P2P) to keep your IP private."_q));
+
+	box->addButton(tr::lng_settings_save(), [=] {
+		Delta::SetCoreCallPrivacy(accountId, state->privacy);
+		box->closeBox();
+	});
+	box->addButton(tr::lng_cancel(), [=] {
+		box->closeBox();
+	});
+}
+
+void BuildCoreCallPrivacySection(SectionBuilder &builder) {
+	const auto session = builder.session();
+	const auto controller = builder.controller();
+	if (!controller || !Delta::UsesCoreBackend(session)) {
+		return;
+	}
+	const auto accountId = Delta::ActiveAccountId();
+	if (accountId <= 0) {
+		return;
+	}
+
+	builder.addSkip();
+	builder.addDivider();
+	builder.addSkip();
+	builder.addSubsectionTitle({
+		.id = u"privacy/core_calls_section"_q,
+		.title = tr::lng_settings_section_privacy(),
+		.keywords = { u"privacy"_q, u"calls"_q, u"p2p"_q },
+	});
+
+	auto label = rpl::single(rpl::empty)
+		| rpl::then(Delta::CoreCallPrivacyChanges())
+		| rpl::map([accountId] {
+			return Delta::CoreCallPrivacySummary(accountId);
+		});
+
+	builder.addButton({
+		.id = u"privacy/core_calls"_q,
+		.title = tr::lng_settings_calls(),
+		.icon = { &st::menuIconPhone },
+		.label = std::move(label),
+		.onClick = [controller, accountId] {
+			controller->show(Box(OpenCoreCallPrivacyBox, controller, accountId));
+		},
+		.keywords = { u"calls"_q, u"p2p"_q, u"peer"_q, u"relay"_q },
+	});
+}
+
 void BuildConfirmationExtensions(SectionBuilder &builder) {
 	const auto controller = builder.controller();
 	const auto hasExtensions = !Core::App().settings().noWarningExtensions().empty()
@@ -853,6 +1368,7 @@ void BuildPrivacySecuritySectionContent(SectionBuilder &builder) {
 	};
 
 	BuildSecuritySection(builder, trigger());
+	BuildCoreCallPrivacySection(builder);
 	BuildConfirmationExtensions(builder);
 }
 

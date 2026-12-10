@@ -1489,6 +1489,10 @@ PRIVATE
     delta/delta_theme.h
     delta/delta_stickers.cpp
     delta/delta_stickers.h
+    delta/delta_calls.cpp
+    delta/delta_calls.h
+    delta/delta_core_manager.cpp
+    delta/delta_core_manager.h
     delta/delta_updater.cpp
     delta/delta_updater.h
     delta/delta_bridge.cpp

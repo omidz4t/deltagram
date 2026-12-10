@@ -8,6 +8,8 @@
     <file alias="art/logo_256.png">../../art/logo_256.png</file>
     <file alias="art/logo_256_no_margin.png">../../art/logo_256_no_margin.png</file>
     <file alias="art/tray_icon_256.png">../../art/tray_icon_256.png</file>
+    <file alias="art/core_chatmail.png">../../art/core_chatmail.png</file>
+    <file alias="art/core_madcore.png">../../art/core_madcore.png</file>
     <file alias="art/themeimage.jpg">../../art/themeimage.jpg</file>
     <file alias="art/round_placeholder.jpg">../../art/round_placeholder.jpg</file>
     <file alias="art/cocoon.webp">../../art/cocoon.webp</file>

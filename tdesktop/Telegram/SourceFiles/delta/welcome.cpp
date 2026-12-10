@@ -2,6 +2,7 @@
 This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 */
 #include "delta/welcome.h"
+#include "delta/delta_core_manager.h"
 
 #include "ui/ui_utility.h"
 
@@ -329,14 +330,7 @@ void DeltaOnboarding::startBackend() {
 		syncStartupUi(_startup.error);
 		return;
 	}
-	auto program = qEnvironmentVariable("DELTA_TEL_RPC");
-	if (program.isEmpty()) {
-		const auto bundled = QCoreApplication::applicationDirPath()
-			+ u"/deltachat-rpc-server"_q;
-		if (QFileInfo::exists(bundled)) {
-			program = bundled;
-		}
-	}
+	auto program = Delta::CoreManager::Instance().resolveRpcBinary();
 	const auto accounts = ResolveAccountsPath();
 	QDir().mkpath(accounts);
 	_rpc = new DeltaRpc(this);

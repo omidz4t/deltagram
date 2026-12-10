@@ -11,7 +11,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "delta/delta_gif.h"
 #include "delta/delta_boxes.h"
 #include "delta/delta_bridge.h"
+#include "delta/delta_core_manager.h"
 #include "delta/delta_updater.h"
+#include "ui/abstract_button.h"
+#include "ui/painter.h"
+#include "ui/widgets/checkbox.h"
+#include "ui/widgets/scroll_area.h"
 
 #include "rpl/event_stream.h"
 
@@ -1195,9 +1200,474 @@ void BuildDeltaUpdateSection(SectionBuilder &builder, bool atTop) {
 	builder.addSkip();
 }
 
+void ShowCoreSwitcherBox(not_null<Window::SessionController*> controller) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(u"Core Engine"_q));
+		box->setWidth(st::boxWideWidth);
+
+		auto &mgr = Delta::CoreManager::Instance();
+		const auto active = mgr.activeCore();
+
+		struct ModalState {
+			Delta::CoreKind selectedKind = Delta::CoreKind::Chatmail;
+			std::vector<Delta::CoreRelease> releases;
+			int selectedReleaseIndex = -1;
+			bool fetching = false;
+			QString fetchError;
+			bool downloading = false;
+			bool awaitingActivate = false;
+			rpl::event_stream<> uiChanged;
+		};
+		const auto state = box->lifetime().make_state<ModalState>();
+		state->selectedKind = active.kind;
+
+		const auto content = box->verticalLayout();
+		content->add(
+			object_ptr<Ui::FlatLabel>(
+				content,
+				u"Choose which Core backend and release version Deltagram should run."_q,
+				st::boxLabel),
+			st::boxRowPadding);
+
+		Ui::AddSkip(content, st::defaultVerticalListSkip);
+
+		// Core flavor cards with official icons
+		const auto addCoreCard = [&](Delta::CoreKind kind) {
+			const auto row = content->add(
+				object_ptr<Ui::AbstractButton>(content),
+				QMargins(st::boxRowPadding.left(), 4, st::boxRowPadding.right(), 4));
+			row->resize(row->width(), 60);
+			row->setCursor(style::cur_pointer);
+
+			const auto icon = Delta::CoreIconImage(kind, 34);
+			row->paintRequest() | rpl::on_next([=](QRect clip) {
+				Painter p(row);
+				auto hq = PainterHighQualityEnabler(p);
+				const auto selected = (state->selectedKind == kind);
+				const auto r = row->rect().adjusted(1, 1, -1, -1);
+				p.setBrush(selected
+					? st::windowBgOver
+					: (row->isOver() ? st::windowBgRipple : st::boxBg));
+				p.setPen(QPen(
+					selected ? st::windowBgActive->c : st::shadowFg->c,
+					selected ? 2. : 1.));
+				p.drawRoundedRect(r, 10, 10);
+
+				// Radio circle on right
+				const auto radioR = 9;
+				const auto radioCenter = QPoint(r.right() - 22, r.center().y());
+				p.setPen(QPen(
+					selected ? st::windowBgActive->c : st::windowSubTextFg->c,
+					2.));
+				p.setBrush(Qt::NoBrush);
+				p.drawEllipse(radioCenter, radioR, radioR);
+				if (selected) {
+					p.setPen(Qt::NoPen);
+					p.setBrush(st::windowBgActive);
+					p.drawEllipse(radioCenter, 4, 4);
+				}
+
+				// Core icon
+				const auto iconLeft = r.left() + 14;
+				const auto iconTop = (row->height() - 34) / 2;
+				if (!icon.isNull()) {
+					p.drawImage(QRect(iconLeft, iconTop, 34, 34), icon);
+				}
+
+				// Title & subtitle
+				const auto textLeft = iconLeft + 46;
+				const auto textW = std::max(40, (radioCenter.x() - 18) - textLeft);
+				p.setPen(st::windowFg);
+				p.setFont(st::semiboldFont);
+				p.drawText(
+					QRect(textLeft, 10, textW, 20),
+					Qt::AlignVCenter | Qt::AlignLeft,
+					Delta::CoreDisplayName(kind));
+				p.setPen(kind == Delta::CoreKind::Madcore
+					? st::attentionButtonFg
+					: st::windowSubTextFg);
+				p.setFont(st::normalFont);
+				p.drawText(
+					QRect(textLeft, 31, textW, 18),
+					Qt::AlignVCenter | Qt::AlignLeft,
+					Delta::CoreSubtitle(kind));
+			}, row->lifetime());
+
+			state->uiChanged.events() | rpl::on_next([=] {
+				row->update();
+			}, row->lifetime());
+
+			return row;
+		};
+
+		const auto chatmailCard = addCoreCard(Delta::CoreKind::Chatmail);
+		const auto madcoreCard = addCoreCard(Delta::CoreKind::Madcore);
+
+		Ui::AddSkip(content, st::defaultVerticalListSkip * 2);
+		content->add(
+			object_ptr<Ui::FlatLabel>(
+				content,
+				u"Version (from GitHub Releases)"_q,
+				st::defaultSubsectionTitle),
+			QMargins(st::boxRowPadding.left(), 0, st::boxRowPadding.right(), 6));
+
+		const auto versionsStatus = content->add(
+			object_ptr<Ui::FlatLabel>(
+				content,
+				u"Loading versions from GitHub..."_q,
+				st::boxDividerLabel),
+			st::boxRowPadding);
+
+		const auto versionsWrap = content->add(
+			object_ptr<Ui::VerticalLayout>(content),
+			QMargins(st::boxRowPadding.left(), 0, st::boxRowPadding.right(), 0));
+
+		// Progress bar + status area
+		Ui::AddSkip(content, st::defaultVerticalListSkip);
+		const auto progressLabel = content->add(
+			object_ptr<Ui::FlatLabel>(content, QString(), st::boxDividerLabel),
+			st::boxRowPadding);
+		progressLabel->hide();
+
+		const auto progressBar = content->add(
+			object_ptr<Ui::RpWidget>(content),
+			QMargins(st::boxRowPadding.left(), 6, st::boxRowPadding.right(), 6));
+		progressBar->resize(progressBar->width(), 8);
+		progressBar->hide();
+
+		const auto progressVal = box->lifetime().make_state<int>(0);
+		progressBar->paintRequest() | rpl::on_next([=](QRect) {
+			Painter p(progressBar);
+			auto hq = PainterHighQualityEnabler(p);
+			const auto r = progressBar->rect();
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::windowBgOver);
+			p.drawRoundedRect(r, 4, 4);
+			const auto pct = std::clamp(*progressVal, 0, 100);
+			if (pct > 0) {
+				auto fill = r;
+				fill.setWidth(std::max(8, (r.width() * pct) / 100));
+				p.setBrush(st::windowBgActive);
+				p.drawRoundedRect(fill, 4, 4);
+			}
+		}, progressBar->lifetime());
+
+		const auto rebuildVersionList = [=] {
+			while (versionsWrap->count() > 0) {
+				delete versionsWrap->widgetAt(0);
+			}
+			if (state->fetching) {
+				versionsStatus->setText(u"Loading versions from GitHub..."_q);
+				versionsStatus->show();
+				return;
+			}
+			if (!state->fetchError.isEmpty()) {
+				versionsStatus->setText(state->fetchError);
+				versionsStatus->show();
+				return;
+			}
+			if (state->releases.empty()) {
+				versionsStatus->setText(u"No compatible releases found."_q);
+				versionsStatus->show();
+				return;
+			}
+			versionsStatus->hide();
+			const auto group = std::make_shared<Ui::RadiobuttonGroup>(
+				std::max(0, state->selectedReleaseIndex));
+			group->setChangedCallback([=](int value) {
+				state->selectedReleaseIndex = value;
+			});
+			const auto limit = std::min<int>(int(state->releases.size()), 8);
+			for (auto i = 0; i < limit; ++i) {
+				const auto &rel = state->releases[i];
+				auto label = rel.tag;
+				if (rel.sizeBytes > 0) {
+					const auto mb = rel.sizeBytes / (1024. * 1024.);
+					label += u"  (%1 MB)"_q.arg(QString::number(mb, 'f', 1));
+				}
+				if (rel.prerelease) {
+					label += u"  · pre-release"_q;
+				}
+				versionsWrap->add(
+					object_ptr<Ui::Radiobutton>(
+						versionsWrap,
+						group,
+						i,
+						label,
+						st::defaultBoxCheckbox),
+					QMargins(0, 4, 0, 4));
+			}
+			versionsWrap->resizeToWidth(box->width()
+				- st::boxRowPadding.left()
+				- st::boxRowPadding.right());
+		};
+
+		const auto loadForKind = [=](Delta::CoreKind kind) {
+			state->selectedKind = kind;
+			state->releases.clear();
+			state->selectedReleaseIndex = -1;
+			state->fetching = true;
+			state->fetchError.clear();
+			state->uiChanged.fire({});
+			rebuildVersionList();
+
+			const auto weakBox = base::make_weak(box.get());
+			Delta::CoreManager::Instance().fetchReleases(
+				kind,
+				[=](std::vector<Delta::CoreRelease> list, QString err) {
+					if (!weakBox || state->selectedKind != kind) {
+						return;
+					}
+					state->fetching = false;
+					state->fetchError = err;
+					state->releases = std::move(list);
+					state->selectedReleaseIndex = state->releases.empty() ? -1 : 0;
+					rebuildVersionList();
+				});
+		};
+
+		chatmailCard->setClickedCallback([=] {
+			if (!state->downloading && state->selectedKind != Delta::CoreKind::Chatmail) {
+				loadForKind(Delta::CoreKind::Chatmail);
+			}
+		});
+		madcoreCard->setClickedCallback([=] {
+			if (!state->downloading && state->selectedKind != Delta::CoreKind::Madcore) {
+				loadForKind(Delta::CoreKind::Madcore);
+			}
+		});
+
+		const auto weakController = base::make_weak(controller);
+		const auto weakBox = base::make_weak(box.get());
+
+		const auto performActivate = [=](
+				Delta::CoreKind kind,
+				const QString &version,
+				const QString &binaryPath) {
+			const auto doSwitch = [=] {
+				QString err;
+				if (!Delta::CoreManager::Instance().activateAndRestart(
+						kind,
+						version,
+						binaryPath,
+						&err)
+					&& !err.isEmpty()
+					&& weakController) {
+					weakController->showToast(err);
+				}
+			};
+			if (kind == Delta::CoreKind::Madcore) {
+				if (!weakController) {
+					return;
+				}
+				weakController->show(Ui::MakeConfirmBox({
+					.text = u"Security Warning\n\nMadcore (%1) is an experimental performance fork and has NOT been security tested or audited.\n\nDo you want to replace Deltagram's core with Madcore and restart now?"_q.arg(version),
+					.confirmed = [=](Fn<void()> close) {
+						close();
+						doSwitch();
+					},
+					.confirmText = u"Switch & Restart"_q,
+					.confirmStyle = &st::attentionBoxButton,
+				}));
+			} else {
+				doSwitch();
+			}
+		};
+
+		mgr.downloadStatusValue() | rpl::on_next([=](const Delta::CoreDownloadStatus &s) {
+			if (!weakBox) {
+				return;
+			}
+			using S = Delta::CoreDownloadState;
+			state->downloading = (s.state == S::Downloading || s.state == S::Verifying);
+			if (s.state == S::Downloading) {
+				*progressVal = s.percent;
+				progressBar->show();
+				progressBar->update();
+				if (s.totalBytes > 0) {
+					const auto mbDone = s.downloadedBytes / (1024. * 1024.);
+					const auto mbTotal = s.totalBytes / (1024. * 1024.);
+					progressLabel->setText(u"Downloading %1 %2 — %3% (%4 / %5 MB)…"_q
+						.arg(Delta::CoreDisplayName(s.kind))
+						.arg(s.version)
+						.arg(s.percent)
+						.arg(QString::number(mbDone, 'f', 1))
+						.arg(QString::number(mbTotal, 'f', 1)));
+				} else {
+					progressLabel->setText(u"Downloading %1 %2…"_q
+						.arg(Delta::CoreDisplayName(s.kind))
+						.arg(s.version));
+				}
+				progressLabel->show();
+			} else if (s.state == S::Verifying) {
+				*progressVal = 100;
+				progressBar->show();
+				progressBar->update();
+				progressLabel->setText(u"Verifying %1 %2 binary…"_q
+					.arg(Delta::CoreDisplayName(s.kind))
+					.arg(s.version));
+				progressLabel->show();
+			} else if (s.state == S::Ready) {
+				*progressVal = 100;
+				progressBar->show();
+				progressBar->update();
+				progressLabel->setText(u"%1 %2 verified and ready."_q
+					.arg(Delta::CoreDisplayName(s.kind))
+					.arg(s.version));
+				progressLabel->show();
+				if (state->awaitingActivate) {
+					state->awaitingActivate = false;
+					performActivate(s.kind, s.version, s.readyBinaryPath);
+				}
+			} else if (s.state == S::Failed) {
+				state->awaitingActivate = false;
+				progressBar->hide();
+				progressLabel->setText(s.error.isEmpty() ? u"Download failed."_q : s.error);
+				progressLabel->show();
+			} else {
+				progressBar->hide();
+				progressLabel->hide();
+			}
+		}, box->lifetime());
+
+		if (active.isCustom) {
+			box->addLeftButton(rpl::single(u"Use Built-in"_q), [=] {
+				QString err;
+				if (!Delta::CoreManager::Instance().resetToBundledAndRestart(&err)
+					&& !err.isEmpty()
+					&& weakController) {
+					weakController->showToast(err);
+				}
+			});
+		}
+
+		box->addButton(rpl::single(u"Download & Switch"_q), [=] {
+			if (state->downloading) {
+				return;
+			}
+			if (state->selectedReleaseIndex < 0
+				|| state->selectedReleaseIndex >= int(state->releases.size())) {
+				if (weakController) {
+					weakController->showToast(u"Please wait for versions to load first."_q);
+				}
+				return;
+			}
+			const auto rel = state->releases[state->selectedReleaseIndex];
+			state->awaitingActivate = true;
+			Delta::CoreManager::Instance().downloadAndPrepare(rel);
+		});
+		box->addButton(tr::lng_cancel(), [=] {
+			if (state->downloading) {
+				Delta::CoreManager::Instance().cancelDownload();
+			}
+			box->closeBox();
+		});
+
+		loadForKind(state->selectedKind);
+	}));
+}
+
+void BuildDeltaCoreSection(SectionBuilder &builder) {
+	builder.addDivider();
+	builder.addSkip();
+	builder.addSubsectionTitle({
+		.id = u"advanced/core_engine"_q,
+		.title = rpl::single(u"Core engine"_q),
+		.keywords = { u"core"_q, u"chatmail"_q, u"madcore"_q, u"engine"_q, u"rpc"_q },
+	});
+
+	builder.add([](const WidgetContext &ctx) {
+		const auto controller = ctx.controller;
+		auto row = object_ptr<Ui::AbstractButton>(ctx.container);
+		const auto raw = row.data();
+		raw->resize(raw->width(), 58);
+		raw->setCursor(style::cur_pointer);
+
+		auto &mgr = Delta::CoreManager::Instance();
+		const auto currentInfo = raw->lifetime().make_state<Delta::ActiveCoreInfo>(
+			mgr.activeCore());
+		const auto currentIcon = raw->lifetime().make_state<QImage>(
+			Delta::CoreIconImage(currentInfo->kind, 32));
+		const auto updateRowHeight = [=] {
+			const auto h = (currentInfo->kind == Delta::CoreKind::Madcore) ? 74 : 58;
+			raw->resize(raw->width(), h);
+		};
+		updateRowHeight();
+
+		mgr.activeCoreValue() | rpl::on_next([=](const Delta::ActiveCoreInfo &info) {
+			*currentInfo = info;
+			*currentIcon = Delta::CoreIconImage(info.kind, 32);
+			updateRowHeight();
+			raw->update();
+		}, raw->lifetime());
+
+		raw->paintRequest() | rpl::on_next([=](QRect clip) {
+			Painter p(raw);
+			p.fillRect(clip, raw->isOver() ? st::windowBgOver : st::windowBg);
+
+			const auto iconLeft = st::settingsButtonNoIcon.padding.left();
+			const auto iconTop = (raw->height() - 32) / 2;
+			if (!currentIcon->isNull()) {
+				p.drawImage(QRect(iconLeft, iconTop, 32, 32), *currentIcon);
+			}
+
+			const auto rightPad = st::settingsButtonNoIcon.padding.right();
+			const auto actionText = u"Change"_q;
+			p.setFont(st::semiboldFont);
+			const auto actionW = st::semiboldFont->width(actionText);
+			p.setPen(st::windowActiveTextFg);
+			p.drawText(
+				QRect(raw->width() - rightPad - actionW, 0, actionW, raw->height()),
+				Qt::AlignVCenter | Qt::AlignRight,
+				actionText);
+
+			const auto textLeft = iconLeft + 44;
+			const auto textW = std::max(40, raw->width() - rightPad - actionW - 12 - textLeft);
+			p.setPen(st::windowFg);
+			p.setFont(st::normalFont);
+			p.drawText(
+				QRect(textLeft, 10, textW, 20),
+				Qt::AlignVCenter | Qt::AlignLeft,
+				Delta::CoreDisplayName(currentInfo->kind));
+
+			auto sub = currentInfo->version;
+			sub += currentInfo->isCustom ? u" · Custom"_q : u" · Built-in"_q;
+			p.setPen(st::windowSubTextFg);
+			p.setFont(st::boxDividerLabel.style.font);
+			p.drawText(
+				QRect(textLeft, 30, textW, 18),
+				Qt::AlignVCenter | Qt::AlignLeft,
+				p.fontMetrics().elidedText(sub, Qt::ElideRight, textW));
+
+			if (currentInfo->kind == Delta::CoreKind::Madcore) {
+				p.setPen(st::attentionButtonFg);
+				p.drawText(
+					QRect(textLeft, 48, textW, 18),
+					Qt::AlignVCenter | Qt::AlignLeft,
+					u"Not security tested"_q);
+			}
+		}, raw->lifetime());
+
+		raw->setClickedCallback([=] {
+			ShowCoreSwitcherBox(controller);
+		});
+
+		return SectionBuilder::WidgetToAdd{ .widget = std::move(row) };
+	}, [] {
+		return SearchEntry{
+			.id = u"advanced/core_switch"_q,
+			.title = u"Core engine (Chatmail / Madcore)"_q,
+			.keywords = { u"core"_q, u"chatmail"_q, u"madcore"_q, u"switch"_q },
+		};
+	});
+
+	builder.addSkip();
+}
+
 void BuildUpdateSection(SectionBuilder &builder, bool atTop) {
 	if (Delta::UsesCoreBackend(builder.session())) {
 		BuildDeltaUpdateSection(builder, atTop);
+		BuildDeltaCoreSection(builder);
 		return;
 	}
 	if (!HasUpdate()) {

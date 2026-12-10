@@ -136,6 +136,7 @@ void SetContactBlocked(int contactId, bool blocked, Fn<void(QString)> done);
 [[nodiscard]] std::optional<QString> StatusSubtitle(uint64 userId);
 [[nodiscard]] bool IsChannel(uint64 userId);
 [[nodiscard]] bool IsGroup(uint64 userId);
+[[nodiscard]] int ChatIdForUser(uint64 userId);
 [[nodiscard]] bool IsDirectChat(uint64 userId);
 [[nodiscard]] bool IsReadOnlyChannel(uint64 userId);
 [[nodiscard]] rpl::producer<bool> ChannelWriteAccess(uint64 userId);

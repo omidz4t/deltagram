@@ -223,6 +223,12 @@ private:
 	base::unique_qptr<Ui::RpWidget> _fingerprint;
 	base::unique_qptr<Ui::PaddingWrap<Ui::FlatLabel>> _remoteAudioMute;
 	base::unique_qptr<Ui::PaddingWrap<Ui::FlatLabel>> _remoteLowBattery;
+	base::unique_qptr<Ui::RpWidget> _coreRelayBadge;
+	std::optional<bool> _coreRelayUsed;
+	base::unique_qptr<Ui::RpWidget> _coreAccountBadge;
+	CoreCallAccountInfo _coreAccountInfo;
+	QImage _coreAccountAvatar;
+	base::unique_qptr<Ui::PopupMenu> _profileContextMenu;
 	std::unique_ptr<Userpic> _userpic;
 	std::unique_ptr<VideoBubble> _outgoingVideoBubble;
 	QPixmap _bottomShadow;

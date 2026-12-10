@@ -414,6 +414,8 @@ void TopBar::initControls() {
 				_show->showBox(
 					Box<DebugInfoBox>(_call),
 					Ui::LayerOption::CloseOther);
+			} else if (call->isCoreCall()) {
+				call->openCoreChat();
 			} else {
 				Core::App().calls().showInfoPanel(call);
 			}

@@ -3923,6 +3923,9 @@ void ShowMessageInfo(not_null<Window::SessionController*> controller, int messag
 void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 	const auto weakController = base::make_weak(controller);
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		auto boxStyle = box->lifetime().make_state<style::Box>(st::defaultBox);
+		boxStyle->shadowIgnoreTopSkip = true;
+		box->setStyle(*boxStyle);
 		box->setTitle(rpl::single(u"Accounts"_q));
 		box->setWidth(st::boxWidth);
 		box->setMaxHeight(style::ConvertScale(460));

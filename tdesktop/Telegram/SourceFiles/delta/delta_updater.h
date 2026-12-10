@@ -43,6 +43,7 @@ public:
 	[[nodiscard]] UpdateStatus status() const;
 	[[nodiscard]] rpl::producer<UpdateStatus> statusValue() const;
 
+	void startAutomaticChecks();
 	void checkNow(bool downloadIfAvailable = true);
 	void stop();
 	[[nodiscard]] bool installAndRestart(QString *errorOut = nullptr);

@@ -3,6 +3,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 */
 #include "delta/core_accounts_path.h"
 #include "delta/delta_bridge.h"
+#include "delta/delta_calls.h"
 #include "delta/delta_theme.h"
 #include "delta/delta_webxdc.h"
 #include "delta/compose_queue_sender.h"
@@ -852,6 +853,58 @@ QHash<QString, PendingUpload> PendingUploads;
 		MTPint());
 }
 
+[[nodiscard]] MTPMessage MakeCallServiceMessage(
+		int id,
+		int peerUser,
+		bool out,
+		const QJsonObject &data,
+		int date) {
+	auto flags = MTPDmessageService::Flags(MTPDmessageService::Flag::f_from_id);
+	if (out) {
+		flags |= MTPDmessageService::Flag::f_out;
+	}
+	const auto text = data.value(u"text"_q).toString();
+	const auto lower = text.toLower();
+	const auto isVideo = lower.contains(u"video"_q);
+	const auto durationMs = data.value(u"duration"_q).toInt();
+	const auto durationSec = (durationMs > 0)
+		? std::max(1, (durationMs + 500) / 1000)
+		: 0;
+	const auto reason = [&]() -> MTPPhoneCallDiscardReason {
+		if (lower.contains(u"missed"_q)) {
+			return MTP_phoneCallDiscardReasonMissed();
+		} else if (lower.contains(u"declined"_q)
+			|| lower.contains(u"cancel"_q)
+			|| lower.contains(u"busy"_q)) {
+			return MTP_phoneCallDiscardReasonBusy();
+		}
+		return MTP_phoneCallDiscardReasonHangup();
+	}();
+	auto callFlags = MTPDmessageActionPhoneCall::Flags(
+		MTPDmessageActionPhoneCall::Flag::f_reason);
+	if (isVideo) {
+		callFlags |= MTPDmessageActionPhoneCall::Flag::f_video;
+	}
+	if (durationSec > 0) {
+		callFlags |= MTPDmessageActionPhoneCall::Flag::f_duration;
+	}
+	return MTP_messageService(
+		MTP_flags(flags),
+		MTP_int(id),
+		MTP_peerUser(MTP_long(out ? kSelfUserId : peerUser)),
+		MTP_peerUser(MTP_long(peerUser)),
+		MTPPeer(),
+		MTPMessageReplyHeader(),
+		MTP_int(date),
+		MTP_messageActionPhoneCall(
+			MTP_flags(callFlags),
+			MTP_long(id),
+			reason,
+			MTP_int(durationSec)),
+		MTPMessageReactions(),
+		MTPint());
+}
+
 [[nodiscard]] MTPMessageReactions ReactionsFromJson(const QJsonObject &data) {
 	const auto list = data.value(u"reactions"_q).toObject()
 		.value(u"reactions"_q).toArray();
@@ -898,6 +951,14 @@ QHash<QString, PendingUpload> PendingUploads;
 	}
 	const auto id = data.value(u"id"_q).toInt();
 	const auto date = int(data.value(u"timestamp"_q).toInteger());
+	if (kind == u"Call"_q) {
+		return MakeCallServiceMessage(
+			id,
+			peerUser,
+			data.value(u"fromId"_q).toInt() == 1,
+			data,
+			date);
+	}
 	if (data.value(u"isInfo"_q).toBool()) {
 		return MakeServiceMessage(
 			id,
@@ -997,6 +1058,14 @@ QHash<QString, PendingUpload> PendingUploads;
 		|| (status >= 20 && status <= 28);
 	const auto s1 = item.value(u"summaryText1"_q).toString();
 	const auto s2 = item.value(u"summaryText2"_q).toString();
+	if (item.value(u"lastMessageType"_q).toString() == u"Call"_q) {
+		return MakeCallServiceMessage(
+			id,
+			peerUser,
+			out,
+			QJsonObject{ { u"text"_q, s2 } },
+			date);
+	}
 	auto text = s1.isEmpty() ? s2 : (s1 + u": "_q + s2);
 	if (text.size() > 160) {
 		text = text.left(160);
@@ -4732,6 +4801,16 @@ private:
 			refreshCachedProfiles();
 		}
 		const auto context = envelope.value(u"contextId"_q);
+		if (kind == u"IncomingCall"_q
+			|| kind == u"OutgoingCallAccepted"_q
+			|| kind == u"IncomingCallAccepted"_q
+			|| kind == u"CallEnded"_q) {
+			const auto ctxId = (!context.isUndefined() && !context.isNull() && context.toInt() > 0)
+				? context.toInt()
+				: _accountId;
+			HandleCoreCallEvent(ctxId, event);
+			return;
+		}
 		if (!context.isUndefined()
 			&& !context.isNull()
 			&& context.toInt() != _accountId) {
@@ -5913,6 +5992,15 @@ public:
 	[[nodiscard]] std::shared_ptr<DeltaRpc> rpc() const {
 		return _rpc;
 	}
+	[[nodiscard]] int chatIdForPeer(int userId) const {
+		return chatForPeerUser(userId);
+	}
+	[[nodiscard]] UserData *userForChat(int chatId) const {
+		if (chatId <= 0) {
+			return nullptr;
+		}
+		return _session->data().user(UserId(peerUserForChat(chatId)));
+	}
 
 	const not_null<Main::Session*> _session;
 	const std::shared_ptr<DeltaRpc> _rpc;
@@ -6011,6 +6099,47 @@ bool Active() {
 
 int ActiveAccountId() {
 	return GlobalBridge ? GlobalBridge->_accountId : 0;
+}
+
+int ChatIdForUser(uint64 userId) {
+	if (!GlobalBridge || !CoreIdFitsInt(userId)) {
+		return 0;
+	}
+	return GlobalBridge->chatIdForPeer(int(userId));
+}
+
+UserData *UserForChatId(int chatId) {
+	return GlobalBridge ? GlobalBridge->userForChat(chatId) : nullptr;
+}
+
+UserData *UserForCallChat(
+		int accountId,
+		int chatId,
+		const QString &name,
+		const QString &avatarPath) {
+	if (!GlobalBridge || chatId <= 0) {
+		return nullptr;
+	}
+	if (accountId <= 0 || accountId == GlobalBridge->_accountId) {
+		const auto user = GlobalBridge->userForChat(chatId);
+		if (user && !name.isEmpty() && user->name().isEmpty()) {
+			user->setName(name, QString(), QString(), QString());
+		}
+		return user;
+	}
+	constexpr auto kCrossAccountCallUserBase = uint64(900'000'000ULL);
+	const auto syntheticId = kCrossAccountCallUserBase
+		+ uint64(accountId) * 100'000ULL
+		+ uint64(chatId);
+	if (!name.isEmpty() || !avatarPath.isEmpty()) {
+		GlobalBridge->_session->data().processUsers(MTP_vector<MTPUser>(
+			QVector<MTPUser>{ MakeUser(
+				syntheticId,
+				name.isEmpty() ? u"Incoming call"_q : name,
+				false,
+				avatarPath) }));
+	}
+	return GlobalBridge->_session->data().user(UserId(syntheticId));
 }
 
 void ListBlockedContacts(Fn<void(std::vector<BlockedContact>, QString)> done) {

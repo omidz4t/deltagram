@@ -3,10 +3,12 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 */
 #include "delta/delta_updater.h"
 
+#include "base/timer.h"
 #include "core/application.h"
 #include "core/file_utilities.h"
 #include "core/version.h"
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
@@ -113,6 +115,10 @@ struct SemVer {
 }
 
 [[nodiscard]] QString CurrentVersionString() {
+	const auto overrideVer = qEnvironmentVariable("DELTA_TEL_TEST_CURRENT_VERSION").trimmed();
+	if (!overrideVer.isEmpty()) {
+		return overrideVer;
+	}
 	const auto ver = QString::fromLatin1(AppVersionStr).trimmed();
 	return ver.isEmpty() ? u"0.2.1"_q : ver;
 }
@@ -130,6 +136,9 @@ struct Updater::Impl {
 	rpl::variable<UpdateStatus> status;
 	bool autoUpdate = true;
 	bool includePrereleases = true;
+	bool autoChecksStarted = false;
+	std::unique_ptr<base::Timer> startupTimer;
+	std::unique_ptr<base::Timer> periodicTimer;
 
 	QNetworkReply *activeReply = nullptr;
 	std::unique_ptr<QFile> partFile;
@@ -221,7 +230,11 @@ struct Updater::Impl {
 		const auto cleanTag = pendingVersion.startsWith('v')
 			? pendingVersion
 			: (u"v"_q + pendingVersion);
-		pendingFinalPath = dir + u"/deltagram-"_q + cleanTag;
+		pendingFinalPath = dir + u"/deltagram-"_q + cleanTag
+#ifdef Q_OS_MAC
+			+ u".dmg"_q
+#endif // Q_OS_MAC
+			;
 		pendingPartPath = pendingFinalPath + u".part"_q;
 
 		// Reuse already-verified cached download if present!
@@ -417,11 +430,19 @@ struct Updater::Impl {
 					const auto asset = assetVal.toObject();
 					const auto name = asset.value(u"name"_q).toString();
 					const auto dlUrl = asset.value(u"browser_download_url"_q).toString();
+#ifdef Q_OS_MAC
+					if (name.endsWith(u"-macos-arm64.dmg"_q)) {
+						binUrl = dlUrl;
+					} else if (name.endsWith(u"-macos-arm64.dmg.sha256"_q)) {
+						shaUrl = dlUrl;
+					}
+#else // Q_OS_MAC
 					if (name == u"deltagram"_q) {
 						binUrl = dlUrl;
 					} else if (name == u"deltagram.sha256"_q) {
 						shaUrl = dlUrl;
 					}
+#endif // !Q_OS_MAC
 				}
 				if (binUrl.isEmpty() || shaUrl.isEmpty()) {
 					continue;
@@ -543,6 +564,48 @@ rpl::producer<UpdateStatus> Updater::statusValue() const {
 	return _impl->status.value();
 }
 
+void Updater::startAutomaticChecks() {
+	if (_impl->autoChecksStarted) {
+		return;
+	}
+	_impl->autoChecksStarted = true;
+	if (const auto app = QCoreApplication::instance()) {
+		QObject::connect(app, &QCoreApplication::aboutToQuit, [this] {
+			if (_impl->startupTimer) {
+				_impl->startupTimer->cancel();
+			}
+			if (_impl->periodicTimer) {
+				_impl->periodicTimer->cancel();
+			}
+			_impl->abortActive();
+		});
+	}
+	_impl->startupTimer = std::make_unique<base::Timer>([this] {
+		if (!_impl->autoUpdate) {
+			return;
+		}
+		const auto st = _impl->status.current().state;
+		if (st == UpdateState::Idle || st == UpdateState::Failed) {
+			checkNow(true);
+		}
+	});
+	_impl->periodicTimer = std::make_unique<base::Timer>([this] {
+		if (!_impl->autoUpdate) {
+			return;
+		}
+		const auto st = _impl->status.current().state;
+		if (st != UpdateState::Checking
+			&& st != UpdateState::Downloading
+			&& st != UpdateState::Ready) {
+			checkNow(true);
+		}
+	});
+	if (_impl->autoUpdate) {
+		_impl->startupTimer->callOnce(5 * crl::time(1000));
+	}
+	_impl->periodicTimer->callEach(2 * 60 * 60 * crl::time(1000));
+}
+
 void Updater::checkNow(bool downloadIfAvailable) {
 	_impl->checkNow(downloadIfAvailable);
 }
@@ -563,6 +626,13 @@ bool Updater::installAndRestart(QString *errorOut) {
 		return false;
 	}
 
+#ifdef Q_OS_MAC
+	if (!QProcess::startDetached(u"/usr/bin/open"_q, { cur.readyFilePath })) {
+		if (errorOut) *errorOut = u"Could not open downloaded DMG."_q;
+		return false;
+	}
+	return true;
+#else // Q_OS_MAC
 	const auto exePath = qEnvironmentVariable("DELTA_TEL_EXECUTABLE");
 	if (exePath.isEmpty() || !QFileInfo::exists(exePath)) {
 		if (!cur.releaseUrl.isEmpty()) {
@@ -604,9 +674,22 @@ bool Updater::installAndRestart(QString *errorOut) {
 	}
 
 	QFile::remove(cur.readyFilePath);
-	QProcess::startDetached(exePath, {});
+	// Wait for the current process to exit and release its single-instance
+	// socket before exec'ing the replaced binary with the original arguments.
+	auto relaunchArgs = QStringList{
+		u"-c"_q,
+		u"pid=$1; exe=$2; shift 2; i=0; while [ $i -lt 100 ] && kill -0 \"$pid\" 2>/dev/null; do sleep 0.1; i=$((i+1)); done; exec \"$exe\" \"$@\""_q,
+		u"deltagram-relaunch"_q,
+		QString::number(QCoreApplication::applicationPid()),
+		exePath,
+	};
+	for (const auto &arg : QCoreApplication::arguments().mid(1)) {
+		relaunchArgs.push_back(arg);
+	}
+	QProcess::startDetached(u"/bin/sh"_q, relaunchArgs);
 	Core::Quit();
 	return true;
+#endif // !Q_OS_MAC
 }
 
 } // namespace Delta

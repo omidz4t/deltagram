@@ -10,6 +10,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "delta/account_backend.h"
 #include "delta/delta_boxes.h"
 #include "delta/delta_bridge.h"
+#include "delta/delta_core_manager.h"
+#include "ui/abstract_button.h"
+#include "ui/painter.h"
 #include "settings/settings_common_session.h"
 
 #include "api/api_cloud_password.h"
@@ -621,6 +624,66 @@ void BuildHelpSection(SectionBuilder &builder) {
 	return;
 }
 
+void BuildCoreEngineFooter(SectionBuilder &builder) {
+	if (!Delta::UsesCoreBackend(builder.session())) {
+		return;
+	}
+	builder.add([](const WidgetContext &ctx) {
+		const auto showOther = ctx.showOther;
+		auto footer = object_ptr<Ui::AbstractButton>(ctx.container);
+		const auto raw = footer.data();
+		raw->resize(raw->width(), 44);
+		raw->setCursor(style::cur_pointer);
+
+		auto &mgr = Delta::CoreManager::Instance();
+		const auto info = raw->lifetime().make_state<Delta::ActiveCoreInfo>(
+			mgr.activeCore());
+		const auto icon = raw->lifetime().make_state<QImage>(
+			Delta::CoreIconImage(info->kind, 20));
+
+		mgr.activeCoreValue() | rpl::on_next([=](const Delta::ActiveCoreInfo &v) {
+			*info = v;
+			*icon = Delta::CoreIconImage(v.kind, 20);
+			raw->update();
+		}, raw->lifetime());
+
+		raw->paintRequest() | rpl::on_next([=](QRect clip) {
+			Painter p(raw);
+			p.fillRect(clip, raw->isOver() ? st::windowBgOver : st::windowBg);
+			const auto left = st::settingsButtonNoIcon.padding.left();
+			const auto iconTop = (raw->height() - 20) / 2;
+			if (!icon->isNull()) {
+				p.drawImage(QRect(left, iconTop, 20, 20), *icon);
+			}
+			auto text = u"Using %1 %2"_q
+				.arg(Delta::CoreDisplayName(info->kind))
+				.arg(info->version);
+			if (info->kind == Delta::CoreKind::Madcore) {
+				text += u" · Not security tested"_q;
+			}
+			const auto textW = std::max(40, raw->width() - left - 28 - st::settingsButtonNoIcon.padding.right());
+			p.setPen(st::windowSubTextFg);
+			p.setFont(st::normalFont);
+			p.drawText(
+				QRect(left + 28, 0, textW, raw->height()),
+				Qt::AlignVCenter | Qt::AlignLeft,
+				p.fontMetrics().elidedText(text, Qt::ElideRight, textW));
+		}, raw->lifetime());
+
+		raw->setClickedCallback([=] {
+			showOther(AdvancedId());
+		});
+
+		return SectionBuilder::WidgetToAdd{ .widget = std::move(footer) };
+	}, [] {
+		return SearchEntry{
+			.id = u"main/core_footer"_q,
+			.title = u"Core engine"_q,
+			.keywords = { u"core"_q, u"chatmail"_q, u"madcore"_q },
+		};
+	});
+}
+
 void BuildValidationSuggestions(SectionBuilder &builder) {
 	(void)builder;
 	return;
@@ -792,6 +855,7 @@ const auto kMeta = BuildHelper({
 	builder.addSkip();
 
 	BuildInterfaceScale(builder);
+	BuildCoreEngineFooter(builder);
 	BuildPremiumSection(builder);
 	BuildHelpSection(builder);
 });

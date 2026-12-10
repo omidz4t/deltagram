@@ -304,7 +304,10 @@ void DeltaRpc::start(const QString &program, const QString &accountsPath) {
 	}
 	const auto loader = qEnvironmentVariable("DELTA_RPC_LDSO");
 	const auto libraryPath = qEnvironmentVariable("DELTA_RPC_LIB");
-	if (!loader.isEmpty()) {
+	const auto appDir = QDir::cleanPath(QCoreApplication::applicationDirPath());
+	const auto isBundled = !appDir.isEmpty()
+		&& QDir::cleanPath(program).startsWith(appDir + '/');
+	if (!loader.isEmpty() && isBundled) {
 		_process.setProgram(loader);
 		_process.setArguments({
 			u"--library-path"_s,

@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "delta/account_backend.h"
 #include "delta/delta_bridge.h"
+#include "delta/delta_calls.h"
 
 #include "calls/calls_call.h"
 #include "calls/group/calls_group_common.h"
@@ -207,7 +208,7 @@ void Instance::startOutgoingCall(
 		not_null<UserData*> user,
 		StartOutgoingCallArgs args) {
 	if (Delta::UsesCoreBackend(&user->session())) {
-		Ui::show(Ui::MakeInformBox(u"Calls are not available for Chatmail profiles."_q));
+		Delta::StartCoreCall(user, args.video);
 		return;
 	} else if (!Delta::UsesTelegramBackend(&user->session())) {
 		return;
@@ -441,6 +442,39 @@ void Instance::destroyCall(not_null<Call*> call) {
 		}
 		Core::App().quitPreventFinished();
 	}
+}
+
+Call *Instance::createCoreCall(
+		not_null<UserData*> user,
+		CallType type,
+		bool video,
+		CoreCallCallbacks callbacks) {
+	if (_currentCall && _currentCall->ratingInPanel()) {
+		_currentCall->finishRating();
+		destroyCall(_currentCall.get());
+	}
+	if (_currentCall || _currentGroupCall) {
+		activateCurrentCall();
+		return nullptr;
+	}
+	auto call = std::make_unique<Call>(
+		Call::CoreTag{},
+		_delegate.get(),
+		user,
+		type,
+		video,
+		std::move(callbacks));
+	const auto raw = call.get();
+
+	user->session().account().sessionChanges(
+	) | rpl::on_next([=] {
+		destroyCall(raw);
+	}, raw->lifetime());
+
+	_currentCallPanel = std::make_unique<Panel>(raw);
+	_currentCall = std::move(call);
+	_currentCallChanges.fire_copy(raw);
+	return raw;
 }
 
 void Instance::createCall(

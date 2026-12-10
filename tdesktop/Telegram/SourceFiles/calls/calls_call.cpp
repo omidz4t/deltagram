@@ -246,6 +246,133 @@ Call::Call(
 }
 
 Call::Call(
+	CoreTag,
+	not_null<Delegate*> delegate,
+	not_null<UserData*> user,
+	Type type,
+	bool video,
+	CoreCallCallbacks callbacks)
+: _delegate(delegate)
+, _user(user)
+, _api(&_user->session().mtp())
+, _type(type)
+, _discardByTimeoutTimer([=] { hangup(); })
+, _playbackDeviceId(
+	&Core::App().mediaDevices(),
+	Webrtc::DeviceType::Playback,
+	Webrtc::DeviceIdValueWithFallback(
+		Core::App().settings().callPlaybackDeviceIdValue(),
+		Core::App().settings().playbackDeviceIdValue()))
+, _captureDeviceId(
+	&Core::App().mediaDevices(),
+	Webrtc::DeviceType::Capture,
+	Webrtc::DeviceIdValueWithFallback(
+		Core::App().settings().callCaptureDeviceIdValue(),
+		Core::App().settings().captureDeviceIdValue()))
+, _cameraDeviceId(
+	&Core::App().mediaDevices(),
+	Webrtc::DeviceType::Camera,
+	Core::App().settings().cameraDeviceIdValue())
+, _videoIncoming(
+	std::make_unique<Webrtc::VideoTrack>(
+		StartVideoState(video)))
+, _videoOutgoing(
+	std::make_unique<Webrtc::VideoTrack>(
+		StartVideoState(video)))
+, _isCoreCall(true)
+, _coreCallbacks(std::move(callbacks)) {
+	if (_type == Type::Incoming) {
+		setState(State::WaitingIncoming);
+		startWaitingTrack();
+	} else {
+		setState(State::Requesting);
+	}
+	_playbackDeviceId.changes() | rpl::filter([=] {
+		return _setDeviceIdCallback != nullptr;
+	}) | rpl::on_next([=](const Webrtc::DeviceResolvedId &deviceId) {
+		_setDeviceIdCallback(deviceId);
+	}, _lifetime);
+
+	_captureDeviceId.changes() | rpl::filter([=] {
+		return _setDeviceIdCallback != nullptr;
+	}) | rpl::on_next([=](const Webrtc::DeviceResolvedId &deviceId) {
+		_setDeviceIdCallback(deviceId);
+	}, _lifetime);
+
+	_cameraDeviceId.changes() | rpl::on_next([=](
+			const Webrtc::DeviceResolvedId &deviceId) {
+		_videoCaptureDeviceId = deviceId.value;
+		if (_coreCallbacks.switchCamera) {
+			_coreCallbacks.switchCamera(deviceId.value);
+		}
+	}, _lifetime);
+
+	if (video) {
+		_videoCaptureDeviceId = _cameraDeviceId.current().value;
+	}
+}
+
+void Call::applyCoreState(State state) {
+	if (!_isCoreCall) {
+		return;
+	}
+	const auto was = _state.current();
+	setState(state);
+	if (state == State::Ringing && was != State::Ringing && !_waitingTrack) {
+		startWaitingTrack();
+	} else if (state == State::WaitingIncoming && !_waitingTrack) {
+		startWaitingTrack();
+	} else if (state == State::Established) {
+		setSignalBarCount(kSignalBarCount);
+	}
+}
+
+void Call::applyCoreRemoteMediaState(bool audioEnabled, bool videoEnabled) {
+	if (!_isCoreCall) {
+		return;
+	}
+	_remoteAudioState = audioEnabled
+		? RemoteAudioState::Active
+		: RemoteAudioState::Muted;
+	_videoIncoming->setState(videoEnabled
+		? Webrtc::VideoState::Active
+		: Webrtc::VideoState::Inactive);
+}
+
+void Call::applyCoreRelayUsed(bool relayUsed) {
+	if (!_isCoreCall) {
+		return;
+	}
+	_coreRelayUsed = relayUsed;
+}
+
+rpl::producer<std::optional<bool>> Call::coreRelayUsedValue() const {
+	return _coreRelayUsed.value();
+}
+
+void Call::applyCoreAccountInfo(CoreCallAccountInfo info) {
+	if (!_isCoreCall) {
+		return;
+	}
+	_coreAccountInfo = std::move(info);
+}
+
+rpl::producer<CoreCallAccountInfo> Call::coreAccountInfoValue() const {
+	return _coreAccountInfo.value();
+}
+
+void Call::openCoreChat() {
+	if (_isCoreCall && _coreCallbacks.openChat) {
+		_coreCallbacks.openChat();
+	}
+}
+
+void Call::setCoreAudioDeviceCallback(
+		Fn<void(Webrtc::DeviceResolvedId)> callback) {
+	_setDeviceIdCallback = std::move(callback);
+}
+
+Call::Call(
 	not_null<Delegate*> delegate,
 	not_null<UserData*> user,
 	CallId conferenceId,
@@ -419,6 +546,14 @@ void Call::applyUserConfirmation() {
 
 void Call::answer() {
 	const auto video = isSharingVideo();
+	if (_isCoreCall) {
+		_delegate->callRequestPermissionsOrFail(crl::guard(this, [=] {
+			if (_coreCallbacks.answer) {
+				_coreCallbacks.answer(video);
+			}
+		}), video);
+		return;
+	}
 	_delegate->callRequestPermissionsOrFail(crl::guard(this, [=] {
 		actuallyAnswer();
 	}), video);
@@ -520,6 +655,12 @@ rpl::producer<Webrtc::DeviceResolvedId> Call::captureMuteDeviceId() {
 
 void Call::setMuted(bool mute) {
 	_muted = mute;
+	if (_isCoreCall) {
+		if (_coreCallbacks.setMuted) {
+			_coreCallbacks.setMuted(mute);
+		}
+		return;
+	}
 	if (_instance) {
 		_instance->setMuteMicrophone(mute);
 	}
@@ -690,6 +831,19 @@ void Call::showRatingBox() {
 }
 
 void Call::hangup(Data::GroupCall *migrateCall, const QString &migrateSlug) {
+	if (_isCoreCall) {
+		const auto state = _state.current();
+		if (state == State::Busy
+			|| state == State::Ended
+			|| state == State::Failed) {
+			_delegate->callFinished(this);
+		} else if (_coreCallbacks.hangup) {
+			_coreCallbacks.hangup();
+		} else {
+			setState(State::Ended);
+		}
+		return;
+	}
 	if (_ratingInPanel) {
 		finishRating();
 		return;
@@ -715,6 +869,12 @@ void Call::hangup(Data::GroupCall *migrateCall, const QString &migrateSlug) {
 }
 
 void Call::redial() {
+	if (_isCoreCall) {
+		if (_coreCallbacks.redial) {
+			_coreCallbacks.redial();
+		}
+		return;
+	}
 	Expects(!conferenceInvite());
 
 	if (_state.current() != State::Busy) {
@@ -1456,6 +1616,26 @@ QString Call::screenSharingDeviceId() const {
 }
 
 void Call::toggleCameraSharing(bool enabled) {
+	if (_isCoreCall) {
+		if (isSharingCamera() == enabled) {
+			return;
+		} else if (!enabled) {
+			_videoOutgoing->setState(Webrtc::VideoState::Inactive);
+			_videoCaptureDeviceId = QString();
+			if (_coreCallbacks.setVideoEnabled) {
+				_coreCallbacks.setVideoEnabled(false);
+			}
+			return;
+		}
+		_delegate->callRequestPermissionsOrFail(crl::guard(this, [=] {
+			_videoCaptureDeviceId = _cameraDeviceId.current().value;
+			_videoOutgoing->setState(Webrtc::VideoState::Active);
+			if (_coreCallbacks.setVideoEnabled) {
+				_coreCallbacks.setVideoEnabled(true);
+			}
+		}), true);
+		return;
+	}
 	if (isSharingCamera() == enabled) {
 		return;
 	} else if (!enabled) {
@@ -1484,6 +1664,9 @@ void Call::toggleCameraSharing(bool enabled) {
 void Call::toggleScreenSharing(
 		std::optional<QString> uniqueId,
 		bool withAudio) {
+	if (_isCoreCall) {
+		return;
+	}
 	if (!uniqueId) {
 		if (isSharingScreen()) {
 			if (_videoCapture) {

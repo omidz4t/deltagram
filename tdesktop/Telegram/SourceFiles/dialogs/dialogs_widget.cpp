@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/dialogs_widget.h"
 
+#include "delta/delta_updater.h"
+
 #include "base/call_delayed.h"
 #include "base/qt/qt_key_modifiers.h"
 #include "base/options.h"
@@ -798,6 +800,12 @@ Widget::Widget(
 			checker.failed(),
 			checker.ready()
 		) | rpl::on_next([=] {
+			checkUpdateStatus();
+		}, lifetime());
+	} else {
+		Delta::Updater::Instance().startAutomaticChecks();
+		Delta::Updater::Instance().statusValue(
+		) | rpl::on_next([=](const Delta::UpdateStatus &) {
 			checkUpdateStatus();
 		}, lifetime());
 	}
@@ -2782,9 +2790,47 @@ QPixmap Widget::grabForFolderSlideAnimation() {
 }
 
 void Widget::checkUpdateStatus() {
-	Expects(!Core::UpdaterDisabled());
-
 	if (_layout == Layout::Child) {
+		return;
+	}
+
+	if (Core::UpdaterDisabled()) {
+		const auto st = Delta::Updater::Instance().status();
+		if (st.state == Delta::UpdateState::Ready
+			&& !st.readyFilePath.isEmpty()) {
+			if (_updateTelegram) {
+				return;
+			}
+			const auto label = st.latestVersion.isEmpty()
+				? u"Update Deltagram"_q
+				: u"Update to %1"_q.arg(st.latestVersion);
+			_updateTelegram.create(
+				this,
+				label,
+				st::dialogsUpdateButton,
+				st::dialogsInstallUpdate,
+				st::dialogsInstallUpdateOver,
+				true);
+			_updateTelegram->show();
+			const auto weak = base::make_weak(controller());
+			_updateTelegram->setClickedCallback([=] {
+				QString err;
+				if (!Delta::Updater::Instance().installAndRestart(&err)
+					&& !err.isEmpty()
+					&& weak) {
+					weak->showToast(err);
+				}
+			});
+			if (_connecting) {
+				_connecting->raise();
+			}
+		} else {
+			if (!_updateTelegram) {
+				return;
+			}
+			_updateTelegram.destroy();
+		}
+		updateControlsGeometry();
 		return;
 	}
 

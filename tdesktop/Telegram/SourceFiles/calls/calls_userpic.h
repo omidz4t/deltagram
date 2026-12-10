@@ -31,6 +31,9 @@ public:
 	void setVisible(bool visible);
 	void setGeometry(int x, int y, int size);
 	void setMuteLayout(QPoint position, int size, int stroke);
+	[[nodiscard]] QRect geometry() const {
+		return _content.geometry();
+	}
 
 	[[nodiscard]] rpl::lifetime &lifetime() {
 		return _content.lifetime();
