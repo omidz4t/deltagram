@@ -1,3 +1,7 @@
+0.8.0 (10.12.26)
+
+- native Core voice/video calls, call privacy, Core engine switcher, and updater fixes
+
 0.7.0 (09.12.26)
 
 - ui: add per-profile themes, fix GIF search visibility, polish QR/search UI, and upgrade chatlist preview stubs

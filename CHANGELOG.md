@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: ca524672b9f440de4491621228cbf7ec57092e96 -->
+<!-- release-commit: ef0eed0fd12dbf9b0d734b188c5df604c8859937 -->
+
+## 0.8.0 (2026-12-10)
+
+### Features
+- native Core voice/video calls, call privacy, Core engine switcher, and updater fixes ([ef0eed0](https://github.com/omidz4t/deltagram/commit/ef0eed0fd12dbf9b0d734b188c5df604c8859937))
 
 ## 0.7.0 (2026-12-09)
 
