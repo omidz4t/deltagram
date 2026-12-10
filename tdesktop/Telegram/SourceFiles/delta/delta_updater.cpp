@@ -27,7 +27,9 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 
 #include <array>
 #include <cstdio>
+#ifndef Q_OS_WIN
 #include <sys/stat.h>
+#endif // !Q_OS_WIN
 
 namespace Delta {
 namespace {
@@ -244,7 +246,9 @@ struct Updater::Impl {
 				QCryptographicHash h(QCryptographicHash::Sha256);
 				if (h.addData(&existing)
 					&& QString::fromLatin1(h.result().toHex()).toLower() == expectedSha256) {
+#ifndef Q_OS_WIN
 					::chmod(QFile::encodeName(pendingFinalPath).constData(), 0755);
+#endif // !Q_OS_WIN
 					UpdateStatus ready;
 					ready.state = UpdateState::Ready;
 					ready.currentVersion = CurrentVersionString();
@@ -351,7 +355,9 @@ struct Updater::Impl {
 				return;
 			}
 
+#ifndef Q_OS_WIN
 			::chmod(QFile::encodeName(pendingPartPath).constData(), 0755);
+#endif // !Q_OS_WIN
 			QFile::remove(pendingFinalPath);
 			if (!QFile::rename(pendingPartPath, pendingFinalPath)) {
 				QFile::remove(pendingPartPath);
@@ -436,13 +442,19 @@ struct Updater::Impl {
 					} else if (name.endsWith(u"-macos-arm64.dmg.sha256"_q)) {
 						shaUrl = dlUrl;
 					}
-#else // Q_OS_MAC
+#elif defined Q_OS_WIN
+					if (name.endsWith(u"-windows-x64.zip"_q)) {
+						binUrl = dlUrl;
+					} else if (name.endsWith(u"-windows-x64.zip.sha256"_q)) {
+						shaUrl = dlUrl;
+					}
+#else // Q_OS_MAC / Q_OS_WIN
 					if (name == u"deltagram"_q) {
 						binUrl = dlUrl;
 					} else if (name == u"deltagram.sha256"_q) {
 						shaUrl = dlUrl;
 					}
-#endif // !Q_OS_MAC
+#endif // !Q_OS_MAC && !Q_OS_WIN
 				}
 				if (binUrl.isEmpty() || shaUrl.isEmpty()) {
 					continue;
@@ -632,7 +644,41 @@ bool Updater::installAndRestart(QString *errorOut) {
 		return false;
 	}
 	return true;
-#else // Q_OS_MAC
+#elif defined Q_OS_WIN
+	const auto exePath = QCoreApplication::applicationFilePath();
+	const auto appDir = QCoreApplication::applicationDirPath();
+	if (!QFileInfo(appDir).isWritable()) {
+		if (!cur.releaseUrl.isEmpty()) {
+			File::OpenUrl(cur.releaseUrl);
+		}
+		if (errorOut) {
+			*errorOut = u"Install location is read-only — opened release page."_q;
+		}
+		return false;
+	}
+	const auto script = u"$pid=%1; $zip='%2'; $dst='%3'; $exe='%4'; "
+		"while (Get-Process -Id $pid -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 150 }; "
+		"$tmp = Join-Path $env:TEMP ('deltagram-upd-' + [guid]::NewGuid().ToString('N')); "
+		"Expand-Archive -LiteralPath $zip -DestinationPath $tmp -Force; "
+		"$src = Get-ChildItem -LiteralPath $tmp -Directory | Select-Object -First 1; "
+		"if ($src) { Copy-Item -Path (Join-Path $src.FullName '*') -Destination $dst -Recurse -Force } "
+		"else { Copy-Item -Path (Join-Path $tmp '*') -Destination $dst -Recurse -Force }; "
+		"Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue; "
+		"Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue; "
+		"Start-Process -FilePath $exe"_q
+		.arg(QCoreApplication::applicationPid())
+		.arg(QString(cur.readyFilePath).replace('\'', u"''"_q))
+		.arg(QString(appDir).replace('\'', u"''"_q))
+		.arg(QString(exePath).replace('\'', u"''"_q));
+	if (!QProcess::startDetached(
+			u"powershell.exe"_q,
+			{ u"-NoProfile"_q, u"-ExecutionPolicy"_q, u"Bypass"_q, u"-WindowStyle"_q, u"Hidden"_q, u"-Command"_q, script })) {
+		if (errorOut) *errorOut = u"Could not launch Windows update script."_q;
+		return false;
+	}
+	Core::Quit();
+	return true;
+#else // Q_OS_MAC / Q_OS_WIN
 	const auto exePath = qEnvironmentVariable("DELTA_TEL_EXECUTABLE");
 	if (exePath.isEmpty() || !QFileInfo::exists(exePath)) {
 		if (!cur.releaseUrl.isEmpty()) {

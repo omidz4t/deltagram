@@ -56,10 +56,13 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <QTimer>
 #include <QUuid>
 #include <QFileDialog>
+#include <QLockFile>
 
+#ifndef Q_OS_WIN
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
+#endif // !Q_OS_WIN
 #include <cerrno>
 #include <memory>
 
@@ -1171,8 +1174,9 @@ void DeltaOnboarding::showAlternative() {
 							};
 							crl::async([=] {
 								QString copyError;
-								int lockFd = -1;
 								const auto lockPath = norm + u"/accounts.lock"_q;
+#ifndef Q_OS_WIN
+								int lockFd = -1;
 								if (QFileInfo::exists(lockPath)) {
 									lockFd = ::open(
 										QFile::encodeName(lockPath).constData(),
@@ -1188,6 +1192,12 @@ void DeltaOnboarding::showAlternative() {
 										}
 									}
 								}
+#else // !Q_OS_WIN
+								QLockFile winLock(lockPath);
+								if (QFileInfo::exists(lockPath) && !winLock.tryLock(100)) {
+									copyError = u"Delta Chat Desktop is currently running. Please close it first and try again."_q;
+								}
+#endif // Q_OS_WIN
 								QVector<StagedAccount> staged;
 								if (copyError.isEmpty()) {
 									if (!QDir().mkpath(stagingRoot)) {
@@ -1229,10 +1239,14 @@ void DeltaOnboarding::showAlternative() {
 										});
 									}
 								}
+#ifndef Q_OS_WIN
 								if (lockFd >= 0) {
 									::flock(lockFd, LOCK_UN);
 									::close(lockFd);
 								}
+#else // !Q_OS_WIN
+								winLock.unlock();
+#endif // Q_OS_WIN
 								crl::on_main(weak, [=] {
 									const auto self = weak.get();
 									if (!self) {

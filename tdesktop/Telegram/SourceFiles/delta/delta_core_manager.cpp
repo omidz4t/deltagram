@@ -28,7 +28,9 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <QtNetwork/QNetworkRequest>
 
 #include <algorithm>
+#ifndef Q_OS_WIN
 #include <sys/stat.h>
+#endif // !Q_OS_WIN
 
 namespace Delta {
 namespace {
@@ -52,7 +54,9 @@ constexpr auto kBundledCoreVersion = "v2.69.0";
 }
 
 [[nodiscard]] QString PlatformRpcAssetName() {
-#if defined Q_OS_MAC
+#if defined Q_OS_WIN
+	return u"deltachat-rpc-server-win64.exe"_q;
+#elif defined Q_OS_MAC
 #if defined Q_PROCESSOR_ARM_64 || defined __aarch64__
 	return u"deltachat-rpc-server-aarch64-macos"_q;
 #else // arm64
@@ -117,8 +121,13 @@ constexpr auto kBundledCoreVersion = "v2.69.0";
 }
 
 [[nodiscard]] QString BundledRpcPath() {
+#ifdef Q_OS_WIN
+	const auto bundled = QCoreApplication::applicationDirPath()
+		+ u"/deltachat-rpc-server.exe"_q;
+#else // Q_OS_WIN
 	const auto bundled = QCoreApplication::applicationDirPath()
 		+ u"/deltachat-rpc-server"_q;
+#endif // !Q_OS_WIN
 	return QFileInfo::exists(bundled) ? bundled : QString();
 }
 
@@ -390,7 +399,11 @@ struct CoreManager::Impl {
 			+ '/' + CoreKindKey(pendingRelease.kind)
 			+ '-' + safeTag;
 		QDir().mkpath(targetDir);
+#ifdef Q_OS_WIN
+		pendingFinalPath = targetDir + u"/deltachat-rpc-server.exe"_q;
+#else // Q_OS_WIN
 		pendingFinalPath = targetDir + u"/deltachat-rpc-server"_q;
+#endif // !Q_OS_WIN
 		pendingPartPath = pendingFinalPath + u".part"_q;
 
 		// Reuse existing verified binary if already downloaded
@@ -407,7 +420,9 @@ struct CoreManager::Impl {
 				}
 			}
 			if (shaOk) {
+#ifndef Q_OS_WIN
 				::chmod(QFile::encodeName(pendingFinalPath).constData(), 0755);
+#endif // !Q_OS_WIN
 				QString verErr;
 				if (SmokeTestCoreBinary(pendingFinalPath, nullptr, &verErr)) {
 					CoreDownloadStatus ready;
@@ -515,7 +530,9 @@ struct CoreManager::Impl {
 				return;
 			}
 
+#ifndef Q_OS_WIN
 			::chmod(QFile::encodeName(pendingPartPath).constData(), 0755);
+#endif // !Q_OS_WIN
 			QFile::remove(pendingFinalPath);
 			if (!QFile::rename(pendingPartPath, pendingFinalPath)) {
 				QFile::remove(pendingPartPath);

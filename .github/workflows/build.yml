@@ -451,3 +451,197 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.release.outputs.tag }}
         run: gh release upload "$TAG" dist/Deltagram-*.dmg dist/Deltagram-*.dmg.sha256 --clobber
+
+  windows:
+    name: Windows x64
+    needs: release
+    if: needs.release.outputs.compile_required == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 360
+    env:
+      CCACHE_DIR: ${{ github.workspace }}\data\ccache-win64
+      CCACHE_MAXSIZE: 5G
+      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.release.outputs.sha }}
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Prepare Windows build directories and cache key
+        shell: bash
+        run: |
+          set -euo pipefail
+          TBUILD_WIN="$(cygpath -w "$RUNNER_TEMP/TBuild")"
+          LIBS_WIN="${TBUILD_WIN}\\Libraries\\win64"
+          mkdir -p "$RUNNER_TEMP/TBuild/Libraries/win64" "$RUNNER_TEMP/TBuild/ThirdParty"
+          cmd //c "mklink /d \"${TBUILD_WIN}\\tdesktop\" \"$(cygpath -w "$GITHUB_WORKSPACE/tdesktop")\""
+          echo "TBUILD=$TBUILD_WIN" >> "$GITHUB_ENV"
+          echo "LibrariesPath=$LIBS_WIN" >> "$GITHUB_ENV"
+
+          DOCPATH="$GITHUB_WORKSPACE/tdesktop/docs/building-win.md"
+          SDK="$(grep "SDK version" "$DOCPATH" | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/' || true)"
+          echo "SDK=$SDK" >> "$GITHUB_ENV"
+
+          {
+            sha256sum "$GITHUB_WORKSPACE/tdesktop/Telegram/build/prepare/prepare.py" | awk '{ print $1 }'
+            echo "$SDK"
+          } > WIN_CACHE_KEY.txt
+          echo "WIN_CACHE_KEY=$(sha256sum WIN_CACHE_KEY.txt | awk '{ print $1 }')" >> "$GITHUB_ENV"
+
+          git config --global user.email "ci@deltagram.org"
+          git config --global user.name "Deltagram-CI"
+
+      - name: Install ccache
+        shell: pwsh
+        run: choco install ccache -y --no-progress
+
+      - name: Initialize MSVC x64 toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure NuGet sources
+        shell: cmd
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages" & exit 0
+          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
+
+      - name: Restore Windows ThirdParty cache
+        id: win-third-party
+        uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: win64-third-party-v1-${{ env.WIN_CACHE_KEY }}
+          restore-keys: win64-third-party-v1-
+
+      - name: Restore Windows Libraries cache
+        id: win-libs
+        uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\*
+            !${{ env.LibrariesPath }}\cache_keys
+            !${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\*
+            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: win64-libs-v1-${{ env.WIN_CACHE_KEY }}
+          restore-keys: win64-libs-v1-
+
+      - name: Restore Windows Qt6 cache
+        id: win-qt6
+        uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: win64-qt6-v1-${{ env.WIN_CACHE_KEY }}
+          restore-keys: win64-qt6-v1-
+
+      - name: Build Windows third-party libraries and Qt6 (on cache miss)
+        if: steps.win-third-party.outputs.cache-hit != 'true' || steps.win-libs.outputs.cache-hit != 'true' || steps.win-qt6.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          call "%TBUILD%\tdesktop\Telegram\build\prepare\win.bat" silent qt6
+
+      - name: Prune intermediate build objects in Windows Libraries
+        if: always() && (steps.win-libs.outputs.cache-hit != 'true' || steps.win-qt6.outputs.cache-hit != 'true')
+        shell: bash
+        run: |
+          LIBS_POSIX="$(cygpath -u "$LibrariesPath")"
+          if [[ -d "$LIBS_POSIX" ]]; then
+            find "$LIBS_POSIX" '(' '(' ! '(' -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.dll' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' ')' -type f ')' -o -empty ')' -delete
+          fi
+
+      - name: Save Windows ThirdParty cache
+        if: always() && steps.win-third-party.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ steps.win-third-party.outputs.cache-primary-key }}
+
+      - name: Save Windows Libraries cache
+        if: always() && steps.win-libs.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\*
+            !${{ env.LibrariesPath }}\cache_keys
+            !${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\*
+            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ steps.win-libs.outputs.cache-primary-key }}
+
+      - name: Save Windows Qt6 cache
+        if: always() && steps.win-qt6.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ steps.win-qt6.outputs.cache-primary-key }}
+
+      - name: Restore Windows ccache and prebuilt Core cache
+        id: win-ccache
+        uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: |
+            data/ccache-win64
+            data/prebuilt-core
+          key: win64-compile-v1-${{ env.WIN_CACHE_KEY }}-${{ needs.release.outputs.sha }}
+          restore-keys: |
+            win64-compile-v1-${{ env.WIN_CACHE_KEY }}-
+            win64-compile-v1-
+
+      - name: Compile Deltagram for Windows x64
+        shell: cmd
+        env:
+          TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
+          TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+          IS_RELEASE: ${{ needs.release.outputs.released }}
+        run: |
+          set "API_ARGS=-D TDESKTOP_API_TEST=ON"
+          if "%IS_RELEASE%"=="true" if not "%TDESKTOP_API_ID%"=="" if not "%TDESKTOP_API_HASH%"=="" (
+            set "API_ARGS=-D TDESKTOP_API_ID=%TDESKTOP_API_ID% -D TDESKTOP_API_HASH=%TDESKTOP_API_HASH%"
+          )
+          ccache --zero-stats
+          cd /d "%TBUILD%\tdesktop\Telegram"
+          call configure.bat ^
+            -G "Ninja Multi-Config" ^
+            qt6 ^
+            %API_ARGS% ^
+            -D CMAKE_CONFIGURATION_TYPES=Release ^
+            -D CMAKE_C_COMPILER_LAUNCHER=ccache ^
+            -D CMAKE_CXX_COMPILER_LAUNCHER=ccache ^
+            -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT= ^
+            -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
+            -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
+          if errorlevel 1 exit /b 1
+          cmake --build ..\out --config Release --target Telegram --parallel
+          if errorlevel 1 exit /b 1
+          ccache --show-stats -v
+
+      - name: Save Windows ccache and prebuilt Core cache
+        if: always() && steps.win-ccache.outputs.cache-primary-key != '' && steps.win-ccache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: |
+            data/ccache-win64
+            data/prebuilt-core
+          key: ${{ steps.win-ccache.outputs.cache-primary-key }}
+
+      - name: Package Windows x64 portable ZIP with bundled Core v2.69.0
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -BuildDir "$env:TBUILD\tdesktop\out\Release"
+
+      - name: Upload Windows x64 ZIP to GitHub Release
+        if: needs.release.outputs.released == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          $files = Get-ChildItem -Path dist -Include "Deltagram-*.zip","Deltagram-*.zip.sha256" -Recurse | ForEach-Object { $_.FullName }
+          gh release upload "$env:TAG" @files --clobber

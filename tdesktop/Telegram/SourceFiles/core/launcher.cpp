@@ -24,6 +24,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QStandardPaths>
 #include <QtCore/QLibraryInfo>
 
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
 #if defined Q_OS_LINUX && defined TDESKTOP_DISABLE_CRASH_REPORTS
 #include <csignal>
 #include <cstring>
