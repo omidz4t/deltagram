@@ -63,18 +63,43 @@ if (DESKTOP_APP_TEST_APPS OR TDESKTOP_BUILD_UPDATE_TESTS)
     endif()
 endif()
 
-find_package(ZXing CONFIG REQUIRED HINTS "$ENV{ZXING_ROOT}/lib/cmake/ZXing")
-find_package(Qt6Multimedia CONFIG REQUIRED HINTS "$ENV{QT_MULTIMEDIA_ROOT}/lib/cmake/Qt6Multimedia")
-set_property(SOURCE ${src_loc}/delta/delta_boxes.cpp APPEND PROPERTY
-    INCLUDE_DIRECTORIES
-        $<TARGET_PROPERTY:ZXing::ZXing,INTERFACE_INCLUDE_DIRECTORIES>
-        $<TARGET_PROPERTY:Qt6::Multimedia,INTERFACE_INCLUDE_DIRECTORIES>)
+set(_delta_zxing_hints)
+if (DEFINED ENV{ZXING_ROOT} AND NOT "$ENV{ZXING_ROOT}" STREQUAL "")
+    list(APPEND _delta_zxing_hints "$ENV{ZXING_ROOT}/lib/cmake/ZXing")
+endif()
+find_package(ZXing CONFIG QUIET HINTS ${_delta_zxing_hints})
+
+set(_delta_qt_multimedia_hints)
+if (DEFINED ENV{QT_MULTIMEDIA_ROOT} AND NOT "$ENV{QT_MULTIMEDIA_ROOT}" STREQUAL "")
+    list(APPEND _delta_qt_multimedia_hints "$ENV{QT_MULTIMEDIA_ROOT}/lib/cmake/Qt6Multimedia")
+endif()
+find_package(Qt6Multimedia CONFIG QUIET HINTS ${_delta_qt_multimedia_hints})
+
+if (ZXing_FOUND)
+    set_property(SOURCE ${src_loc}/delta/delta_boxes.cpp APPEND PROPERTY
+        INCLUDE_DIRECTORIES
+            $<TARGET_PROPERTY:ZXing::ZXing,INTERFACE_INCLUDE_DIRECTORIES>)
+    set_property(SOURCE ${src_loc}/delta/delta_boxes.cpp APPEND PROPERTY
+        COMPILE_DEFINITIONS DELTA_HAS_ZXING=1)
+endif()
+if (Qt6Multimedia_FOUND)
+    set_property(SOURCE ${src_loc}/delta/delta_boxes.cpp APPEND PROPERTY
+        INCLUDE_DIRECTORIES
+            $<TARGET_PROPERTY:Qt6::Multimedia,INTERFACE_INCLUDE_DIRECTORIES>)
+    set_property(SOURCE ${src_loc}/delta/delta_boxes.cpp APPEND PROPERTY
+        COMPILE_DEFINITIONS DELTA_HAS_QT_MULTIMEDIA=1)
+endif()
 set_target_properties(Telegram PROPERTIES AUTOMOC ON)
+
+if (ZXing_FOUND)
+    target_link_libraries(Telegram PRIVATE $<LINK_ONLY:ZXing::ZXing>)
+endif()
+if (Qt6Multimedia_FOUND)
+    target_link_libraries(Telegram PRIVATE $<LINK_ONLY:Qt6::Multimedia>)
+endif()
 
 target_link_libraries(Telegram
 PRIVATE
-    $<LINK_ONLY:ZXing::ZXing>
-    $<LINK_ONLY:Qt6::Multimedia>
     tdesktop::lib_fido2
     tdesktop::lib_tgcalls
     tdesktop::td_export

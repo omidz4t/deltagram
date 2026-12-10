@@ -89,16 +89,20 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <QtCore/QFileInfo>
 #include <QtWidgets/QFileDialog>
 
+#ifdef DELTA_HAS_ZXING
 #include <ZXing/ReadBarcode.h>
 #include <ZXing/ReaderOptions.h>
 #include <ZXing/Barcode.h>
+#endif // DELTA_HAS_ZXING
 #include <QtGui/QImageReader>
 #include <QtCore/QElapsedTimer>
+#ifdef DELTA_HAS_QT_MULTIMEDIA
 #include <QtMultimedia/QCamera>
 #include <QtMultimedia/QMediaDevices>
 #include <QtMultimedia/QMediaCaptureSession>
 #include <QtMultimedia/QVideoSink>
 #include <QtMultimedia/QVideoFrame>
+#endif // DELTA_HAS_QT_MULTIMEDIA
 
 #include <algorithm>
 
@@ -2492,6 +2496,7 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 		actions->widthValue() | rpl::on_next([=](int width) {
 			openImage->setGeometry(0, 0, width, 48);
 		}, actions->lifetime());
+#ifdef DELTA_HAS_QT_MULTIMEDIA
 		const auto capture = new QMediaCaptureSession(box);
 		const auto camera = new QCamera(capture);
 		const auto sink = new QVideoSink(capture);
@@ -2506,12 +2511,20 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 			canvasWrap->toggle(false, anim::type::instant);
 			status->setText(u"The camera did not provide an image. Open or paste a QR image instead."_q);
 		});
+		const auto stopCamera = [=] {
+			cameraTimeout->stop();
+			camera->stop();
+		};
+#else // DELTA_HAS_QT_MULTIMEDIA
+		const auto stopCamera = [] {};
+#endif // DELTA_HAS_QT_MULTIMEDIA
 		const auto decode = [=](QImage source, bool silent = false) {
 			if (!silent) field->setText(QString());
 			if (source.isNull()) {
 				if (!silent) status->setText(u"Could not read this image."_q);
 				return;
 			}
+#ifdef DELTA_HAS_ZXING
 			if (source.width() > 4096 || source.height() > 4096) {
 				source = source.scaled(4096, 4096, Qt::KeepAspectRatio);
 			}
@@ -2533,12 +2546,17 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 				if (!silent) status->setText(u"No QR code found. Try a clearer image."_q);
 				return;
 			}
-			cameraTimeout->stop();
-			camera->stop();
+			stopCamera();
 			canvasWrap->toggle(false, anim::type::instant);
 			field->setText(QString::fromStdString(result.text()));
 			status->setText(u"QR code read. Click Join to use this invite."_q);
+#else // DELTA_HAS_ZXING
+			if (!silent) {
+				status->setText(u"QR image decoding is unavailable on this build. Paste an invite link instead."_q);
+			}
+#endif // DELTA_HAS_ZXING
 		};
+#ifdef DELTA_HAS_QT_MULTIMEDIA
 		const auto timer = canvas->lifetime().make_state<QElapsedTimer>();
 		timer->start();
 		QObject::connect(sink, &QVideoSink::videoFrameChanged, box,
@@ -2575,9 +2593,13 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 			cameraTimeout->start();
 			camera->start();
 		};
+#else // DELTA_HAS_QT_MULTIMEDIA
+		const auto startCamera = [=] {
+			status->setText(u"Camera scanning is unavailable on this build. Paste an invite link instead."_q);
+		};
+#endif // DELTA_HAS_QT_MULTIMEDIA
 		openImage->setClickedCallback([=] {
-			cameraTimeout->stop();
-			camera->stop();
+			stopCamera();
 			canvasWrap->toggle(false, anim::type::instant);
 			const auto path = QFileDialog::getOpenFileName(box,
 				u"Open QR image"_q, QString(),
@@ -2588,8 +2610,7 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 			decode(reader.read());
 		});
 		pasteImage->setClickedCallback([=] {
-			cameraTimeout->stop();
-			camera->stop();
+			stopCamera();
 			canvasWrap->toggle(false, anim::type::instant);
 			const auto clipboard = QGuiApplication::clipboard();
 			const auto source = clipboard->image();
@@ -2622,8 +2643,7 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 				return;
 			}
 			*joining = true;
-			cameraTimeout->stop();
-			camera->stop();
+			stopCamera();
 			canvasWrap->toggle(false, anim::type::instant);
 			status->setText(u"Joining…"_q);
 			JoinInviteQr(qr, [=](QString error) {
@@ -2664,8 +2684,7 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 					200,
 					anim::easeOutCubic);
 			}
-			cameraTimeout->stop();
-			camera->stop();
+			stopCamera();
 			*scanning = !code;
 			syncCanvasHeight();
 			canvasWrap->toggle(code, anim::type::instant);
