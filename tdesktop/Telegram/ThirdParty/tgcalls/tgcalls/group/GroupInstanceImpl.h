@@ -168,6 +168,15 @@ struct GroupInstanceDescriptor {
     std::string initialOutputDeviceId;
     bool useDummyChannel{true};
     bool disableIncomingChannels{false};
+    int dredFixedPacketLossPercent{0};
+    bool dredReceiveEnabled{false};
+    std::shared_ptr<const std::vector<uint8_t>> opusDnnWeights;
+    bool iosInAppScreencast{false};
+    bool allowAv1ScreencastSending{false};
+    bool av1TestEncoderFails{false};
+    std::function<void(int16_t *, size_t, size_t, uint32_t)> onPlayoutFrame;
+    std::function<void(const int16_t *, size_t, size_t, uint32_t)> onCaptureFrame;
+    std::function<void(bool)> rtcConnectivityUpdated;
     std::function<webrtc::scoped_refptr<webrtc::AudioDeviceModule>(webrtc::TaskQueueFactory*)> createAudioDeviceModule;
     std::function<webrtc::scoped_refptr<WrappedAudioDeviceModule>(webrtc::TaskQueueFactory*)> createWrappedAudioDeviceModule;
     std::shared_ptr<VideoCaptureInterface> videoCapture; // deprecated
@@ -202,7 +211,9 @@ public:
 
     virtual void stop(std::function<void()> completion) = 0;
 
-    virtual void setConnectionMode(GroupConnectionMode connectionMode, bool keepBroadcastIfWasEnabled, bool isUnifiedBroadcast) = 0;
+    virtual void setConnectionMode(GroupConnectionMode connectionMode, bool keepBroadcastIfWasEnabled = false, bool isUnifiedBroadcast = false) = 0;
+    virtual void ensurePlayoutRunning() {
+    }
 
     virtual void emitJoinPayload(std::function<void(GroupJoinPayload const &)> completion) = 0;
     virtual void setJoinResponsePayload(std::string const &payload) = 0;

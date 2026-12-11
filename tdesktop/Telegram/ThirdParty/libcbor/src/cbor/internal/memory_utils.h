@@ -1,8 +1,6 @@
 /*
- * Copyright (c) 2014-2020 Pavel Kalvoda <me@pavelkalvoda.com>
- *
- * libcbor is free software; you can redistribute it and/or modify
- * it under the terms of the MIT license. See LICENSE for details.
+ * SPDX-FileCopyrightText: 2014-2026 Pavel Kalvoda <me@pavelkalvoda.com>
+ * SPDX-License-Identifier: MIT
  */
 
 #ifndef LIBCBOR_MEMORY_UTILS_H
@@ -24,6 +22,11 @@ bool _cbor_safe_to_add(size_t a, size_t b);
 /** Adds `a` and `b`, propagating zeros and returning 0 on overflow. */
 _CBOR_NODISCARD
 size_t _cbor_safe_signaling_add(size_t a, size_t b);
+
+/** Capacity to grow a full buffer to: `CBOR_BUFFER_GROWTH` times
+ * \p capacity, but at least \p capacity + 1 and at most \p limit */
+_CBOR_NODISCARD
+size_t _cbor_grown_capacity(size_t capacity, size_t limit);
 
 /** Overflow-proof contiguous array allocation
  *

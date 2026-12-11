@@ -11,6 +11,7 @@
 #include "base/integration.h"
 #include "base/platform/win/base_info_win.h"
 #include "base/platform/win/base_windows_winrt.h"
+#include "base/weak_ptr.h"
 
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.h>
@@ -135,6 +136,8 @@ struct SystemMediaControls::Private {
 	winrt::Media::ISystemMediaTransportControlsDisplayUpdater displayUpdater;
 	winrt::Media::IMusicDisplayProperties displayProperties;
 	winrt::Streams::DataWriter iconDataWriter;
+	base::has_weak_ptr thumbnailGuard;
+	base::has_weak_ptr buttonGuard;
 	const IReferenceStatics referenceStatics;
 	winrt::event_token eventToken;
 	bool initialized = false;
@@ -191,6 +194,8 @@ SystemMediaControls::SystemMediaControls()
 }
 
 SystemMediaControls::~SystemMediaControls() {
+	invalidate_weak_ptrs(&_private->thumbnailGuard);
+	invalidate_weak_ptrs(&_private->buttonGuard);
 	if (_private->eventToken) {
 		_private->controls.ButtonPressed(base::take(_private->eventToken));
 		clearMetadata();
@@ -234,13 +239,14 @@ bool SystemMediaControls::init() {
 
 	using ButtonsEventArgs =
 		winrt::Media::SystemMediaTransportControlsButtonPressedEventArgs;
+	const auto weak = base::make_weak(&_private->buttonGuard);
 	const auto result = WinRT::Try([&] {
 		// Buttons handler.
 		_private->eventToken = _private->controls.ButtonPressed([=](
 				const auto &sender,
 				const ButtonsEventArgs &args) {
 			// This lambda is called in a non-main thread.
-			crl::on_main([=] {
+			crl::on_main(weak, [=] {
 				const auto button = WinRT::Try([&] {
 					return SMTCButtonToCommand(args.Button());
 				}).value_or(SystemMediaControls::Command::None);
@@ -294,6 +300,9 @@ void SystemMediaControls::setIsStopEnabled(bool value) {
 	WinRT::Try([&] { _private->controls.IsStopEnabled(value); });
 }
 
+void SystemMediaControls::setIsSeekEnabled(bool value) {
+}
+
 void SystemMediaControls::setPlaybackStatus(
 		SystemMediaControls::PlaybackStatus status) {
 	WinRT::Try([&] {
@@ -318,6 +327,9 @@ void SystemMediaControls::setArtist(const QString &artist) {
 }
 
 void SystemMediaControls::setThumbnail(const QImage &thumbnail) {
+	invalidate_weak_ptrs(&_private->thumbnailGuard);
+	const auto weak = base::make_weak(&_private->thumbnailGuard);
+
 	auto thumbStream = winrt::Streams::InMemoryRandomAccessStream();
 	_private->iconDataWriter = winrt::Streams::DataWriter(thumbStream);
 
@@ -345,17 +357,20 @@ void SystemMediaControls::setThumbnail(const QImage &thumbnail) {
 				return;
 			}
 
-			if (!_private->referenceStatics) {
-				// The activation factory failed in the constructor. Calling
-				// through a null projected interface reads a vtable pointer
-				// out of nullptr, which is an access violation Try() cannot
-				// catch - so the artwork is simply skipped.
-				return;
-			}
-			WinRT::Try([&] {
-				_private->displayUpdater.Thumbnail(
-					_private->referenceStatics.CreateFromStream(thumbStream));
-				_private->displayUpdater.Update();
+			crl::on_main(weak, [=] {
+				if (!_private->referenceStatics) {
+					// The activation factory failed in the constructor. Calling
+					// through a null projected interface reads a vtable pointer
+					// out of nullptr, which is an access violation Try() cannot
+					// catch - so the artwork is simply skipped.
+					return;
+				}
+				WinRT::Try([&] {
+					_private->displayUpdater.Thumbnail(
+						_private->referenceStatics.CreateFromStream(
+							thumbStream));
+					_private->displayUpdater.Update();
+				});
 			});
 		});
 	});
@@ -370,10 +385,16 @@ void SystemMediaControls::setPosition(int position) {
 void SystemMediaControls::setPlaybackRate(float64 rate) {
 }
 
+void SystemMediaControls::setPlaybackRateRange(
+		float64 minimum,
+		float64 maximum) {
+}
+
 void SystemMediaControls::setVolume(float64 volume) {
 }
 
 void SystemMediaControls::clearThumbnail() {
+	invalidate_weak_ptrs(&_private->thumbnailGuard);
 	WinRT::Try([&] {
 		_private->displayUpdater.Thumbnail(nullptr);
 		_private->displayUpdater.Update();
@@ -381,6 +402,7 @@ void SystemMediaControls::clearThumbnail() {
 }
 
 void SystemMediaControls::clearMetadata() {
+	invalidate_weak_ptrs(&_private->thumbnailGuard);
 	WinRT::Try([&] {
 		if (_private->displayUpdater) {
 			// A failed init() can leave this null with the button handler
@@ -407,6 +429,11 @@ auto SystemMediaControls::commandRequests() const
 }
 
 rpl::producer<float64> SystemMediaControls::seekRequests() const {
+	return rpl::never<float64>();
+}
+
+auto SystemMediaControls::playbackRateChangeRequests() const
+-> rpl::producer<float64> {
 	return rpl::never<float64>();
 }
 

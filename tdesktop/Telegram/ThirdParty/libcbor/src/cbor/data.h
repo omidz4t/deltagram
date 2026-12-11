@@ -1,8 +1,6 @@
 /*
- * Copyright (c) 2014-2020 Pavel Kalvoda <me@pavelkalvoda.com>
- *
- * libcbor is free software; you can redistribute it and/or modify
- * it under the terms of the MIT license. See LICENSE for details.
+ * SPDX-FileCopyrightText: 2014-2026 Pavel Kalvoda <me@pavelkalvoda.com>
+ * SPDX-License-Identifier: MIT
  */
 
 #ifndef LIBCBOR_DATA_H
@@ -107,8 +105,7 @@ struct _cbor_bytestring_metadata {
 /** Strings specific metadata */
 struct _cbor_string_metadata {
   size_t length;
-  size_t codepoint_count; /* Sum of chunks' codepoint_counts for indefinite
-                             strings */
+  size_t codepoint_count; /* Definite strings only */
   _cbor_dst_metadata type;
 };
 
@@ -215,14 +212,14 @@ enum cbor_decoder_status {
   /** Decoding finished successfully (a callback has been invoked)
    *
    * Note that this does *not* mean that the buffer has been fully decoded;
-   * there may still be unread bytes for which no callback has been involved.
+   * there may still be unread bytes for which no callback has been invoked.
    */
   CBOR_DECODER_FINISHED,
   /** Not enough data to invoke a callback */
   // TODO: The name is inconsistent with CBOR_ERR_NOTENOUGHDATA. Retained for
   // backwards compatibility.
   CBOR_DECODER_NEDATA,
-  /** Bad data (reserved MTB, malformed value, etc.)  */
+  /** Bad data (reserved MTB, malformed value, etc.) */
   CBOR_DECODER_ERROR
 };
 
@@ -240,19 +237,25 @@ struct cbor_decoder_result {
   /** The decoding status */
   enum cbor_decoder_status status;
 
-  /** Number of bytes in the input buffer needed to resume parsing
+  /** Number of bytes needed in the input buffer to make progress
    *
-   * Set to 0 unless the result status is #CBOR_DECODER_NEDATA. If it is, then:
-   *  - If at least one byte was passed, #required will be set to the minimum
-   *    number of bytes needed to invoke a decoded callback on the current
-   *    prefix.
+   * Set to 0 unless the result status is #CBOR_DECODER_NEDATA. When it is:
+   *  - #required is the total number of bytes that must be present at the
+   *    start of the buffer before calling #cbor_stream_decode again will
+   *    invoke a callback. The caller should accumulate bytes until at least
+   *    #required bytes are available, then retry from the same position.
    *
-   *    For example: Attempting to decode a 1B buffer containing `0x19` will
-   *    set #required to 3 as `0x19` signals a 2B integer item, so we need at
-   *    least 3B to continue (the `0x19` MTB byte and two bytes of data needed
-   *    to invoke #cbor_callbacks.uint16).
+   *    For example: A 1B buffer containing `0x19` (a 2B uint16 item) will
+   *    set #required to 3 — the MTB byte plus two bytes of data.
    *
-   *  - If there was no data at all, #read will always be set to 1
+   *  - If the buffer was empty (`source_size == 0`), #required is set to 1
+   *    since at least the initial MTB byte is needed.
+   *
+   *  - If the total does not fit into `size_t`, #required is set to `SIZE_MAX`.
+   *    Such an item declares more data than the address space can hold, so the
+   *    claim can never be satisfied and retrying will not help. This is only
+   *    possible for 8B lengths, and on platforms where `size_t` is narrower
+   *    than 8 bytes also for shorter ones.
    */
   size_t required;
 };

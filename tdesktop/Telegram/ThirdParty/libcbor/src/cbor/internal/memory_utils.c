@@ -1,8 +1,6 @@
 /*
- * Copyright (c) 2014-2020 Pavel Kalvoda <me@pavelkalvoda.com>
- *
- * libcbor is free software; you can redistribute it and/or modify
- * it under the terms of the MIT license. See LICENSE for details.
+ * SPDX-FileCopyrightText: 2014-2026 Pavel Kalvoda <me@pavelkalvoda.com>
+ * SPDX-License-Identifier: MIT
  */
 
 #include "memory_utils.h"
@@ -37,6 +35,15 @@ size_t _cbor_safe_signaling_add(size_t a, size_t b) {
   if (a == 0 || b == 0) return 0;
   if (_cbor_safe_to_add(a, b)) return a + b;
   return 0;
+}
+
+size_t _cbor_grown_capacity(size_t capacity, size_t limit) {
+  CBOR_ASSERT(capacity < limit);
+  size_t grown = _cbor_safe_to_multiply(CBOR_BUFFER_GROWTH, capacity)
+                     ? CBOR_BUFFER_GROWTH * capacity
+                     : SIZE_MAX;
+  if (grown <= capacity) grown = capacity + 1;
+  return grown < limit ? grown : limit;
 }
 
 void* _cbor_alloc_multiple(size_t item_size, size_t item_count) {

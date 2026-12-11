@@ -23,7 +23,7 @@ class KFormatPrivate : public QSharedData
 
 public:
     explicit KFormatPrivate(const QLocale &locale);
-    virtual ~KFormatPrivate();
+    ~KFormatPrivate();
 
     QString formatByteSize(double size, int precision, KFormat::BinaryUnitDialect dialect, KFormat::BinarySizeUnits units) const;
 
@@ -37,10 +37,21 @@ public:
     QString formatSpelloutDuration(quint64 msecs) const;
 
     QString formatRelativeDate(const QDate &date, QLocale::FormatType format) const;
+    QString formatRelativeDate(const QDate &date, const QDate &today, QLocale::FormatType format) const;
 
     QString formatRelativeDateTime(const QDateTime &dateTime, QLocale::FormatType format) const;
+    [[nodiscard]] QString formatTimeTzHelper(const QString &dtStrNoTz, const QDateTime &dateTime, KFormat::TimeFormatOptions options) const;
+
+    [[nodiscard]] QString formatTime(const QDateTime &dateTime, QLocale::FormatType format, KFormat::TimeFormatOptions options) const;
+
+    [[nodiscard]] QString formatDateTime(const QDateTime &dateTime, QLocale::FormatType format, KFormat::TimeFormatOptions options) const;
+
+    [[nodiscard]] QString formatDistance(double value, KFormat::DistanceFormatOptions options) const;
 
 private:
+    [[nodiscard]] QString formatImperialDistance(double distance) const;
+    [[nodiscard]] QString formatMetricDistance(double distance) const;
+
     QLocale m_locale;
 };
 

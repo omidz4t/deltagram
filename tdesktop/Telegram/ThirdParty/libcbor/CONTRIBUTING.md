@@ -22,12 +22,33 @@ Community contributions are welcome as long as they align with the [project prio
     - Code changes: Add tests
     - If necessary: Update documentation, including any links 
 3. Code changes: Update [the changelog](https://github.com/PJK/libcbor/blob/master/CHANGELOG.md). Do *not* change the version number.
+    - Only add entries for changes that directly affect existing users of the library: API and ABI changes, bug fixes, behavior changes, and build changes that affect consumers.
+    - Leave out documentation, tests, examples, CI, and other developer tooling.
 
 ## Interactions
 
 I work on libcbor on a best effort basis. The typical response time is a few days. 
 
 If you do not receive a response in a few weeks, feel free to ping the PR or issue.
+
+## Coding style
+
+C++ code: `./clang-format.sh`.
+
+New files: start with an SPDX header (copy one from an existing file of the same type) or add the file to `REUSE.toml`. Check with [`reuse lint`](https://reuse.software/).
+
+Function Doxygen strings:
+```c
+/** An example short description 
+ *
+ * @param item The item to fooify. Describe any expectations on it (e.g."must
+ * be a valid array") and reference counting manipulation.
+ * Multi-line descriptions are OK where necessary. 
+ * @param target_item Short description, always with a full stop.
+ * @return Has fooification succeeded? List any special cases.
+ */
+ bool foo(cbor_item_t *item, cbor_item_t *target_item);
+```
 
 ## Resources
 

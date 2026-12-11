@@ -14,10 +14,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/openssl_help.h"
 #include "base/call_delayed.h"
 
-#include <QtCore/QJsonDocument>
-#include <QtCore/QJsonArray>
-#include <QtCore/QJsonObject>
-
 namespace MTP::details {
 namespace {
 
@@ -33,33 +29,6 @@ fDK/NWcvGqa0w/nriMD6mDjKOryamw0OP9QuYgMN0C9xMW9y8SmP4h92OAWodTYg\n\
 Y1hZCxdv6cs5UnW9+PWvS+WIbkh+GaWYxwIDAQAB\n\
 -----END RSA PUBLIC KEY-----\
 "_cs;
-
-const auto kRemoteProject = "peak-vista-421";
-const auto kFireProject = "reserve-5a846";
-const auto kConfigKey = "ipconfig";
-const auto kConfigSubKey = "v3";
-const auto kApiKey = "AIzaSyC2-kAkpDsroixRXw-sTw-Wfqo4NxjMwwM";
-const auto kAppId = "1:560508485281:web:4ee13a6af4e84d49e67ae0";
-
-QString ApiDomain(const QString &service) {
-	return service + ".googleapis.com";
-}
-
-QString GenerateInstanceId() {
-	auto fid = bytes::array<17>();
-	bytes::set_random(fid);
-	fid[0] = (bytes::type(0xF0) & fid[0]) | bytes::type(0x07);
-	return QString::fromLatin1(
-		QByteArray::fromRawData(
-			reinterpret_cast<const char*>(fid.data()),
-			fid.size()
-		).toBase64(QByteArray::Base64UrlEncoding).mid(0, 22));
-}
-
-QString InstanceId() {
-	static const auto result = GenerateInstanceId();
-	return result;
-}
 
 bool CheckPhoneByPrefixesRules(const QString &phone, const QString &rules) {
 	static const auto RegExp = QRegularExpression("[^0-9]");
@@ -85,53 +54,6 @@ QByteArray ConcatenateDnsTxtFields(const std::vector<DnsEntry> &response) {
 		entries.insert(INT_MAX - entry.data.size(), entry.data);
 	}
 	return QStringList(entries.values()).join(QString()).toLatin1();
-}
-
-QByteArray ParseRemoteConfigResponse(const QByteArray &bytes) {
-	auto error = QJsonParseError{ 0, QJsonParseError::NoError };
-	const auto document = QJsonDocument::fromJson(bytes, &error);
-	if (error.error != QJsonParseError::NoError) {
-		LOG(("Config Error: Failed to parse fire response JSON, error: %1"
-			).arg(error.errorString()));
-		return {};
-	} else if (!document.isObject()) {
-		LOG(("Config Error: Not an object received in fire response JSON."));
-		return {};
-	}
-	return document.object().value(
-		"entries"
-	).toObject().value(
-		u"%1%2"_q.arg(kConfigKey, kConfigSubKey)
-	).toString().toLatin1();
-}
-
-QByteArray ParseFireStoreResponse(const QByteArray &bytes) {
-	auto error = QJsonParseError{ 0, QJsonParseError::NoError };
-	const auto document = QJsonDocument::fromJson(bytes, &error);
-	if (error.error != QJsonParseError::NoError) {
-		LOG(("Config Error: Failed to parse fire response JSON, error: %1"
-			).arg(error.errorString()));
-		return {};
-	} else if (!document.isObject()) {
-		LOG(("Config Error: Not an object received in fire response JSON."));
-		return {};
-	}
-	return document.object().value(
-		"fields"
-	).toObject().value(
-		"data"
-	).toObject().value(
-		"stringValue"
-	).toString().toLatin1();
-}
-
-QByteArray ParseRealtimeResponse(const QByteArray &bytes) {
-	if (bytes.size() < 2
-		|| bytes[0] != '"'
-		|| bytes[bytes.size() - 1] != '"') {
-		return QByteArray();
-	}
-	return bytes.mid(1, bytes.size() - 2);
 }
 
 [[nodiscard]] QDateTime ParseHttpDate(const QString &date) {
@@ -213,24 +135,8 @@ SpecialConfigRequest::SpecialConfigRequest(
 	_attempts = {};
 	_attempts.push_back({ Type::Google, "dns.google.com" });
 	_attempts.push_back({ Type::Mozilla, "mozilla.cloudflare-dns.com" });
-	if (!_timeDoneCallback) {
-		_attempts.push_back({ Type::FireStore, "firestore" });
-		for (const auto &domain : DnsDomains()) {
-			_attempts.push_back({ Type::FireStore, domain, "firestore" });
-		}
-	}
 
 	shuffle(0, 2);
-	if (!_timeDoneCallback) {
-		shuffle(_attempts.size() - (int(DnsDomains().size()) + 1), _attempts.size());
-	}
-	if (isTestMode) {
-		_attempts.erase(ranges::remove_if(_attempts, [](
-				const Attempt &attempt) {
-			return (attempt.type != Type::Google)
-				&& (attempt.type != Type::Mozilla);
-		}), _attempts.end());
-	}
 	ranges::reverse(_attempts); // We go from last to first.
 
 	sendNextRequest();
@@ -304,34 +210,6 @@ void SpecialConfigRequest::performRequest(const Attempt &attempt) {
 			request.setRawHeader("Host", host.toLatin1());
 		}
 	} break;
-	case Type::RemoteConfig: {
-		url.setHost(ApiDomain(attempt.data));
-		url.setPath((u"/v1/projects/%1/namespaces/firebase:fetch"_q
-		).arg(kRemoteProject));
-		url.setQuery(u"key=%1"_q.arg(kApiKey));
-		payload = u"{\"app_id\":\"%1\",\"app_instance_id\":\"%2\"}"_q.arg(
-			kAppId,
-			InstanceId()).toLatin1();
-		request.setRawHeader("Content-Type", "application/json");
-	} break;
-	case Type::Realtime: {
-		url.setHost(kFireProject + u".%1"_q.arg(attempt.data));
-		url.setPath(u"/%1%2.json"_q.arg(kConfigKey, kConfigSubKey));
-	} break;
-	case Type::FireStore: {
-		url.setHost(attempt.host.isEmpty()
-			? ApiDomain(attempt.data)
-			: attempt.data);
-		url.setPath((u"/v1/projects/%1/databases/(default)/documents/%2/%3"_q
-		).arg(
-			kFireProject,
-			kConfigKey,
-			kConfigSubKey));
-		if (!attempt.host.isEmpty()) {
-			const auto host = ApiDomain(attempt.host);
-			request.setRawHeader("Host", host.toLatin1());
-		}
-	} break;
 	default: Unexpected("Type in SpecialConfigRequest::performRequest.");
 	}
 	request.setUrl(url);
@@ -388,15 +266,6 @@ void SpecialConfigRequest::requestFinished(
 		constexpr auto kTypeRestriction = 16; // TXT
 		handleResponse(ConcatenateDnsTxtFields(
 			ParseDnsResponse(result, kTypeRestriction)));
-	} break;
-	case Type::RemoteConfig: {
-		handleResponse(ParseRemoteConfigResponse(result));
-	} break;
-	case Type::Realtime: {
-		handleResponse(ParseRealtimeResponse(result));
-	} break;
-	case Type::FireStore: {
-		handleResponse(ParseFireStoreResponse(result));
 	} break;
 	default: Unexpected("Type in SpecialConfigRequest::requestFinished.");
 	}

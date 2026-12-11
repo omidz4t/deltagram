@@ -14,6 +14,11 @@ exec 9>"$RELEASE_DIR/.build.lock"
 flock 9
 
 delta_tel_init_telegram_api "$RELEASE_DIR"
+bash "$ROOT/nix/build-tdesktop-rust.sh"
+TDESKTOP_RUST_OUT="${TDESKTOP_RUST_DIR:-$DELTA_TEL_DATA/tdesktop-rust}/out"
+if ! grep -q "^DESKTOP_APP_TDESKTOP_RUST_LIBRARY:.*=$TDESKTOP_RUST_OUT/lib/libtdesktop_rust.a" "$RELEASE_DIR/CMakeCache.txt" 2>/dev/null; then
+  DELTA_TEL_TELEGRAM_API_NEEDS_CONFIGURE=1
+fi
 delta_tel_cmake_configure "$RELEASE_DIR" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER_LAUNCHER=ccache \
@@ -21,6 +26,10 @@ delta_tel_cmake_configure "$RELEASE_DIR" \
   -DCMAKE_CXX_FLAGS_RELEASE="-Os -DNDEBUG -ffunction-sections -fdata-sections" \
   -DCMAKE_C_FLAGS_RELEASE="-Os -DNDEBUG -ffunction-sections -fdata-sections" \
   -DCMAKE_EXE_LINKER_FLAGS="-Wl,--gc-sections -Wl,-O1" \
+  -DCMAKE_PREFIX_PATH="$TDESKTOP_RUST_OUT" \
+  -DCMAKE_INCLUDE_PATH="$TDESKTOP_RUST_OUT/include" \
+  -DDESKTOP_APP_TDESKTOP_RUST_LIBRARY="$TDESKTOP_RUST_OUT/lib/libtdesktop_rust.a" \
+  -DDESKTOP_APP_TLOTTIE_INCLUDE_DIR="$TDESKTOP_RUST_OUT/include/tlottie" \
   -DDESKTOP_APP_USE_PACKAGED=ON \
   -DDESKTOP_APP_DISABLE_CRASH_REPORTS=ON \
   -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON

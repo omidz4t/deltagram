@@ -1,11 +1,10 @@
 /*
- * Copyright (c) 2014-2020 Pavel Kalvoda <me@pavelkalvoda.com>
- *
- * libcbor is free software; you can redistribute it and/or modify
- * it under the terms of the MIT license. See LICENSE for details.
+ * SPDX-FileCopyrightText: 2014-2026 Pavel Kalvoda <me@pavelkalvoda.com>
+ * SPDX-License-Identifier: MIT
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include "cbor.h"
 
 void usage(void) {
@@ -26,7 +25,10 @@ int main(int argc, char* argv[]) {
   size_t length = (size_t)ftell(f);
   fseek(f, 0, SEEK_SET);
   unsigned char* buffer = malloc(length);
-  fread(buffer, length, 1, f);
+  if (fread(buffer, length, 1, f) != 1) {
+    fprintf(stderr, "Failed to read input\n");
+    exit(1);
+  }
 
   /* Assuming `buffer` contains `length` bytes of input data */
   struct cbor_load_result result;

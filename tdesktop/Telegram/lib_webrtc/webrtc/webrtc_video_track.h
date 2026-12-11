@@ -10,6 +10,8 @@
 #include <QtCore/QSize>
 #include <QtGui/QImage>
 
+struct AVFrame;
+
 namespace rtc {
 template <typename VideoFrameT>
 class VideoSinkInterface;
@@ -119,5 +121,10 @@ private:
 	crl::time _inactiveFrom = 0;
 	rpl::variable<VideoState> _state;
 };
+
+void PushFrame(
+	const std::shared_ptr<SinkInterface> &sink,
+	not_null<const AVFrame*> frame,
+	int rotation);
 
 } // namespace Webrtc

@@ -13,14 +13,19 @@
 #include <QObject>
 #include <QTest>
 #include <QTextStream>
-#ifndef Q_OS_WIN
+
+using namespace Qt::Literals;
+
 void initLocale()
 {
+#ifndef Q_OS_WIN
     qputenv("LC_ALL", "en_US.utf-8");
+#else
+    QLocale::setDefault(QLocale(u"en_US"_s));
+#endif
 }
 
 Q_CONSTRUCTOR_FUNCTION(initLocale)
-#endif
 
 class KAboutDataTest : public QObject
 {
@@ -31,9 +36,6 @@ private Q_SLOTS:
     void testLongFormConstructor();
     void testShortFormConstructor();
     void testSetAddLicense();
-#if KCOREADDONS_ENABLE_DEPRECATED_SINCE(5, 2)
-    void testSetProgramIconName();
-#endif
     void testSetDesktopFileName();
     void testCopying();
 
@@ -43,13 +45,13 @@ private Q_SLOTS:
     void testLicenseOrLater();
 
     void testProductName();
+    void testAppStream();
+    void testAppStreamLocalized();
+    void testAppStreamKeepsApplicationData();
 };
 
 static const char AppName[] = "app";
 static const char ProgramName[] = "ProgramName";
-#if KCOREADDONS_ENABLE_DEPRECATED_SINCE(5, 2)
-static const char ProgramIconName[] = "program-icon";
-#endif
 static const char Version[] = "Version";
 static const char ShortDescription[] = "ShortDescription";
 static const char CopyrightStatement[] = "CopyrightStatement";
@@ -73,9 +75,6 @@ void KAboutDataTest::testLongFormConstructorWithDefaults()
     QCOMPARE(aboutData.componentName(), QString::fromLatin1(AppName));
     QCOMPARE(aboutData.productName(), QString::fromLatin1(AppName));
     QCOMPARE(aboutData.displayName(), QLatin1String(ProgramName));
-#if KCOREADDONS_ENABLE_DEPRECATED_SINCE(5, 2)
-    QCOMPARE(aboutData.programIconName(), QString::fromLatin1(AppName));
-#endif
     QCOMPARE(aboutData.programLogo(), QVariant());
     QCOMPARE(aboutData.organizationDomain(), QString::fromLatin1("kde.org"));
     QCOMPARE(aboutData.version(), QString::fromLatin1(Version));
@@ -121,9 +120,6 @@ void KAboutDataTest::testLongFormConstructor()
     QCOMPARE(aboutData.componentName(), QLatin1String(AppName));
     QCOMPARE(aboutData.productName(), QLatin1String(AppName));
     QCOMPARE(aboutData.displayName(), QLatin1String(ProgramName));
-#if KCOREADDONS_ENABLE_DEPRECATED_SINCE(5, 2)
-    QCOMPARE(aboutData.programIconName(), QLatin1String(AppName));
-#endif
     QCOMPARE(aboutData.programLogo(), QVariant());
     QCOMPARE(aboutData.organizationDomain(), QString::fromLatin1(OrganizationDomain));
     QCOMPARE(aboutData.version(), QString::fromLatin1(Version));
@@ -153,6 +149,15 @@ void KAboutDataTest::testLongFormConstructor()
     QCOMPARE(aboutData.internalBugAddress(), BugsEmailAddress);
     QCOMPARE(aboutData.internalProductName(), nullptr);
 
+    aboutData.addAuthor(QStringLiteral("John"),
+                        QStringLiteral("Stuff"),
+                        QStringLiteral("john@john.com"),
+                        QStringLiteral("john.com"),
+                        QStringLiteral("ocsjohn"));
+    QCOMPARE(aboutData.authors().length(), 1);
+    QCOMPARE(aboutData.credits().length(), 0);
+    QCOMPARE(aboutData.authors().at(0).avatarUrl(), QUrl(QStringLiteral("https://store.kde.org/avatar/ocsjohn")));
+
     // We support http and https protocols on the homepage address, ensure they
     // give the same org. domain and desktop file name.
     KAboutData aboutDataSecure(QString::fromLatin1(AppName),
@@ -177,9 +182,6 @@ void KAboutDataTest::testShortFormConstructor()
     QCOMPARE(aboutData.componentName(), QString::fromLatin1(AppName));
     QCOMPARE(aboutData.productName(), QString::fromLatin1(AppName));
     QCOMPARE(aboutData.displayName(), QLatin1String(ProgramName));
-#if KCOREADDONS_ENABLE_DEPRECATED_SINCE(5, 2)
-    QCOMPARE(aboutData.programIconName(), QString::fromLatin1(AppName));
-#endif
     QCOMPARE(aboutData.programLogo(), QVariant());
     QCOMPARE(aboutData.organizationDomain(), QString::fromLatin1("kde.org"));
     QCOMPARE(aboutData.version(), QString::fromLatin1(Version));
@@ -239,13 +241,10 @@ void KAboutDataTest::testSetAddLicense()
 {
     // prepare a file with a license text
     QFile licenseFile(QString::fromLatin1(LicenseFileName));
-    licenseFile.open(QIODevice::WriteOnly);
+    QVERIFY(licenseFile.open(QIODevice::WriteOnly));
     QTextStream licenseFileStream(&licenseFile);
     licenseFileStream << LicenseFileText;
     licenseFile.close();
-
-    const QString copyrightStatement = QLatin1String(CopyrightStatement);
-    const QString lineFeed = QString::fromLatin1("\n\n");
 
     KAboutData aboutData(QString::fromLatin1(AppName),
                          QLatin1String(ProgramName),
@@ -306,33 +305,8 @@ void KAboutDataTest::testSetAddLicense()
     QCOMPARE(aboutData.licenses().at(2).text(), QLatin1String(LicenseText));
     QCOMPARE(aboutData.licenses().at(3).name(KAboutLicense::ShortName), QString::fromLatin1("Custom"));
     QCOMPARE(aboutData.licenses().at(3).name(KAboutLicense::FullName), QString::fromLatin1("Custom"));
-    QCOMPARE(aboutData.licenses().at(3).text(), QString(copyrightStatement + lineFeed + QLatin1String(LicenseFileText)));
+    QCOMPARE(aboutData.licenses().at(3).text(), QLatin1String(LicenseFileText));
 }
-
-#if KCOREADDONS_ENABLE_DEPRECATED_SINCE(5, 2)
-void KAboutDataTest::testSetProgramIconName()
-{
-    const QString programIconName(QString::fromLatin1(ProgramIconName));
-
-    KAboutData aboutData(QString::fromLatin1(AppName),
-                         QLatin1String(ProgramName),
-                         QString::fromLatin1(Version),
-                         QLatin1String(ShortDescription),
-                         KAboutLicense::Unknown,
-                         QLatin1String(CopyrightStatement),
-                         QLatin1String(Text),
-                         QString::fromLatin1(HomePageAddress),
-                         QString::fromLatin1(BugsEmailAddress));
-
-    // Deprecated, still want to test this though. Silence GCC warnings.
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-    // set different iconname
-    aboutData.setProgramIconName(programIconName);
-#pragma GCC diagnostic pop
-    QCOMPARE(aboutData.programIconName(), programIconName);
-}
-#endif
 
 void KAboutDataTest::testCopying()
 {
@@ -398,7 +372,7 @@ void KAboutDataTest::testLicenseSPDXID()
                              QLatin1String(ShortDescription),
                              KAboutLicense::GPL_V2);
         aboutData.setLicense(KAboutLicense::LicenseKey(i));
-        QVERIFY(aboutData.licenses().count() == 1);
+        QCOMPARE(aboutData.licenses().count(), 1);
         const auto license = aboutData.licenses().constFirst();
         auto licenseFromKeyword = KAboutLicense::byKeyword(license.spdx());
 
@@ -438,6 +412,77 @@ void KAboutDataTest::testProductName()
     aboutData.setProductName("frameworks-kcoreaddons/aboutdata");
     QCOMPARE(aboutData.productName(), QString::fromLatin1("frameworks-kcoreaddons/aboutdata"));
     QCOMPARE(aboutData.internalProductName(), "frameworks-kcoreaddons/aboutdata");
+}
+
+void KAboutDataTest::testAppStream()
+{
+    auto aboutData = KAboutData::fromAppStreamFile(QFINDTESTDATA("data/org.kde.coreaddons.test-app.xml"_L1));
+    QCOMPARE(aboutData.organizationDomain(), "kde.org"_L1);
+    QCOMPARE(aboutData.licenses().size(), 1);
+    QCOMPARE(aboutData.licenses()[0].key(), KAboutLicense::LGPL_V2);
+    QCOMPARE(aboutData.licenses()[0].name(), "LGPL v2"_L1);
+    QCOMPARE(aboutData.licenses()[0].spdx(), "LGPL-2.0+"_L1);
+    QCOMPARE(aboutData.homepage(), "https://apps.kde.org/coreaddons-test-app"_L1);
+    QCOMPARE(aboutData.url(KAboutData::Homepage), "https://apps.kde.org/coreaddons-test-app"_L1);
+    QCOMPARE(aboutData.url(KAboutData::VCSBrowser), "https://invent.kde.org/frameworks/kcoreaddons"_L1);
+    QCOMPARE(aboutData.url(KAboutData::XKDEMatrixRoom), "#frameworks-devel:kde.org"_L1);
+    QCOMPARE(aboutData.bugAddress(), "https://bugs.kde.org/enter_bug.cgi?format=guided&product=frameworks-coreaddons"_L1);
+    QCOMPARE(aboutData.displayName(), "Test App (untranslated)"_L1);
+    QCOMPARE(aboutData.shortDescription(), "Test App Description (untranslated)"_L1);
+    QCOMPARE(aboutData.componentName(), "coreaddons-test-app"_L1);
+
+    QCOMPARE(aboutData.releases().size(), 2);
+    QCOMPARE(aboutData.releases()[0].version(), "25.12.1"_L1);
+    QCOMPARE(aboutData.releases()[0].date(), QDate(2026, 1, 8));
+    QCOMPARE(aboutData.releases()[0].description(), "<ul><li>Patch release change 1.</li><li>Patch release change 2 &amp; 3.</li></ul>"_L1);
+    QCOMPARE(aboutData.releases()[0].untranslatedDescription(), "<ul><li>Patch release change 1.</li><li>Patch release change 2 &amp; 3.</li></ul>"_L1);
+    QVERIFY(aboutData.releases()[0].url().isEmpty());
+    QCOMPARE(aboutData.releases()[1].version(), "25.12.0"_L1);
+    QCOMPARE(aboutData.releases()[1].date(), QDate(2025, 12, 11));
+    QCOMPARE(aboutData.releases()[1].url(), QUrl("https://kde.org/announcements/gear/25.12.0/"_L1));
+    QCOMPARE(
+        aboutData.releases()[1].description(),
+        "<p>&quot;Cool&quot; (untranslated) Features:</p><ul><li><em>Important</em> untranslated feature release change 1.</li><li>Not so <em>important</em> untranslated feature release change 2.</li><li>Feature release change 3.</li></ul>"_L1);
+    QCOMPARE(
+        aboutData.releases()[1].untranslatedDescription(),
+        "<p>&quot;Cool&quot; (untranslated) Features:</p><ul><li><em>Important</em> untranslated feature release change 1.</li><li>Not so <em>important</em> untranslated feature release change 2.</li><li>Feature release change 3.</li></ul>"_L1);
+}
+
+void KAboutDataTest::testAppStreamLocalized()
+{
+    QLocale::setDefault(QLocale(u"de_DE.utf-8"_s));
+    auto aboutData = KAboutData::fromAppStreamFile(QFINDTESTDATA("data/org.kde.coreaddons.test-app.xml"_L1));
+    QCOMPARE(aboutData.displayName(), "Test App (German)"_L1);
+    QCOMPARE(aboutData.shortDescription(), "Test App Description (German)"_L1);
+
+    QCOMPARE(aboutData.releases().size(), 2);
+    QCOMPARE(aboutData.releases()[0].version(), "25.12.1"_L1);
+    QCOMPARE(aboutData.releases()[0].date(), QDate(2026, 1, 8));
+    QCOMPARE(aboutData.releases()[0].description(), "<ul><li>Patch release change 1.</li><li>Patch release change 2 &amp; 3.</li></ul>"_L1);
+    QCOMPARE(aboutData.releases()[0].untranslatedDescription(), "<ul><li>Patch release change 1.</li><li>Patch release change 2 &amp; 3.</li></ul>"_L1);
+    QVERIFY(aboutData.releases()[0].url().isEmpty());
+    QCOMPARE(aboutData.releases()[1].version(), "25.12.0"_L1);
+    QCOMPARE(aboutData.releases()[1].date(), QDate(2025, 12, 11));
+    QCOMPARE(aboutData.releases()[1].url(), QUrl("https://kde.org/announcements/gear/25.12.0/"_L1));
+    QCOMPARE(
+        aboutData.releases()[1].description(),
+        "<p>&quot;Cool&quot; (German) Features:</p><ul><li><em>Important</em> German feature release change 1.</li><li>Not so <em>important</em> German feature release change 2.</li><li>Feature release change 3.</li></ul>"_L1);
+    QCOMPARE(
+        aboutData.releases()[1].untranslatedDescription(),
+        "<p>&quot;Cool&quot; (untranslated) Features:</p><ul><li><em>Important</em> untranslated feature release change 1.</li><li>Not so <em>important</em> untranslated feature release change 2.</li><li>Feature release change 3.</li></ul>"_L1);
+}
+
+// Reading AppStream data must not modify the application data, in particular not its
+// component name, which QCoreApplication::applicationName() is kept in sync with.
+void KAboutDataTest::testAppStreamKeepsApplicationData()
+{
+    KAboutData::setApplicationData(KAboutData(u"myapp"_s, u"My App"_s));
+    QCOMPARE(QCoreApplication::applicationName(), "myapp"_L1);
+
+    std::ignore = KAboutData::fromAppStreamFile(QFINDTESTDATA("data/org.kde.coreaddons.test-app.xml"_L1));
+
+    QCOMPARE(KAboutData::applicationData().componentName(), "myapp"_L1);
+    QCOMPARE(QCoreApplication::applicationName(), "myapp"_L1);
 }
 
 QTEST_MAIN(KAboutDataTest)

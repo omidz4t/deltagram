@@ -113,6 +113,7 @@ constexpr BuiltInSpec kBuiltInPacks[] = {
 	const auto appDir = QCoreApplication::applicationDirPath();
 	const QStringList candidates = {
 		appDir + u"/built-in-stickers"_q,
+		appDir + u"/../built-in-stickers"_q,
 		appDir + u"/../Resources/built-in-stickers"_q,
 		appDir + u"/../share/deltagram/built-in-stickers"_q,
 		QDir::currentPath() + u"/assets/built-in-stickers"_q,
@@ -492,7 +493,7 @@ public:
 
 protected:
 	void paintEvent(QPaintEvent *) override {
-		Painter p(this);
+		QPainter p(this);
 		p.fillRect(rect(), st().categoriesBg);
 		auto hq = PainterHighQualityEnabler(p);
 
@@ -1187,7 +1188,7 @@ void StickerPickerWidget::resizeEvent(QResizeEvent *e) {
 }
 
 void StickerPickerWidget::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	QPainter p(this);
 	const auto clip = e->rect();
 	p.fillRect(clip, st().bg);
 	auto hq = PainterHighQualityEnabler(p);
@@ -1487,7 +1488,7 @@ public:
 
 protected:
 	void paintEvent(QPaintEvent *) override {
-		Painter p(this);
+		QPainter p(this);
 		p.setRenderHint(QPainter::Antialiasing, true);
 		p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 		const auto avail = rect().marginsRemoved(style::margins(8, 8, 8, 8));

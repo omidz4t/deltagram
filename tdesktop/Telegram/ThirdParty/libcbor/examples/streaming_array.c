@@ -1,10 +1,9 @@
 /*
- * Copyright (c) 2014-2020 Pavel Kalvoda <me@pavelkalvoda.com>
- *
- * libcbor is free software; you can redistribute it and/or modify
- * it under the terms of the MIT license. See LICENSE for details.
+ * SPDX-FileCopyrightText: 2014-2026 Pavel Kalvoda <me@pavelkalvoda.com>
+ * SPDX-License-Identifier: MIT
  */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include "cbor.h"
 
@@ -30,7 +29,8 @@ void flush(size_t bytes) {
  */
 int main(int argc, char* argv[]) {
   if (argc != 2) usage();
-  long n = strtol(argv[1], NULL, 10);
+  size_t n;
+  if (sscanf(argv[1], "%zu", &n) != 1) usage();
   out = freopen(NULL, "wb", stdout);
   if (!out) exit(1);
 

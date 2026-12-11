@@ -17,15 +17,16 @@
 #include <QCoreApplication>
 #include <QFile>
 
-#include <array>
-
 struct FsInfo {
     KFileSystemType::Type type = KFileSystemType::Unknown;
     const char *name = nullptr;
 };
 
-static const std::array<FsInfo, 19> s_fsMap = {{
+#ifndef Q_OS_WIN
+// clang-format off
+static constexpr FsInfo s_fsMap[] = {
     {KFileSystemType::Nfs, "nfs"},
+    {KFileSystemType::Nfs, "nfs4"},
     {KFileSystemType::Smb, "smb"},
     {KFileSystemType::Fat, "fat"},
     {KFileSystemType::Ramfs, "ramfs"},
@@ -43,15 +44,16 @@ static const std::array<FsInfo, 19> s_fsMap = {{
     {KFileSystemType::Fat, "vfat"},
     {KFileSystemType::Fat, "msdos"},
     {KFileSystemType::Fuse, "fuseblk"},
-}};
+    {KFileSystemType::Nfs, "afs"}, // bug 375623, another remote file system
+};
+// clang-format on
 
-#ifndef Q_OS_WIN
 inline KFileSystemType::Type kde_typeFromName(const QLatin1String name)
 {
-    auto it = std::find_if(s_fsMap.cbegin(), s_fsMap.cend(), [name](const auto &fsInfo) {
+    auto it = std::find_if(std::begin(s_fsMap), std::end(s_fsMap), [name](const auto &fsInfo) {
         return QLatin1String(fsInfo.name) == name;
     });
-    return it != s_fsMap.cend() ? it->type : KFileSystemType::Other;
+    return it != std::end(s_fsMap) ? it->type : KFileSystemType::Other;
 }
 
 inline KFileSystemType::Type kde_typeFromName(const char *c)
@@ -72,40 +74,42 @@ KFileSystemType::Type determineFileSystemTypeImpl(const QByteArray &path)
     return kde_typeFromName(buf.f_fstypename);
 }
 
-#elif defined(Q_OS_LINUX) || defined(Q_OS_HURD)
+#elif defined(Q_OS_LINUX)
 #include <sys/statfs.h>
 
-#ifdef Q_OS_LINUX
 #include <linux/magic.h> // A lot of the filesystem superblock MAGIC numbers
 #include <sys/stat.h>
-#endif
 
-// From /usr/src/linux-5.13.2-1-vanilla/fs/ntfs/ntfs.h
+// Add known missig magics
+// Can use https://github.com/systemd/systemd/blob/main/src/basic/missing_magic.h
+// as reference
+
+// From linux/fs/ntfs/ntfs.h
 #ifndef NTFS_SB_MAGIC
 #define NTFS_SB_MAGIC 0x5346544e
 #endif
 
-// From /ntfs3/blob/master/super.c#L945
+// From linux/fs/ntfs3/super.c
 #ifndef NTFS3_MAGIC
 #define NTFS3_MAGIC 0x7366746E
 #endif
 
-// From /usr/src/linux-5.13.2-1-vanilla/fs/exfat/exfat_fs.h
+// From linux/fs/exfat/exfat_fs.h
 #ifndef EXFAT_SUPER_MAGIC
 #define EXFAT_SUPER_MAGIC 0x2011BAB0UL
 #endif
 
-// From /usr/src/linux-5.13.2-1-vanilla/fs/cifs/smb2glob.h
+// From linux/fs/cifs/smb2glob.h
 #ifndef SMB2_MAGIC_NUMBER
 #define SMB2_MAGIC_NUMBER 0xFE534D42
 #endif
 
-// From /usr/src/linux-5.13.2-1-vanilla/fs/cifs/cifsglob.h
+// From linux/fs/cifs/cifsglob.h
 #ifndef CIFS_MAGIC_NUMBER
 #define CIFS_MAGIC_NUMBER 0xFF534D42
 #endif
 
-// From /usr/src/linux-5.13.2-1-vanilla/fs/fuse/inode.c
+// From linux/fs/fuse/inode.c
 #ifndef FUSE_SUPER_MAGIC
 #define FUSE_SUPER_MAGIC 0x65735546
 #endif
@@ -114,7 +118,6 @@ KFileSystemType::Type determineFileSystemTypeImpl(const QByteArray &path)
 #define AUTOFSNG_SUPER_MAGIC 0x7d92b1a0
 #endif
 
-#ifdef Q_OS_HURD
 #ifndef NFS_SUPER_MAGIC
 #define NFS_SUPER_MAGIC 0x00006969
 #endif
@@ -129,7 +132,6 @@ KFileSystemType::Type determineFileSystemTypeImpl(const QByteArray &path)
 #endif
 #ifndef RAMFS_MAGIC
 #define RAMFS_MAGIC 0x858458F6
-#endif
 #endif
 
 KFileSystemType::Type probeFuseBlkType(const QByteArray &path)
@@ -154,7 +156,9 @@ KFileSystemType::Type probeFuseBlkType(const QByteArray &path)
     // 'b' for block devices
     auto devPtr = UDevicePtr(udev_device_new_from_devnum(udevP.get(), 'b', buf.st_dev), udev_device_unref);
     if (!devPtr) {
-        return Fuse;
+        // No block device, so a program is serving these files, and it can be serving them from
+        // anywhere, this machine or another one.
+        return FuseNoDev;
     }
 
     const QLatin1String fsType(udev_device_get_property_value(devPtr.get(), "ID_FS_TYPE"));
@@ -164,6 +168,10 @@ KFileSystemType::Type probeFuseBlkType(const QByteArray &path)
     return Fuse;
 }
 
+#if HAVE_LIB_MOUNT
+#include <libmount/libmount.h>
+#endif
+
 // Reverse-engineering without C++ code:
 // strace stat -f /mnt 2>&1|grep statfs|grep mnt, and look for f_type
 //
@@ -171,6 +179,36 @@ KFileSystemType::Type probeFuseBlkType(const QByteArray &path)
 
 static KFileSystemType::Type determineFileSystemTypeImpl(const QByteArray &path)
 {
+#if HAVE_LIB_MOUNT
+    using LibmntTable = std::unique_ptr<struct libmnt_table, decltype(&mnt_free_table)>;
+    if (auto table = LibmntTable(mnt_new_table(), mnt_free_table)) {
+        QLatin1String fstype;
+        if (mnt_table_parse_mtab(table.get(), nullptr) == 0) {
+            struct libmnt_fs *fs = mnt_table_find_mountpoint(table.get(), path.constData(), MNT_ITER_BACKWARD);
+            if (fs) {
+                fstype = QLatin1String(mnt_fs_get_fstype(fs));
+            }
+        }
+
+        if (!fstype.isEmpty()) {
+            if (fstype == QLatin1String("fuseblk")) {
+                return probeFuseBlkType(path);
+            }
+            const KFileSystemType::Type type = kde_typeFromName(fstype);
+            // The kernel names a fuse mount after the program serving it, so the name reads
+            // fuse.sshfs, fuse.rclone, fuse.gvfsd-fuse and so on, one per backing store, and
+            // plain fuse when the program named no subtype. The table above cannot list them
+            // all, and the name of any of them already says nodev, which is the whole of what
+            // the block device lookup would have found out.
+            const bool isFuseName = fstype == QLatin1String("fuse") || fstype.startsWith(QLatin1String("fuse."));
+            if (type == KFileSystemType::Other && isFuseName) {
+                return KFileSystemType::FuseNoDev;
+            }
+            return type;
+        }
+    }
+#endif
+
     struct statfs buf;
     if (statfs(path.constData(), &buf) != 0) {
         return KFileSystemType::Unknown;
@@ -217,10 +255,35 @@ KFileSystemType::Type determineFileSystemTypeImpl(const QByteArray &path)
     return kde_typeFromName(buf.f_basetype);
 #endif
 }
+
+#elif defined(Q_OS_HURD)
+#include <sys/statfs.h>
+#include <hurd/hurd_types.h>
+
+static KFileSystemType::Type determineFileSystemTypeImpl(const QByteArray &path)
+{
+    struct statfs buf;
+    if (statfs(path.constData(), &buf) != 0) {
+        return KFileSystemType::Unknown;
+    }
+
+    switch (buf.f_type) {
+    case FSTYPE_NFS:
+    case FSTYPE_AFS:
+        return KFileSystemType::Nfs;
+    case FSTYPE_MSLOSS:
+        return KFileSystemType::Fat;
+    case FSTYPE_MEMFS:
+        return KFileSystemType::Ramfs;
+    default:
+        return KFileSystemType::Other;
+    }
+}
 #endif
 #else
 KFileSystemType::Type determineFileSystemTypeImpl(const QByteArray &path)
 {
+    Q_UNUSED(path);
     return KFileSystemType::Unknown;
 }
 #endif
@@ -254,6 +317,7 @@ QString KFileSystemType::fileSystemName(KFileSystemType::Type type)
     case KFileSystemType::Exfat:
         return QCoreApplication::translate("KFileSystemType", "ExFAT");
     case KFileSystemType::Fuse:
+    case KFileSystemType::FuseNoDev:
         return QCoreApplication::translate("KFileSystemType", "FUSE");
     case KFileSystemType::Unknown:
         return QCoreApplication::translate("KFileSystemType", "Unknown");

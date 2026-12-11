@@ -2,7 +2,7 @@
     This file is part of the KDE project
     SPDX-FileCopyrightText: 2019 David Hallas <david@davidhallas.dk>
 
-    SPDX-License-Identifier: LGPL-2.0-only
+    SPDX-License-Identifier: LGPL-2.1-or-later
 */
 
 #include "klistopenfilesjobtest_unix.h"
@@ -113,7 +113,7 @@ void KListOpenFilesJobTest::testNonExistingDir()
     QVERIFY(job->processInfoList().empty());
 }
 
-/**
+/*!
  * @brief Helper class to temporarily set an environment variable and reset it on destruction
  */
 class ScopedEnvVariable

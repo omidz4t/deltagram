@@ -43,6 +43,7 @@
 #include "group/GroupJoinPayloadInternal.h"
 
 #include "third-party/json11.hpp"
+#include <mutex>
 
 #include <algorithm>
 #include <cmath>

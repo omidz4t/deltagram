@@ -46,7 +46,7 @@ QString KFormat::formatValue(double value, const QString &unit, int precision, K
     return d->formatValue(value, KFormat::Unit::Other, unit, precision, prefix, MetricBinaryDialect);
 }
 
-// TODO KF6 Merge both methods
+// TODO KF7 Merge both methods
 QString KFormat::formatValue(double value, const QString &unit, int precision, KFormat::UnitPrefix prefix, KFormat::BinaryUnitDialect dialect) const
 {
     return d->formatValue(value, KFormat::Unit::Other, unit, precision, prefix, dialect);
@@ -75,6 +75,21 @@ QString KFormat::formatRelativeDate(const QDate &date, QLocale::FormatType forma
 QString KFormat::formatRelativeDateTime(const QDateTime &dateTime, QLocale::FormatType format) const
 {
     return d->formatRelativeDateTime(dateTime, format);
+}
+
+QString KFormat::formatTime(const QDateTime &dateTime, QLocale::FormatType format, TimeFormatOptions options) const
+{
+    return d->formatTime(dateTime, format, options);
+}
+
+QString KFormat::formatDateTime(const QDateTime &dateTime, QLocale::FormatType format, TimeFormatOptions options) const
+{
+    return d->formatDateTime(dateTime, format, options);
+}
+
+QString KFormat::formatDistance(double distance, KFormat::DistanceFormatOptions options) const
+{
+    return d->formatDistance(distance, options);
 }
 
 #include "moc_kformat.cpp"

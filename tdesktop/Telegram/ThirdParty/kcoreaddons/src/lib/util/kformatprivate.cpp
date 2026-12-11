@@ -13,17 +13,21 @@
 #include "kformatprivate_p.h"
 
 #include <QDateTime>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QTimeZone>
 
+#include <limits>
 #include <math.h>
+
+using namespace Qt::Literals;
 
 KFormatPrivate::KFormatPrivate(const QLocale &locale)
     : m_locale(locale)
 {
 }
 
-KFormatPrivate::~KFormatPrivate()
-{
-}
+KFormatPrivate::~KFormatPrivate() = default;
 
 constexpr double bpow(int exp)
 {
@@ -165,8 +169,12 @@ QString KFormatPrivate::formatValue(double value,
 QString KFormatPrivate::formatByteSize(double size, int precision, KFormat::BinaryUnitDialect dialect, KFormat::BinarySizeUnits units) const
 {
     // Current KDE default is IECBinaryDialect
+    const auto fallbackDialect = KFormat::IECBinaryDialect;
+
     if (dialect <= KFormat::DefaultBinaryDialect || dialect > KFormat::LastBinaryDialect) {
-        dialect = KFormat::IECBinaryDialect;
+        const auto kdeglobals = QStandardPaths::locate(QStandardPaths::GenericConfigLocation, QStringLiteral("kdeglobals"));
+        QSettings settings(kdeglobals, QSettings::IniFormat);
+        dialect = static_cast<KFormat::BinaryUnitDialect>(settings.value("Locale/BinaryUnitDialect", fallbackDialect).toInt());
     }
 
     // Current KDE default is to auto-adjust so the size falls in the range 0 to 1000/1024
@@ -302,13 +310,52 @@ QString KFormatPrivate::formatByteSize(double size, int precision, KFormat::Bina
     return numString;
 }
 
-enum TimeConstants {
-    MSecsInDay = 86400000,
-    MSecsInHour = 3600000,
-    MSecsInMinute = 60000,
-    MSecsInSecond = 1000,
+constexpr quint64 MSecsInYear = (quint64)1000 * 60 * 60 * 24 * 365; // approximation of a year
+constexpr quint64 MSecsInDay = 1000 * 60 * 60 * 24;
+constexpr quint64 MSecsInHour = 3600000;
+constexpr quint64 MSecsInMinute = 60000;
+constexpr quint64 MSecsInSecond = 1000;
+
+enum DurationUnits {
+    Years = 0,
+    Days,
+    Hours,
+    Minutes,
+    Seconds,
 };
 
+static QString formatSingleAbbreviatedDuration(DurationUnits units, int n)
+{
+    switch (units) {
+    case Years:
+        //: @item:intext abbreviated amount of years
+        //~ singular %n yr
+        //~ plural %n yr
+        return KFormatPrivate::tr("%n yr", nullptr, n);
+    case Days:
+        //: @item:intext abbreviated amount of days
+        //~ singular %n d
+        //~ plural %n d
+        return KFormatPrivate::tr("%n d", nullptr, n);
+    case Hours:
+        //: @item:intext abbreviated amount of hours
+        //~ singular %n hr
+        //~ plural %n hr
+        return KFormatPrivate::tr("%n hr", nullptr, n);
+    case Minutes:
+        //: @item:intext abbreviated amount of minutes
+        //~ singular %n min
+        //~ plural %n min
+        return KFormatPrivate::tr("%n min", nullptr, n);
+    case Seconds:
+        //: @item:intext abbreviated amount of seconds
+        //~ singular %n sec
+        //~ plural %n sec
+        return KFormatPrivate::tr("%n sec", nullptr, n);
+    }
+    Q_ASSERT(false);
+    return QString();
+}
 QString KFormatPrivate::formatDuration(quint64 msecs, KFormat::DurationFormatOptions options) const
 {
     quint64 ms = msecs;
@@ -320,14 +367,14 @@ QString KFormatPrivate::formatDuration(quint64 msecs, KFormat::DurationFormatOpt
         ms = qRound64(ms / (qreal)MSecsInSecond) * MSecsInSecond;
     }
 
-    int hours = ms / MSecsInHour;
-    ms = ms % MSecsInHour;
-    int minutes = ms / MSecsInMinute;
-    ms = ms % MSecsInMinute;
-    int seconds = ms / MSecsInSecond;
-    ms = ms % MSecsInSecond;
-
     if ((options & KFormat::InitialDuration) == KFormat::InitialDuration) {
+        int hours = ms / MSecsInHour;
+        ms = ms % MSecsInHour;
+        int minutes = ms / MSecsInMinute;
+        ms = ms % MSecsInMinute;
+        int seconds = ms / MSecsInSecond;
+        ms = ms % MSecsInSecond;
+
         if ((options & KFormat::FoldHours) == KFormat::FoldHours && (options & KFormat::ShowMilliseconds) == KFormat::ShowMilliseconds) {
             //: @item:intext Duration format minutes, seconds and milliseconds
             return tr("%1m%2.%3s").arg(hours * 60 + minutes, 1, 10, QLatin1Char('0')).arg(seconds, 2, 10, QLatin1Char('0')).arg(ms, 3, 10, QLatin1Char('0'));
@@ -344,52 +391,106 @@ QString KFormatPrivate::formatDuration(quint64 msecs, KFormat::DurationFormatOpt
                 .arg(minutes, 2, 10, QLatin1Char('0'))
                 .arg(seconds, 2, 10, QLatin1Char('0'))
                 .arg(ms, 3, 10, QLatin1Char('0'));
-        } else { // Default
-            //: @item:intext Duration format hours, minutes, seconds
-            return tr("%1h%2m%3s").arg(hours, 1, 10, QLatin1Char('0')).arg(minutes, 2, 10, QLatin1Char('0')).arg(seconds, 2, 10, QLatin1Char('0'));
         }
 
-    } else {
-        if ((options & KFormat::FoldHours) == KFormat::FoldHours && (options & KFormat::ShowMilliseconds) == KFormat::ShowMilliseconds) {
-            //: @item:intext Duration format minutes, seconds and milliseconds
-            return tr("%1:%2.%3").arg(hours * 60 + minutes, 1, 10, QLatin1Char('0')).arg(seconds, 2, 10, QLatin1Char('0')).arg(ms, 3, 10, QLatin1Char('0'));
-        } else if ((options & KFormat::FoldHours) == KFormat::FoldHours) {
-            //: @item:intext Duration format minutes and seconds
-            return tr("%1:%2").arg(hours * 60 + minutes, 1, 10, QLatin1Char('0')).arg(seconds, 2, 10, QLatin1Char('0'));
-        } else if ((options & KFormat::HideSeconds) == KFormat::HideSeconds) {
-            //: @item:intext Duration format hours and minutes
-            return tr("%1:%2").arg(hours, 1, 10, QLatin1Char('0')).arg(minutes, 2, 10, QLatin1Char('0'));
-        } else if ((options & KFormat::ShowMilliseconds) == KFormat::ShowMilliseconds) {
-            //: @item:intext Duration format hours, minutes, seconds, milliseconds
-            return tr("%1:%2:%3.%4")
-                .arg(hours, 1, 10, QLatin1Char('0'))
-                .arg(minutes, 2, 10, QLatin1Char('0'))
-                .arg(seconds, 2, 10, QLatin1Char('0'))
-                .arg(ms, 3, 10, QLatin1Char('0'));
-        } else { // Default
-            //: @item:intext Duration format hours, minutes, seconds
-            return tr("%1:%2:%3").arg(hours, 1, 10, QLatin1Char('0')).arg(minutes, 2, 10, QLatin1Char('0')).arg(seconds, 2, 10, QLatin1Char('0'));
-        }
+        //: @item:intext Duration format hours, minutes, seconds
+        return tr("%1h%2m%3s").arg(hours, 1, 10, QLatin1Char('0')).arg(minutes, 2, 10, QLatin1Char('0')).arg(seconds, 2, 10, QLatin1Char('0'));
     }
 
-    Q_UNREACHABLE();
-    return QString();
+    int days = 0;
+    int years = 0;
+    if (options & KFormat::AbbreviatedDuration) {
+        years = ms / MSecsInYear;
+        ms = ms % MSecsInYear;
+        days = ms / MSecsInDay;
+        ms = ms % MSecsInDay;
+    }
+    int hours = ms / MSecsInHour;
+    ms = ms % MSecsInHour;
+    int minutes = ms / MSecsInMinute;
+    ms = ms % MSecsInMinute;
+    int seconds = ms / MSecsInSecond;
+    ms = ms % MSecsInSecond;
+
+    if (options & KFormat::AbbreviatedDuration) {
+        if (options & KFormat::FoldHours) {
+            minutes += 60 * hours + 60 * 24 * days + 365 * 60 * 24 * years;
+            hours = 0;
+            days = 0;
+            years = 0;
+        }
+
+        if (days == 0 && hours == 0 && minutes == 0) {
+            return (options & KFormat::HideSeconds) ? formatSingleAbbreviatedDuration(Minutes, minutes) : formatSingleAbbreviatedDuration(Seconds, seconds);
+        }
+
+        if (years != 0) {
+            if (days == 0) {
+                return formatSingleAbbreviatedDuration(Years, years);
+            }
+
+            //: @item:intext abbreviated amount of years and abbreviated amount of days
+            return tr("%1 %2").arg(formatSingleAbbreviatedDuration(Years, years), formatSingleAbbreviatedDuration(Days, days));
+        }
+
+        if (days != 0) {
+            if (hours == 0) {
+                return formatSingleAbbreviatedDuration(Days, days);
+            }
+
+            //: @item:intext abbreviated amount of days and abbreviated amount of hours
+            return tr("%1 %2").arg(formatSingleAbbreviatedDuration(Days, days), formatSingleAbbreviatedDuration(Hours, hours));
+        }
+
+        if (hours != 0) {
+            //: @item:intext abbreviated amount of hours and abbreviated amount of minutes
+            return tr("%1 %2").arg(formatSingleAbbreviatedDuration(Hours, hours), formatSingleAbbreviatedDuration(Minutes, minutes));
+        }
+
+        if (options & KFormat::HideSeconds) {
+            return formatSingleAbbreviatedDuration(Minutes, minutes);
+        }
+
+        //: @item:intext abbreviated amount of minutes and abbreviated amount of seconds
+        return tr("%1 %2").arg(formatSingleAbbreviatedDuration(Minutes, minutes), formatSingleAbbreviatedDuration(Seconds, seconds));
+    }
+
+    if ((options & KFormat::FoldHours) == KFormat::FoldHours && (options & KFormat::ShowMilliseconds) == KFormat::ShowMilliseconds) {
+        //: @item:intext Duration format minutes, seconds and milliseconds
+        return tr("%1:%2.%3").arg(hours * 60 + minutes, 1, 10, QLatin1Char('0')).arg(seconds, 2, 10, QLatin1Char('0')).arg(ms, 3, 10, QLatin1Char('0'));
+    } else if ((options & KFormat::FoldHours) == KFormat::FoldHours) {
+        //: @item:intext Duration format minutes and seconds
+        return tr("%1:%2").arg(hours * 60 + minutes, 1, 10, QLatin1Char('0')).arg(seconds, 2, 10, QLatin1Char('0'));
+    } else if ((options & KFormat::HideSeconds) == KFormat::HideSeconds) {
+        //: @item:intext Duration format hours and minutes
+        return tr("%1:%2").arg(hours, 1, 10, QLatin1Char('0')).arg(minutes, 2, 10, QLatin1Char('0'));
+    } else if ((options & KFormat::ShowMilliseconds) == KFormat::ShowMilliseconds) {
+        //: @item:intext Duration format hours, minutes, seconds, milliseconds
+        return tr("%1:%2:%3.%4")
+            .arg(hours, 1, 10, QLatin1Char('0'))
+            .arg(minutes, 2, 10, QLatin1Char('0'))
+            .arg(seconds, 2, 10, QLatin1Char('0'))
+            .arg(ms, 3, 10, QLatin1Char('0'));
+    }
+
+    //: @item:intext Duration format hours, minutes, seconds
+    return tr("%1:%2:%3").arg(hours, 1, 10, QLatin1Char('0')).arg(minutes, 2, 10, QLatin1Char('0')).arg(seconds, 2, 10, QLatin1Char('0'));
 }
 
 QString KFormatPrivate::formatDecimalDuration(quint64 msecs, int decimalPlaces) const
 {
     if (msecs >= MSecsInDay) {
         //: @item:intext %1 is a real number, e.g. 1.23 days
-        return tr("%1 days").arg(m_locale.toString(msecs / (MSecsInDay * 1.0), 'f', decimalPlaces));
+        return tr("%1 days").arg(m_locale.toString(msecs / (+MSecsInDay * 1.0), 'f', decimalPlaces));
     } else if (msecs >= MSecsInHour) {
         //: @item:intext %1 is a real number, e.g. 1.23 hours
-        return tr("%1 hours").arg(m_locale.toString(msecs / (MSecsInHour * 1.0), 'f', decimalPlaces));
+        return tr("%1 hours").arg(m_locale.toString(msecs / (+MSecsInHour * 1.0), 'f', decimalPlaces));
     } else if (msecs >= MSecsInMinute) {
         //: @item:intext %1 is a real number, e.g. 1.23 minutes
-        return tr("%1 minutes").arg(m_locale.toString(msecs / (MSecsInMinute * 1.0), 'f', decimalPlaces));
+        return tr("%1 minutes").arg(m_locale.toString(msecs / (+MSecsInMinute * 1.0), 'f', decimalPlaces));
     } else if (msecs >= MSecsInSecond) {
         //: @item:intext %1 is a real number, e.g. 1.23 seconds
-        return tr("%1 seconds").arg(m_locale.toString(msecs / (MSecsInSecond * 1.0), 'f', decimalPlaces));
+        return tr("%1 seconds").arg(m_locale.toString(msecs / (+MSecsInSecond * 1.0), 'f', decimalPlaces));
     }
     //: @item:intext %1 is a whole number
     //~ singular %n millisecond
@@ -397,17 +498,15 @@ QString KFormatPrivate::formatDecimalDuration(quint64 msecs, int decimalPlaces) 
     return tr("%n millisecond(s)", nullptr, msecs);
 }
 
-enum DurationUnits {
-    Days = 0,
-    Hours,
-    Minutes,
-    Seconds,
-};
-
 static QString formatSingleDuration(DurationUnits units, int n)
 {
     // NB: n is guaranteed to be non-negative
     switch (units) {
+    case Years:
+        //: @item:intext %n is a whole number
+        //~ singular %n year
+        //~ plural %n years
+        return KFormatPrivate::tr("%n year(s)", nullptr, n);
     case Days:
         //: @item:intext %n is a whole number
         //~ singular %n day
@@ -474,11 +573,16 @@ QString KFormatPrivate::formatSpelloutDuration(quint64 msecs) const
 
 QString KFormatPrivate::formatRelativeDate(const QDate &date, QLocale::FormatType format) const
 {
+    return formatRelativeDate(date, QDate::currentDate(), format);
+}
+
+QString KFormatPrivate::formatRelativeDate(const QDate &date, const QDate &today, QLocale::FormatType format) const
+{
     if (!date.isValid()) {
         return tr("Invalid date", "used when a relative date string can't be generated because the date is invalid");
     }
 
-    const qint64 daysTo = QDate::currentDate().daysTo(date);
+    const qint64 daysTo = today.daysTo(date);
     if (daysTo > 2 || daysTo < -2) {
         return m_locale.toString(date, format);
     }
@@ -500,27 +604,51 @@ QString KFormatPrivate::formatRelativeDate(const QDate &date, QLocale::FormatTyp
 
 QString KFormatPrivate::formatRelativeDateTime(const QDateTime &dateTime, QLocale::FormatType format) const
 {
-    const QDateTime now = QDateTime::currentDateTime();
+    const QDateTime now = QDateTime::currentDateTime(QTimeZone::UTC);
+    // QDateTime::daysTo() compares the dates without converting them to the same time zone,
+    // so take today's date in the time zone of dateTime.
+    const QDate today = now.toTimeZone(dateTime.timeRepresentation()).date();
+    const qint64 daysToNow = dateTime.date().daysTo(today);
 
-    const auto secsToNow = dateTime.secsTo(now);
+    // Within an hour of now is within two days of today, even where a zone skipped a day to cross the
+    // date line, which spares secsTo() a time zone conversion for every older date.
+    const auto secsToNow = daysToNow <= 2 && daysToNow >= -2 ? dateTime.secsTo(now) : std::numeric_limits<qint64>::max();
     constexpr int secsInAHour = 60 * 60;
     if (secsToNow >= 0 && secsToNow < secsInAHour) {
         const int minutesToNow = secsToNow / 60;
         if (minutesToNow <= 1) {
             return tr("Just now");
-        } else {
-            //: @item:intext %1 is a whole number
-            //~ singular %n minute ago
-            //~ plural %n minutes ago
-            return tr("%n minute(s) ago", nullptr, minutesToNow);
+        } else if (format == QLocale::NarrowFormat) {
+            //: @item:intext %1 is a whole number, abbreviate minute value
+            //~ singular %n min ago
+            //~ plural %n mins ago
+            return tr("%n min(s) ago", nullptr, minutesToNow);
         }
+        //: @item:intext %1 is a whole number
+        //~ singular %n minute ago
+        //~ plural %n minutes ago
+        return tr("%n minute(s) ago", nullptr, minutesToNow);
+    }
+    if (secsToNow <= 0 && -secsToNow < secsInAHour) {
+        const int minutesFromNow = -secsToNow / 60;
+        if (minutesFromNow < 1) {
+            return tr("Now");
+        } else if (format == QLocale::NarrowFormat) {
+            //: @item:intext %1 is a whole number, abbreviate minute value
+            //~ singular %n min
+            //~ plural %n mins
+            return tr("%n min(s)", nullptr, minutesFromNow);
+        }
+        //: @item:intext %1 is a whole number
+        //~ singular In %n minute
+        //~ plural In %n minutes
+        return tr("In %n minute(s)", nullptr, minutesFromNow);
     }
 
     const auto timeFormatType = format == QLocale::FormatType::LongFormat ? QLocale::FormatType::ShortFormat : format;
-    const qint64 daysToNow = dateTime.daysTo(now);
     QString dateString;
     if (daysToNow < 2 && daysToNow > -2) {
-        dateString = formatRelativeDate(dateTime.date(), format);
+        dateString = formatRelativeDate(dateTime.date(), today, format);
     } else {
         dateString = m_locale.toString(dateTime.date(), format);
     }
@@ -531,4 +659,84 @@ QString KFormatPrivate::formatRelativeDateTime(const QDateTime &dateTime, QLocal
     QString formattedDate = tr("%1 at %2").arg(dateString, m_locale.toString(dateTime.time(), timeFormatType));
 
     return formattedDate.replace(0, 1, formattedDate.at(0).toUpper());
+}
+
+[[nodiscard]] static bool needsTimeZone(const QDateTime &dt)
+{
+    if (dt.timeSpec() == Qt::LocalTime) {
+        return false;
+    }
+    return dt.timeZone().offsetFromUtc(dt) != QTimeZone::systemTimeZone().offsetFromUtc(dt);
+}
+
+QString KFormatPrivate::formatTimeTzHelper(const QString &dtStrNoTz, const QDateTime &dateTime, KFormat::TimeFormatOptions options) const
+{
+    if (options == KFormat::DoNotAddTimeZone || dateTime.timeSpec() == Qt::LocalTime
+        || ((options & KFormat::AddTimezoneAbbreviationIfNeeded) && !needsTimeZone(dateTime))) {
+        return dtStrNoTz;
+    }
+
+    QString tzAbbr;
+    const auto tz = dateTime.timeZone();
+    if (tz.hasDaylightTime()) {
+        tzAbbr = tz.displayName(tz.isDaylightTime(dateTime) ? QTimeZone::DaylightTime : QTimeZone::StandardTime, QTimeZone::ShortName, m_locale);
+    } else {
+        tzAbbr = tz.displayName(QTimeZone::GenericTime, QTimeZone::ShortName, m_locale);
+    }
+    if (tzAbbr.isEmpty()) {
+        return dtStrNoTz;
+    }
+    /*: %1 is a formatted datetime or time (from QLocale.toString)
+     *  %2 is a localized timezone abbreviation (from QTimeZone::displayName(QTimeZone::ShortName)).
+     */
+    return tr("%1 %2").arg(dtStrNoTz, tzAbbr);
+}
+
+QString KFormatPrivate::formatTime(const QDateTime &dateTime, QLocale::FormatType format, KFormat::TimeFormatOptions options) const
+{
+    // Remove the long timezone. The TZ abbreviation might be appended later.
+    auto noTzTimeFormat = m_locale.timeFormat(format).remove("tttt"_L1).trimmed();
+    auto dtStringNoTz = m_locale.toString(dateTime.time(), noTzTimeFormat);
+    return formatTimeTzHelper(dtStringNoTz, dateTime, options);
+}
+
+QString KFormatPrivate::formatDateTime(const QDateTime &dateTime, QLocale::FormatType format, KFormat::TimeFormatOptions options) const
+{
+    // Remove the long timezone. The TZ abbreviation might be appended later.
+    auto noTzTimeFormat = m_locale.dateTimeFormat(format).remove("tttt"_L1).trimmed();
+    auto dtStringNoTz = m_locale.toString(dateTime, noTzTimeFormat);
+    return formatTimeTzHelper(dtStringNoTz, dateTime, options);
+}
+
+QString KFormatPrivate::formatDistance(double distance, KFormat::DistanceFormatOptions options) const
+{
+    if (((options & KFormat::MetricDistanceUnits) == 0)
+        && (m_locale.measurementSystem() == QLocale::ImperialUSSystem || m_locale.measurementSystem() == QLocale::ImperialUSSystem)) {
+        return formatImperialDistance(distance);
+    }
+    return formatMetricDistance(distance);
+}
+
+[[nodiscard]] QString KFormatPrivate::formatImperialDistance(double distance) const
+{
+    const auto feet = distance / 0.3048;
+    if (feet < 500.0) {
+        return KFormatPrivate::tr("%1 ft", "distance in feet").arg(m_locale.toString((int)std::round(feet)));
+    }
+    const auto miles = distance / 1609.344;
+    if (miles < 10.0) {
+        return KFormatPrivate::tr("%1 mi", "distance in miles").arg(m_locale.toString((int)(std::round(miles * 10.0)) / 10.0));
+    }
+    return KFormatPrivate::tr("%1 mi", "distance in miles").arg(m_locale.toString((int)std::round(miles)));
+}
+
+[[nodiscard]] QString KFormatPrivate::formatMetricDistance(double distance) const
+{
+    if (distance < 1000.0) {
+        return KFormatPrivate::tr("%1 m", "distance in meter").arg(m_locale.toString((int)std::round(distance)));
+    }
+    if (distance < 10000.0) {
+        return KFormatPrivate::tr("%1 km", "distance in kilometer").arg(m_locale.toString((int)(std::round(distance / 100.0)) / 10.0));
+    }
+    return KFormatPrivate::tr("%1 km", "distance in kilometer").arg(m_locale.toString((int)std::round(distance / 1000.0)));
 }

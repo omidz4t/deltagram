@@ -1,8 +1,6 @@
 /*
- * Copyright (c) 2014-2020 Pavel Kalvoda <me@pavelkalvoda.com>
- *
- * libcbor is free software; you can redistribute it and/or modify
- * it under the terms of the MIT license. See LICENSE for details.
+ * SPDX-FileCopyrightText: 2014-2026 Pavel Kalvoda <me@pavelkalvoda.com>
+ * SPDX-License-Identifier: MIT
  */
 
 #ifndef LIBCBOR_SERIALIZATION_H
@@ -28,7 +26,7 @@ extern "C" {
  * @param buffer_size Size of the \p buffer
  * @return Length of the result. 0 on failure.
  */
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize(const cbor_item_t *item,
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize(const cbor_item_t* item,
                                                   cbor_mutable_data buffer,
                                                   size_t buffer_size);
 
@@ -42,7 +40,7 @@ _CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize(const cbor_item_t *item,
  * `size_t`.
  */
 _CBOR_NODISCARD CBOR_EXPORT size_t
-cbor_serialized_size(const cbor_item_t *item);
+cbor_serialized_size(const cbor_item_t* item);
 
 /** Serialize the given item, allocating buffers as needed
  *
@@ -51,20 +49,23 @@ cbor_serialized_size(const cbor_item_t *item);
  * ignore the return value.
  *
  * \rst
- * .. warning:: It is the caller's responsibility to free the buffer using an
- *  appropriate ``free`` implementation.
+ * .. warning::
+ *   It is the caller's responsibility to free ``*buffer`` using ``free`` (or
+ *   the custom ``free`` implementation configured via
+ *   :func:`cbor_set_allocs`).
  * \endrst
  *
  * @param item A data item
- * @param[out] buffer Buffer containing the result
- * @param[out] buffer_size Size of the \p buffer, or 0 on memory allocation
- * failure.
+ * @param[out] buffer Buffer containing the result, or `NULL` on failure
+ * @param[out] buffer_size Size of the \p buffer, or `NULL` to ignore. Set to 0
+ * on failure.
  * @return Length of the result in bytes
- * @return 0 on memory allocation failure, in which case \p buffer is `NULL`.
+ * @return 0 if memory allocation fails or #cbor_serialized_size returns 0, in
+ * which case \p buffer is set to `NULL`.
  */
-CBOR_EXPORT size_t cbor_serialize_alloc(const cbor_item_t *item,
-                                        unsigned char **buffer,
-                                        size_t *buffer_size);
+CBOR_EXPORT size_t cbor_serialize_alloc(const cbor_item_t* item,
+                                        unsigned char** buffer,
+                                        size_t* buffer_size);
 
 /** Serialize an uint
  *
@@ -74,7 +75,7 @@ CBOR_EXPORT size_t cbor_serialize_alloc(const cbor_item_t *item,
  * @return Length of the result
  * @return 0 if the \p buffer_size doesn't fit the result
  */
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_uint(const cbor_item_t *item,
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_uint(const cbor_item_t* item,
                                                        cbor_mutable_data buffer,
                                                        size_t buffer_size);
 
@@ -87,7 +88,7 @@ _CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_uint(const cbor_item_t *item,
  * @return 0 if the \p buffer_size doesn't fit the result
  */
 _CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_negint(
-    const cbor_item_t *item, cbor_mutable_data buffer, size_t buffer_size);
+    const cbor_item_t* item, cbor_mutable_data buffer, size_t buffer_size);
 
 /** Serialize a bytestring
  *
@@ -99,7 +100,7 @@ _CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_negint(
  * still be modified
  */
 _CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_bytestring(
-    const cbor_item_t *item, cbor_mutable_data buffer, size_t buffer_size);
+    const cbor_item_t* item, cbor_mutable_data buffer, size_t buffer_size);
 
 /** Serialize a string
  *
@@ -111,7 +112,7 @@ _CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_bytestring(
  * still be modified
  */
 _CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_string(
-    const cbor_item_t *item, cbor_mutable_data buffer, size_t buffer_size);
+    const cbor_item_t* item, cbor_mutable_data buffer, size_t buffer_size);
 /** Serialize an array
  *
  * @param item An array
@@ -122,7 +123,7 @@ _CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_string(
  * still be modified
  */
 _CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_array(
-    const cbor_item_t *item, cbor_mutable_data buffer, size_t buffer_size);
+    const cbor_item_t* item, cbor_mutable_data buffer, size_t buffer_size);
 
 /** Serialize a map
  *
@@ -133,7 +134,7 @@ _CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_array(
  * @return 0 if the \p buffer_size doesn't fit the result. The \p buffer may
  * still be modified
  */
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_map(const cbor_item_t *item,
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_map(const cbor_item_t* item,
                                                       cbor_mutable_data buffer,
                                                       size_t buffer_size);
 
@@ -146,11 +147,11 @@ _CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_map(const cbor_item_t *item,
  * @return 0 if the \p buffer_size doesn't fit the result. The \p buffer may
  * still be modified
  */
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_tag(const cbor_item_t *item,
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_tag(const cbor_item_t* item,
                                                       cbor_mutable_data buffer,
                                                       size_t buffer_size);
 
-/** Serialize a
+/** Serialize a float or ctrl
  *
  * @param item A float or ctrl
  * @param[out] buffer Buffer to serialize to
@@ -159,7 +160,7 @@ _CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_tag(const cbor_item_t *item,
  * @return 0 if the \p buffer_size doesn't fit the result
  */
 _CBOR_NODISCARD CBOR_EXPORT size_t cbor_serialize_float_ctrl(
-    const cbor_item_t *item, cbor_mutable_data buffer, size_t buffer_size);
+    const cbor_item_t* item, cbor_mutable_data buffer, size_t buffer_size);
 
 #ifdef __cplusplus
 }

@@ -37,9 +37,6 @@ private:
 	enum class Type {
 		Mozilla,
 		Google,
-		RemoteConfig,
-		Realtime,
-		FireStore,
 	};
 	struct Attempt {
 		Type type;

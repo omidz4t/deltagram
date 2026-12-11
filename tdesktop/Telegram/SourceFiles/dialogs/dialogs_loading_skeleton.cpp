@@ -243,58 +243,46 @@ void SetupLoadingSkeleton(
 		not_null<Main::Session*> session,
 		rpl::producer<> dismiss) {
 	using Stage = ApiWrap::InitialDialogs;
-	struct State {
-		QPointer<LoadingSkeleton> active;
+	if (session->api().initialDialogs().current() == Stage::FirstPage) {
+		return;
+	}
+	const auto skeleton = Ui::CreateChild<LoadingSkeleton>(parent);
+	parent->sizeValue() | rpl::on_next([=](QSize size) {
+		skeleton->resize(size);
+	}, skeleton->lifetime());
+	const auto cancel = [=](not_null<LoadingSkeleton*> overlay) {
+		rpl::duplicate(dismiss) | rpl::take(1) | rpl::on_next([=] {
+			overlay->hide();
+			overlay->deleteLater();
+		}, overlay->lifetime());
 	};
-	const auto state = parent->lifetime().make_state<State>();
-	const auto attach = [=] {
-		if (state->active) {
-			return;
+	cancel(skeleton);
+	session->api().initialDialogs().value() | rpl::filter([=](Stage stage) {
+		return stage == Stage::FirstPage
+			|| (stage == Stage::Pinned && inner->pinnedRowsBottom() > 0);
+	}) | rpl::take(1) | rpl::on_next([=](Stage stage) {
+		if (stage == Stage::Pinned) {
+			const auto tail = Ui::CreateChild<LoadingSkeleton>(inner);
+			const auto place = [=] {
+				const auto top = inner->pinnedRowsBottom();
+				const auto height = std::max(0, inner->height() - top);
+				tail->setGeometry(0, top, inner->width(), height);
+			};
+			rpl::merge(
+				inner->sizeValue() | rpl::to_empty,
+				session->data().chatsListChanges() | rpl::to_empty
+			) | rpl::on_next(place, tail->lifetime());
+			tail->appear();
+			cancel(tail);
+			session->api().initialDialogs().value(
+			) | rpl::filter([](Stage stage) {
+				return stage == Stage::FirstPage;
+			}) | rpl::take(1) | rpl::on_next([=] {
+				tail->finish(inner);
+			}, tail->lifetime());
 		}
-		const auto skeleton = Ui::CreateChild<LoadingSkeleton>(parent);
-		state->active = skeleton;
-		parent->sizeValue() | rpl::on_next([=](QSize size) {
-			skeleton->resize(size);
-		}, skeleton->lifetime());
-		const auto cancel = [=](not_null<LoadingSkeleton*> overlay) {
-			rpl::duplicate(dismiss) | rpl::take(1) | rpl::on_next([=] {
-				overlay->hide();
-				overlay->deleteLater();
-			}, overlay->lifetime());
-		};
-		cancel(skeleton);
-		session->api().initialDialogs().value() | rpl::filter([=](Stage stage) {
-			return stage == Stage::FirstPage
-				|| (stage == Stage::Pinned && inner->pinnedRowsBottom() > 0);
-		}) | rpl::take(1) | rpl::on_next([=](Stage stage) {
-			if (stage == Stage::Pinned) {
-				const auto tail = Ui::CreateChild<LoadingSkeleton>(inner);
-				const auto place = [=] {
-					const auto top = inner->pinnedRowsBottom();
-					const auto height = std::max(0, inner->height() - top);
-					tail->setGeometry(0, top, inner->width(), height);
-				};
-				rpl::merge(
-					inner->sizeValue() | rpl::to_empty,
-					session->data().chatsListChanges() | rpl::to_empty
-				) | rpl::on_next(place, tail->lifetime());
-				tail->appear();
-				cancel(tail);
-				session->api().initialDialogs().value(
-				) | rpl::filter([](Stage stage) {
-					return stage == Stage::FirstPage;
-				}) | rpl::take(1) | rpl::on_next([=] {
-					tail->finish(inner);
-				}, tail->lifetime());
-			}
-			skeleton->finish(inner);
-		}, skeleton->lifetime());
-	};
-	session->api().initialDialogs().value() | rpl::filter([](Stage stage) {
-		return stage == Stage::Waiting;
-	}) | rpl::on_next([=] {
-		attach();
-	}, parent->lifetime());
+		skeleton->finish(inner);
+	}, skeleton->lifetime());
 }
 
 void SetupFiltersLoadingSkeleton(

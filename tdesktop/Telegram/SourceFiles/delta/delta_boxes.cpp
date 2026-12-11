@@ -143,7 +143,7 @@ public:
 	const base::flat_set<QChar> &generateNameFirstLetters() const override { return _letters; }
 	const base::flat_set<QString> &generateNameWords() const override { return _words; }
 	PaintRoundImageCallback generatePaintUserpicCallback(bool) override {
-		return [=](Painter &p, int x, int y, int outerWidth, int size) {
+		return [=](QPainter &p, int x, int y, int outerWidth, int size) {
 			if (_photo.isNull()) {
 				_empty.paintCircle(p, x, y, outerWidth, size);
 				return;
@@ -532,7 +532,7 @@ public:
 	QString accessibilityName() override { return _text; }
 protected:
 	void paintEvent(QPaintEvent *e) override {
-		Painter p(this);
+		QPainter p(this);
 		p.setRenderHint(QPainter::Antialiasing);
 		p.setPen(Qt::NoPen);
 		p.setBrush(st::windowBgOver);
@@ -1103,7 +1103,7 @@ void FillGroupInfo(
 			}
 
 			void paintEvent(QPaintEvent *e) override {
-				Painter p(this);
+				QPainter p(this);
 				const auto over = isOver() || isDown();
 				p.fillRect(e->rect(), over ? st::windowBgOver : st::windowBg);
 				paintRipple(p, 0, 0);
@@ -1314,7 +1314,7 @@ protected:
 			Window::SectionWidget::paintEvent(e);
 			return;
 		}
-		Painter p(this);
+		QPainter p(this);
 		p.fillRect(e->rect(), st::windowBg);
 	}
 	void keyPressEvent(QKeyEvent *e) override {
@@ -1462,7 +1462,7 @@ protected:
 			Window::SectionWidget::paintEvent(e);
 			return;
 		}
-		Painter p(this);
+		QPainter p(this);
 		p.fillRect(e->rect(), st::windowBg);
 	}
 	void keyPressEvent(QKeyEvent *e) override {
@@ -2084,7 +2084,7 @@ void ShowSharedContact(not_null<Window::SessionController*> controller, int mess
 		const auto header = box->addRow(object_ptr<Ui::FixedHeightWidget>(box, st::infoProfileCover.height), style::margins());
 		const auto empty = std::make_shared<Ui::EmptyUserpic>(Ui::EmptyUserpic::UserpicColor(Ui::EmptyUserpic::ColorIndex(messageId)), name);
 		header->paintRequest() | rpl::on_next([=] {
-			Painter p(header);
+			QPainter p(header);
 			const auto size = st::infoProfileCover.photo.photoSize;
 			const auto x = (header->width() - size) / 2;
 			const auto y = st::infoProfileCover.photoTop;
@@ -2307,7 +2307,7 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 
 		protected:
 			void paintEvent(QPaintEvent *) override {
-				auto p = Painter(this);
+				auto p = QPainter(this);
 				auto hq = PainterHighQualityEnabler(p);
 				const auto weight = _activeWeight();
 				if (weight < 0.5 && (isOver() || isDown())) {
@@ -2332,7 +2332,7 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 		};
 
 		tabs->paintRequest() | rpl::on_next([=] {
-			auto p = Painter(tabs);
+			auto p = QPainter(tabs);
 			auto hq = PainterHighQualityEnabler(p);
 			const auto r = QRectF(tabs->rect());
 			const auto radius = r.height() / 2.;
@@ -2453,7 +2453,7 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 		}, canvas->lifetime());
 
 		canvas->paintRequest() | rpl::on_next([=] {
-			auto p = Painter(canvas);
+			auto p = QPainter(canvas);
 			auto hq = PainterHighQualityEnabler(p);
 			if (*scanning) {
 				if (!preview->isNull()) {
@@ -3381,6 +3381,10 @@ public:
 	}
 	void botOpenPrivacyPolicy() override {
 	}
+	void botShareToStory(Ui::BotWebView::ShareStoryRequest) override {
+	}
+	void botOpenTermsOfService() override {
+	}
 	[[nodiscard]] bool matches(not_null<Main::Session*> session) const {
 		return _session == session;
 	}
@@ -4059,7 +4063,7 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 			}
 
 			void paintEvent(QPaintEvent *) override {
-				auto p = Painter(this);
+				auto p = QPainter(this);
 				auto hq = PainterHighQualityEnabler(p);
 				const auto over = isOver() || isDown() || _selected;
 				if (over) {
@@ -4744,7 +4748,7 @@ void AttachCoreForwardProfileSelector(
 				object_ptr<Ui::AbstractButton>(state->listLayout.data()));
 			row->setFixedHeight(56);
 			row->paintRequest() | rpl::on_next([=](QRect clip) {
-				auto p = Painter(row);
+				auto p = QPainter(row);
 				p.fillRect(clip, row->isOver() ? st::windowBgOver : st::boxBg);
 
 				const auto photoSize = 42;
@@ -4785,13 +4789,13 @@ void AttachCoreForwardProfileSelector(
 					entry.name,
 					textW);
 				if (hasSub) {
-					p.drawTextLeft(textX, 9, row->width(), elidedName);
+					Ui::DrawTextLeft(p, textX, 9, row->width(), elidedName);
 					p.setFont(st::normalFont);
 					p.setPen(st::windowSubTextFg);
 					const auto elidedSub = st::normalFont->elided(
 						entry.subtitle,
 						textW);
-					p.drawTextLeft(textX, 30, row->width(), elidedSub);
+					Ui::DrawTextLeft(p, textX, 30, row->width(), elidedSub);
 				} else {
 					p.drawText(
 						QRect(textX, 0, textW, row->height()),
@@ -5046,14 +5050,13 @@ void AttachCoreForwardProfileSelector(
 			Fn<void()> callback)
 		: ItemBase(parent, st)
 		, _st(st)
-		, _action(Ui::CreateChild<QAction>(this))
 		, _label(std::move(label))
 		, _avatar(std::move(avatar))
 		, _color(color)
 		, _initial(std::move(initial))
 		, _current(current) {
-			_action->setText(_label);
-			connect(_action, &QAction::triggered, this, std::move(callback));
+			setText(_label);
+			setActionTriggered(std::move(callback));
 			enableMouseSelecting();
 			const auto w = std::clamp(
 				12 + 26 + 10 + _st.itemStyle.font->width(_label) + 34,
@@ -5063,9 +5066,6 @@ void AttachCoreForwardProfileSelector(
 			fitToMenuWidth();
 		}
 
-		not_null<QAction*> action() const override {
-			return _action;
-		}
 		bool isEnabled() const override {
 			return true;
 		}
@@ -5132,7 +5132,6 @@ void AttachCoreForwardProfileSelector(
 
 	private:
 		const style::Menu &_st;
-		not_null<QAction*> _action;
 		QString _label;
 		QImage _avatar;
 		QColor _color;

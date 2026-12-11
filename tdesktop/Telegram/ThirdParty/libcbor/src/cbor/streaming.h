@@ -1,8 +1,6 @@
 /*
- * Copyright (c) 2014-2020 Pavel Kalvoda <me@pavelkalvoda.com>
- *
- * libcbor is free software; you can redistribute it and/or modify
- * it under the terms of the MIT license. See LICENSE for details.
+ * SPDX-FileCopyrightText: 2014-2026 Pavel Kalvoda <me@pavelkalvoda.com>
+ * SPDX-License-Identifier: MIT
  */
 
 #ifndef LIBCBOR_STREAMING_H
@@ -21,10 +19,11 @@ extern "C" {
  * Will try parsing the \p source and will invoke the appropriate callback on
  * success. Decodes one item at a time. No memory allocations occur.
  *
- * @param source Input buffer
- * @param source_size Length of the buffer
- * @param callbacks The callback bundle
+ * @param source Input buffer.
+ * @param source_size Length of the buffer.
+ * @param callbacks The callback bundle.
  * @param context An arbitrary pointer to allow for maintaining context.
+ * @return Decoding result; see #cbor_decoder_result.
  */
 _CBOR_NODISCARD CBOR_EXPORT struct cbor_decoder_result cbor_stream_decode(
     cbor_data source, size_t source_size,

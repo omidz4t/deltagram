@@ -50,7 +50,7 @@ inline static bool isSpecial(QChar cUnicode)
 
 static QString quoteArg(const QString &arg)
 {
-    if (!arg.length()) {
+    if (arg.isEmpty()) {
         return QStringLiteral("''");
     }
     for (int i = 0; i < arg.length(); i++) {
@@ -105,10 +105,12 @@ bool KMacroExpanderBase::expandMacrosShellQuote(QString &str, int &pos)
         }
         if (state.dquote) {
             rsts = rst.join(QLatin1Char(' '));
-            rsts.replace(QRegularExpression(QStringLiteral("([$`\"\\\\])")), QStringLiteral("\\\\1"));
+            const static QRegularExpression regex(QStringLiteral("([$`\"\\\\])"));
+            rsts.replace(regex, QStringLiteral("\\\\1"));
         } else if (state.current == dollarquote) {
             rsts = rst.join(QLatin1Char(' '));
-            rsts.replace(QRegularExpression(QStringLiteral("(['\\\\])")), QStringLiteral("\\\\1"));
+            const static QRegularExpression regex(QStringLiteral("(['\\\\])"));
+            rsts.replace(regex, QStringLiteral("\\\\1"));
         } else if (state.current == singlequote) {
             rsts = rst.join(QLatin1Char(' '));
             rsts.replace(QLatin1Char('\''), QLatin1String("'\\''"));

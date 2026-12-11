@@ -14,6 +14,7 @@
 #include "kcoreaddons_debug.h"
 #include "kjobuidelegate.h"
 
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QTimer>
 
@@ -64,6 +65,22 @@ void KJob::setUiDelegate(KJobUiDelegate *delegate)
         d->uiDelegate = delegate;
         d->uiDelegate->connectJob(this);
     }
+}
+
+qint64 KJob::elapsedTime() const
+{
+    Q_D(const KJob);
+    return d->accumulatedElapsedTime + (d->elapsedTimer ? d->elapsedTimer->elapsed() : 0);
+}
+
+void KJob::startElapsedTimer()
+{
+    Q_D(KJob);
+    if (!d->elapsedTimer) {
+        d->elapsedTimer = std::make_unique<QElapsedTimer>();
+    }
+    d->elapsedTimer->start();
+    d->accumulatedElapsedTime = 0;
 }
 
 KJobUiDelegate *KJob::uiDelegate() const
@@ -129,6 +146,10 @@ bool KJob::suspend()
     if (!d->suspended) {
         if (doSuspend()) {
             d->suspended = true;
+            if (d->elapsedTimer) {
+                d->accumulatedElapsedTime += d->elapsedTimer->elapsed();
+            }
+            d->elapsedTimer.reset();
             Q_EMIT suspended(this, QPrivateSignal());
 
             return true;
@@ -144,6 +165,13 @@ bool KJob::resume()
     if (d->suspended) {
         if (doResume()) {
             d->suspended = false;
+
+            // If the timer was never started previously, the reported time is wrong, so we rather keep it at zero.
+            if (d->accumulatedElapsedTime > 0) {
+                d->elapsedTimer = std::make_unique<QElapsedTimer>();
+                d->elapsedTimer->start();
+            }
+
             Q_EMIT resumed(this, QPrivateSignal());
 
             return true;
@@ -276,9 +304,6 @@ void KJob::setProcessedAmount(Unit unit, qulonglong amount)
     processed = amount;
 
     if (should_emit) {
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 80)
-        Q_EMIT processedAmount(this, unit, amount);
-#endif
         Q_EMIT processedAmountChanged(this, unit, amount, QPrivateSignal{});
         if (unit == d->progressUnit) {
             Q_EMIT processedSize(this, amount);
@@ -303,9 +328,6 @@ void KJob::setTotalAmount(Unit unit, qulonglong amount)
     total = amount;
 
     if (should_emit) {
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 80)
-        Q_EMIT totalAmount(this, unit, amount);
-#endif
         Q_EMIT totalAmountChanged(this, unit, amount, QPrivateSignal{});
         if (unit == d->progressUnit) {
             Q_EMIT totalSize(this, amount);
@@ -325,9 +347,6 @@ void KJob::setPercent(unsigned long percentage)
     Q_D(KJob);
     if (d->percentage != percentage) {
         d->percentage = percentage;
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 80)
-        Q_EMIT percent(this, percentage);
-#endif
         Q_EMIT percentChanged(this, percentage, QPrivateSignal{});
     }
 }
@@ -341,17 +360,8 @@ void KJob::emitResult()
 
 void KJob::emitPercent(qulonglong processedAmount, qulonglong totalAmount)
 {
-    Q_D(KJob);
-    // calculate percents
-    if (totalAmount) {
-        unsigned long oldPercentage = d->percentage;
-        d->percentage = 100.0 * processedAmount / totalAmount;
-        if (d->percentage != oldPercentage) {
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 80)
-            Q_EMIT percent(this, d->percentage);
-#endif
-            Q_EMIT percentChanged(this, d->percentage, QPrivateSignal{});
-        }
+    if (totalAmount != 0) {
+        setPercent(100.0 * processedAmount / totalAmount);
     }
 }
 

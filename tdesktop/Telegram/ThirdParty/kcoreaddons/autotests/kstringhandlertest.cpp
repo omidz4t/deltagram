@@ -49,10 +49,6 @@ void KStringHandlerTest::perlSplitTextSep()
 
 void KStringHandlerTest::perlSplitRegexSep()
 {
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 67)
-    QCOMPARE(KStringHandler::perlSplit(QRegExp(QStringLiteral("[! ]")), QStringLiteral("Split me up ! I'm bored ! OK ?"), 3),
-             (QStringList{QStringLiteral("Split"), QStringLiteral("me"), QStringLiteral("up ! I'm bored ! OK ?")}));
-#endif
     QCOMPARE(KStringHandler::perlSplit(QRegularExpression(QStringLiteral("[! ]")), QStringLiteral("Split me up ! I'm bored ! OK ?"), 3),
              (QStringList{QStringLiteral("Split"), QStringLiteral("me"), QStringLiteral("up ! I'm bored ! OK ?")}));
 
@@ -149,6 +145,15 @@ void KStringHandlerTest::preProcessWrap_data()
 
     // Should insert a ZWSP between sub-words, but not before first (upper case) letter
     QTest::newRow("PascalCase") << "PascalCase" << QString(QStringLiteral("Pascal") + ZWSP + QStringLiteral("Case"));
+
+    // But if a string already contains whitespaces, no need to insert ZWSPs
+    QTest::newRow("camelCase with whitespaces") << "camelCase PascalCase"
+                                                << "camelCase PascalCase";
+
+    // However, single quote and other tricks should still work.
+    QTest::newRow("single quote with whitespaces") << "foo(bar) PascalCase'camelCase"
+                                                   << QString(QStringLiteral("foo") + ZWSP + QStringLiteral("(bar) PascalCase") + WJ
+                                                              + QStringLiteral("'camelCase"));
 }
 
 // Little helper function to make tests diagnostics more readable by humans

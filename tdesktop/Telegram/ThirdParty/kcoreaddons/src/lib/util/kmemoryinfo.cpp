@@ -15,11 +15,12 @@ Q_LOGGING_CATEGORY(LOG_KMEMORYINFO, "kf.coreaddons.kmemoryinfo", QtWarningMsg)
 
 // clang-format off
 #if defined(Q_OS_WINDOWS)
-    #include <Windows.h>    // Windows.h must stay above Pspapi.h
-    #include <Psapi.h>
+    #include <windows.h>    // Windows.h must stay above Pspapi.h
+    #include <psapi.h>
 #elif defined(Q_OS_LINUX) || defined(Q_OS_ANDROID)
     #include <QByteArray>
     #include <QFile>
+    #include <QByteArrayView>
 #elif defined(Q_OS_MACOS)
     #include <mach/mach.h>
     #include <sys/sysctl.h>
@@ -27,6 +28,24 @@ Q_LOGGING_CATEGORY(LOG_KMEMORYINFO, "kf.coreaddons.kmemoryinfo", QtWarningMsg)
     #include <fcntl.h>
     #include <kvm.h>
     #include <sys/sysctl.h>
+#elif defined(Q_OS_OPENBSD)
+     #include <sys/mount.h>
+     #include <sys/param.h>	/* DEV_BSIZE PZERO */
+     #include <sys/swap.h>
+     #include <sys/syscall.h>
+     #include <sys/sysctl.h>
+
+     #include <stdio.h>
+     #include <stdlib.h>
+     #include <strings.h>
+     #include <unistd.h>
+#elif defined(Q_OS_HURD)
+     extern "C" {
+          #include <mach/mach.h>
+          #include <mach/vm_param.h>
+          #include <mach/mach_interface.h>
+          #include <mach/gnumach.h>
+     }
 #endif
 // clang-format on
 
@@ -184,7 +203,7 @@ bool KMemoryInfo::update()
  * GNU/Linux
  ****************************************************************************/
 
-using ByteArrayView = QByteArray;
+using ByteArrayView = QByteArrayView;
 
 bool extractBytes(quint64 &value, const QByteArray &buffer, const ByteArrayView &beginPattern, qsizetype &from)
 {
@@ -418,6 +437,117 @@ bool KMemoryInfo::update()
     return true;
 }
 
+#elif defined(Q_OS_OPENBSD)
+/*****************************************************************************
+ * OpenBSD
+ ****************************************************************************/
+// From src/usr.bin/top/machine.c
+static int swap_usage(int *used, int *total)
+{
+    struct swapent *swdev;
+    int nswap, rnswap, i;
+
+    nswap = swapctl(SWAP_NSWAP, nullptr, 0);
+    if (nswap == 0)
+        return 0;
+
+    swdev = static_cast<struct swapent *>(calloc(nswap, sizeof(*swdev)));
+    if (swdev == NULL)
+        return 0;
+
+    rnswap = swapctl(SWAP_STATS, swdev, nswap);
+    if (rnswap == -1) {
+        free(swdev);
+        return 0;
+    }
+    /* Total things up */
+    *total = *used = 0;
+    for (i = 0; i < nswap; i++) {
+        if (swdev[i].se_flags & SWF_ENABLE) {
+            *used += (swdev[i].se_inuse / (1024 / DEV_BSIZE));
+            *total += (swdev[i].se_nblks / (1024 / DEV_BSIZE));
+        }
+    }
+    free(swdev);
+    return 1;
+}
+
+bool KMemoryInfo::update()
+{
+    int64_t memSize = 0;
+    size_t sz = 0;
+
+    int usermem_mib[] = {CTL_HW, HW_USERMEM64};
+    sz = sizeof(memSize);
+    if (sysctl(usermem_mib, 2, &memSize, &sz, NULL, 0) != 0) {
+        return false;
+    }
+    d->m_availablePhysical = memSize;
+
+    int physmem_mib[] = {CTL_HW, HW_PHYSMEM64};
+    sz = sizeof(memSize);
+    if (sysctl(physmem_mib, 2, &memSize, &sz, NULL, 0) != 0) {
+        return false;
+    }
+    d->m_totalPhysical = memSize;
+
+    int swap_free = 0;
+    int swap_tot = 0;
+    if (swap_usage(&swap_free, &swap_tot)) {
+        d->m_totalSwapFile = swap_tot;
+        d->m_freeSwapFile = swap_free;
+    }
+
+    int uvmexp_mib[] = {CTL_VM, VM_UVMEXP};
+    struct uvmexp uvmexp;
+    sz = sizeof(uvmexp);
+    if (sysctl(uvmexp_mib, 2, &uvmexp, &sz, NULL, 0) == -1) {
+        bzero(&uvmexp, sizeof(uvmexp));
+        return false;
+    }
+    const long pagesize = sysconf(_SC_PAGESIZE);
+    d->m_freePhysical = uvmexp.free * pagesize / 1024;
+
+    int bcstats_mib[] = {CTL_VFS, VFS_GENERIC, VFS_BCACHESTAT};
+    struct bcachestats bcstats;
+    sz = sizeof(bcstats);
+    if (sysctl(bcstats_mib, 3, &bcstats, &sz, NULL, 0) == -1) {
+        bzero(&bcstats, sizeof(bcstats));
+        return false;
+    }
+    d->m_cached = bcstats.numbufpages * pagesize / 1024;
+
+    return true;
+}
+
+#elif defined(Q_OS_HURD)
+/*****************************************************************************
+ * GNU/Hurd
+ ****************************************************************************/
+
+bool KMemoryInfo::update()
+{
+    vm_statistics_data_t vmstats;
+    vm_cache_statistics_data_t cache_stats;
+
+    if (vm_statistics(mach_task_self(), &vmstats) != 0) {
+        return false;
+    }
+
+    if (vm_cache_statistics(mach_task_self(), &cache_stats) != 0) {
+        return false;
+    }
+
+    d->m_totalPhysical = static_cast<quint64>(vmstats.free_count + vmstats.active_count + vmstats.inactive_count + vmstats.wire_count) * PAGE_SIZE;
+    d->m_freePhysical = static_cast<quint64>(vmstats.free_count) * PAGE_SIZE;
+    d->m_totalSwapFile = 0; // TODO
+    d->m_freeSwapFile = 0; // TODO
+    d->m_cached = static_cast<quint64>(cache_stats.cache_count) * PAGE_SIZE;
+    d->m_buffers = 0;
+    d->m_availablePhysical = d->m_totalPhysical - d->m_freePhysical;
+
+    return true;
+}
 #else
 /*****************************************************************************
  * Unsupported platform

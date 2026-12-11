@@ -13,11 +13,12 @@
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
-#include <QRegularExpression>
 #include <QSignalSpy>
+
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
+#include <algorithm>
 #include <sys/stat.h>
 #ifdef Q_OS_UNIX
 #include <unistd.h> // ::link()
@@ -45,7 +46,7 @@ public:
         m_path = m_tempDir.path() + QLatin1Char('/');
         KDirWatch *dirW = &s_staticObject()->m_dirWatch;
         m_stat = dirW->internalMethod() == KDirWatch::Stat;
-        m_slow = (dirW->internalMethod() == KDirWatch::FAM || m_stat);
+        m_slow = m_stat;
         qCDebug(KCOREADDONS_DEBUG) << "Using method" << methodToString(dirW->internalMethod());
     }
 
@@ -64,12 +65,14 @@ private Q_SLOTS: // test methods
         s_staticObject()->m_dirWatch.addFile(m_path + QLatin1String("ExistingFile"));
     }
     void touchOneFile();
+    void twoChangesInOneSecond();
     void touch1000Files();
     void watchAndModifyOneFile();
     void removeAndReAdd();
     void watchNonExistent();
     void watchNonExistentWithSingleton();
     void testDelete();
+    void testDeleteAndRecreateFile_data();
     void testDeleteAndRecreateFile();
     void testDeleteAndRecreateDir();
     void testMoveTo();
@@ -79,6 +82,7 @@ private Q_SLOTS: // test methods
     void testRefcounting();
     void testRelativeRefcounting();
     void testMoveToThread();
+    void testWindowsDriveRemoved();
 
 protected Q_SLOTS: // internal slots
     void nestedEventLoopSlot();
@@ -106,7 +110,7 @@ private:
 
 QTEST_MAIN(KDirWatch_UnitTest)
 
-static const int s_maxTries = 50;
+static const int s_maxTries = 100;
 
 // helper method: create a file (identified by number)
 QString KDirWatch_UnitTest::createFile(int num)
@@ -160,11 +164,11 @@ QList<QVariantList> KDirWatch_UnitTest::waitForDirtySignal(KDirWatch &watch, int
     while (spyDirty.count() < expected) {
         if (++numTries > s_maxTries) {
             qWarning() << "Timeout waiting for KDirWatch. Got" << spyDirty.count() << "dirty() signals, expected" << expected;
-            return std::move(spyDirty);
+            return spyDirty;
         }
         spyDirty.wait(50);
     }
-    return std::move(spyDirty);
+    return spyDirty;
 }
 
 bool KDirWatch_UnitTest::waitForOneSignal(KDirWatch &watch, const char *sig, const QString &path)
@@ -248,11 +252,11 @@ QList<QVariantList> KDirWatch_UnitTest::waitForDeletedSignal(KDirWatch &watch, i
     while (spyDeleted.count() < expected) {
         if (++numTries > s_maxTries) {
             qWarning() << "Timeout waiting for KDirWatch. Got" << spyDeleted.count() << "deleted() signals, expected" << expected;
-            return std::move(spyDeleted);
+            return spyDeleted;
         }
         spyDeleted.wait(50);
     }
-    return std::move(spyDeleted);
+    return spyDeleted;
 }
 
 void KDirWatch_UnitTest::touchOneFile() // watch a dir, create a file in it
@@ -270,6 +274,36 @@ void KDirWatch_UnitTest::touchOneFile() // watch a dir, create a file in it
     QCOMPARE(spyCreated.count(), 0); // "This is not emitted when creating a file is created in a watched directory."
 
     removeFile(0);
+}
+
+void KDirWatch_UnitTest::twoChangesInOneSecond() // watch a dir, create two files in it within one second
+{
+#ifdef Q_OS_WIN
+    if (m_stat) {
+        QSKIP("stat() has whole seconds only on Windows");
+    }
+#endif
+    KDirWatch watch;
+    watch.addDir(m_path);
+    watch.startScan();
+
+    // Both changes fall in one second when they start at the beginning of one.
+    const qint64 previousSecond = QDateTime::currentSecsSinceEpoch();
+    while (QDateTime::currentSecsSinceEpoch() == previousSecond) {
+        QTest::qWait(10);
+    }
+    const qint64 second = QDateTime::currentSecsSinceEpoch();
+
+    createFile(0);
+    QVERIFY(waitForOneSignal(watch, SIGNAL(dirty(QString)), m_path));
+    createFile(1);
+    QVERIFY(waitForOneSignal(watch, SIGNAL(dirty(QString)), m_path));
+
+    removeFile(0);
+    removeFile(1);
+    if (QDateTime::currentSecsSinceEpoch() != second) {
+        QSKIP("The two changes did not fall within one second");
+    }
 }
 
 void KDirWatch_UnitTest::touch1000Files()
@@ -328,7 +362,7 @@ void KDirWatch_UnitTest::removeAndReAdd()
     watch.removeDir(m_path);
     watch.addDir(m_path);
     if (watch.internalMethod() != KDirWatch::INotify) {
-        waitUntilMTimeChange(m_path); // necessary for FAM and QFSWatcher
+        waitUntilMTimeChange(m_path); // necessary for QFSWatcher
     }
     createFile(1);
     QVERIFY(waitForOneSignal(watch, SIGNAL(dirty(QString)), m_path));
@@ -337,6 +371,12 @@ void KDirWatch_UnitTest::removeAndReAdd()
 void KDirWatch_UnitTest::watchNonExistent()
 {
     KDirWatch watch;
+#ifdef Q_OS_WIN
+    if (watch.internalMethod() == KDirWatch::QFSWatch) {
+        QSKIP("QFSWatch fails on Windows!");
+    }
+#endif
+
     // Watch "subdir", that doesn't exist yet
     const QString subdir = m_path + QLatin1String("subdir");
     QVERIFY(!QFile::exists(subdir));
@@ -353,7 +393,7 @@ void KDirWatch_UnitTest::watchNonExistent()
 
     QVERIFY(waitForOneSignal(watch, SIGNAL(created(QString)), subdir));
 
-    KDirWatch::statistics();
+    qCDebug(KCOREADDONS_DEBUG) << &watch;
 
     // Play with addDir/removeDir, just for fun
     watch.addDir(subdir);
@@ -367,7 +407,7 @@ void KDirWatch_UnitTest::watchNonExistent()
     watch.addFile(file1); // doesn't exist yet
     watch.removeFile(file1); // forget it again
 
-    KDirWatch::statistics();
+    qCDebug(KCOREADDONS_DEBUG) << &watch;
 
     QVERIFY(!QFile::exists(file));
     // Now create it, KDirWatch should emit created
@@ -387,8 +427,8 @@ void KDirWatch_UnitTest::watchNonExistentWithSingleton()
 {
     const QString file = QLatin1String("/root/.ssh/authorized_keys");
     KDirWatch::self()->addFile(file);
-    // When running this test in KDIRWATCH_METHOD=QFSWatch, or when FAM is not available
-    // and we fallback to qfswatch when inotify fails above, we end up creating the fsWatch
+    // When running this test in KDIRWATCH_METHOD=QFSWatch, or when we fallback to qfswatch
+    // when inotify fails above, we end up creating the fsWatch
     // in the kdirwatch singleton. Bug 261541 discovered that Qt hanged when deleting fsWatch
     // once QCoreApp was gone, this is what this test is about.
 }
@@ -405,7 +445,7 @@ void KDirWatch_UnitTest::testDelete()
     KDirWatch watch;
     watch.addFile(file1);
 
-    KDirWatch::statistics();
+    qCDebug(KCOREADDONS_DEBUG) << &watch;
 
     QSignalSpy spyDirty(&watch, &KDirWatch::dirty);
     QFile::remove(file1);
@@ -414,11 +454,22 @@ void KDirWatch_UnitTest::testDelete()
     QCOMPARE(spyDirty.count(), 0);
 }
 
+void KDirWatch_UnitTest::testDeleteAndRecreateFile_data()
+{
+    QTest::addColumn<QString>("subdirName");
+    QTest::addColumn<QString>("fileName");
+    QTest::newRow("ascii") << QStringLiteral("subdir_delete_ascii") << QStringLiteral("/1");
+    QTest::newRow("unicode-file") << QStringLiteral("subdir_delete_unicode_file") << QStringLiteral("/\u8cc7\u6599-\u00e9");
+    QTest::newRow("unicode-directory") << QStringLiteral("subdir_delete_\u8cc7\u6599") << QStringLiteral("/1");
+}
+
 void KDirWatch_UnitTest::testDeleteAndRecreateFile() // Useful for /etc/localtime for instance
 {
-    const QString subdir = m_path + QLatin1String("subdir");
+    QFETCH(QString, subdirName);
+    QFETCH(QString, fileName);
+    const QString subdir = m_path + subdirName;
     QDir().mkdir(subdir);
-    const QString file1 = subdir + QLatin1String("/1");
+    const QString file1 = subdir + fileName;
     if (!QFile::exists(file1)) {
         createFile(file1);
     }
@@ -493,23 +544,29 @@ void KDirWatch_UnitTest::testDeleteAndRecreateDir()
 {
     // Like KDirModelTest::testOverwriteFileWithDir does at the end.
     // The linux-2.6.31 bug made kdirwatch emit deletion signals about the -new- dir!
-    QTemporaryDir *tempDir1 = new QTemporaryDir(QDir::tempPath() + QLatin1Char('/') + QLatin1String("olddir-"));
+    auto tempDir1 = std::make_unique<QTemporaryDir>(QDir::tempPath() + QLatin1Char('/') + QLatin1String("olddir-"));
     KDirWatch watch;
     const QString path1 = tempDir1->path() + QLatin1Char('/');
     watch.addDir(path1);
 
-    delete tempDir1;
-    QTemporaryDir *tempDir2 = new QTemporaryDir(QDir::tempPath() + QLatin1Char('/') + QLatin1String("newdir-"));
+    tempDir1.reset();
+
+    auto tempDir2 = std::make_unique<QTemporaryDir>(QDir::tempPath() + QLatin1Char('/') + QLatin1String("newdir-"));
     const QString path2 = tempDir2->path() + QLatin1Char('/');
     watch.addDir(path2);
 
     QVERIFY(waitForOneSignal(watch, SIGNAL(deleted(QString)), path1));
-
-    delete tempDir2;
 }
 
 void KDirWatch_UnitTest::testMoveTo()
 {
+    KDirWatch watch;
+#ifdef Q_OS_WIN
+    if (watch.internalMethod() == KDirWatch::QFSWatch) {
+        QSKIP("QFSWatch fails on Windows!");
+    }
+#endif
+
     // This reproduces the famous digikam crash, #222974
     // A watched file was being rewritten (overwritten by ksavefile),
     // which gives inotify notifications "moved_to" followed by "delete_self"
@@ -523,7 +580,6 @@ void KDirWatch_UnitTest::testMoveTo()
     const QString file1 = m_path + QLatin1String("moveTo");
     createFile(file1);
 
-    KDirWatch watch;
     watch.addDir(m_path);
     watch.addFile(file1);
     watch.startScan();
@@ -549,8 +605,11 @@ void KDirWatch_UnitTest::testMoveTo()
         QCOMPARE(spyCreated.count(), 1);
         QCOMPARE(spyCreated[0][0].toString(), file1);
 
-        QCOMPARE(spyDirty.size(), 2);
-        QCOMPARE(spyDirty[1][0].toString(), filetemp);
+        // The directory comes once from the inotify events and once more from its own timestamp.
+        QVERIFY(spyDirty.size() >= 2);
+        QVERIFY(std::any_of(spyDirty.cbegin(), spyDirty.cend(), [&filetemp](const QVariantList &args) {
+            return args[0].toString() == filetemp;
+        }));
     }
 
     // make sure we're still watching it
@@ -562,11 +621,6 @@ void KDirWatch_UnitTest::testMoveTo()
     // Just touch another file to trigger a findSubEntry - this where the crash happened
     waitUntilMTimeChange(m_path);
     createFile(filetemp);
-#ifdef Q_OS_WIN
-    if (watch.internalMethod() == KDirWatch::QFSWatch) {
-        QEXPECT_FAIL(nullptr, "QFSWatch fails here on Windows!", Continue);
-    }
-#endif
     QVERIFY(waitForOneSignal(watch, SIGNAL(dirty(QString)), m_path));
 }
 
@@ -623,7 +677,7 @@ void KDirWatch_UnitTest::testHardlinkChange()
     // described on kde-core-devel (2009-07-03).
     // It shows that watching a specific file doesn't inform us that the file is
     // being recreated. Better watch the directory, for that.
-    // Well, it works with inotify (and fam - which uses inotify I guess?)
+    // Well, it works with inotify
 
     const QString existingFile = m_path + QLatin1String("ExistingFile");
     KDirWatch watch;
@@ -632,7 +686,7 @@ void KDirWatch_UnitTest::testHardlinkChange()
 
     QFile::remove(existingFile);
     const QString testFile = m_path + QLatin1String("TestFile");
-    QVERIFY(::link(QFile::encodeName(testFile).constData(), QFile::encodeName(existingFile).constData()) == 0); // make ExistingFile "point" to TestFile
+    QCOMPARE(::link(QFile::encodeName(testFile).constData(), QFile::encodeName(existingFile).constData()), 0); // make ExistingFile "point" to TestFile
     QVERIFY(QFile::exists(existingFile));
 
     QVERIFY(waitForRecreationSignal(watch, existingFile));
@@ -658,7 +712,7 @@ void KDirWatch_UnitTest::stopAndRestart()
 
     watch.stopDirScan(m_path);
 
-    qCDebug(KCOREADDONS_DEBUG) << "create file 2 at" << QDateTime::currentDateTime().toMSecsSinceEpoch();
+    qCDebug(KCOREADDONS_DEBUG) << "create file 2 at" << QDateTime::currentMSecsSinceEpoch();
     const QString file2 = createFile(2);
     QSignalSpy spyDirty(&watch, &KDirWatch::dirty);
     QTest::qWait(200);
@@ -674,17 +728,12 @@ void KDirWatch_UnitTest::stopAndRestart()
     // comparison ("trust QFSW since the mtime of dirs isn't modified")
 #endif
 
-    KDirWatch::statistics();
+    qCDebug(KCOREADDONS_DEBUG) << &watch;
 
     waitUntilMTimeChange(m_path); // necessary for the mtime comparison in scanEntry
 
-    qCDebug(KCOREADDONS_DEBUG) << "create file 3 at" << QDateTime::currentDateTime().toMSecsSinceEpoch();
+    qCDebug(KCOREADDONS_DEBUG) << "create file 3 at" << QDateTime::currentMSecsSinceEpoch();
     const QString file3 = createFile(3);
-#ifdef Q_OS_WIN
-    if (watch.internalMethod() == KDirWatch::QFSWatch) {
-        QEXPECT_FAIL(nullptr, "QFSWatch fails here on Windows!", Continue);
-    }
-#endif
     QVERIFY(waitForOneSignal(watch, SIGNAL(dirty(QString)), m_path));
 
     QFile::remove(file2);
@@ -720,8 +769,8 @@ void KDirWatch_UnitTest::testRelativeRefcounting()
     // its entries with it regardless of whether the entry was well-formed
     KDirWatch watch0;
 
-    if (watch0.internalMethod() != KDirWatch::INotify) {
-        // Only test on inotify. Otherwise Entry count expectations may diverge.
+    if (watch0.internalMethod() != KDirWatch::INotify && watch0.internalMethod() != KDirWatch::QFSWatch) {
+        // Only test on inotify & QFileSystemWatcher. Otherwise Entry count expectations may diverge.
         return;
     }
 
@@ -732,8 +781,10 @@ void KDirWatch_UnitTest::testRelativeRefcounting()
         // NOTE: addFile actually adds two entires: one for '.' to watch for the appearance of the file and one for the file.
         QCOMPARE(watch0.d->m_mapEntries.size(), initialSize + 2);
     }
-    // NOTE: we leak the directory entry from above but it has no clients so it's mostly harmless
-    QCOMPARE(watch0.d->m_mapEntries.size(), initialSize + 1);
+
+    // NOTE: we leak did the directory entry from above but, that was fixed with the use of QFileInfo(path).absolutePath();
+    // in KDirWatchPrivate::Entry::parentDirectory()
+    QCOMPARE(watch0.d->m_mapEntries.size(), initialSize);
 }
 
 void KDirWatch_UnitTest::testMoveToThread()
@@ -746,22 +797,40 @@ void KDirWatch_UnitTest::testMoveToThread()
         auto watch = new KDirWatch;
         watch->addDir(dir.path());
 
-        auto thread = new QThread;
-        watch->moveToThread(thread);
-        thread->start();
+        QThread thread;
+        watch->moveToThread(&thread);
+        thread.start();
 
         waitUntilMTimeChange(dir.path());
 
-        QObject::connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-        QObject::connect(thread, &QThread::finished, watch, &QObject::deleteLater);
+        QObject::connect(&thread, &QThread::finished, &thread, &QObject::deleteLater);
+        QObject::connect(&thread, &QThread::finished, watch, &QObject::deleteLater);
 
-        thread->quit();
-        thread->wait();
+        thread.quit();
+        thread.wait();
     }
     // trigger an event on the now deleted watch. This should not crash!
     const QString file = dir.path() + QLatin1String("/bar");
     createFile(file);
     waitUntilMTimeChange(file);
+}
+
+void KDirWatch_UnitTest::testWindowsDriveRemoved()
+{
+    // test that QDir::isRoot works as needed
+    // we use that in Entry::isRoot
+    // see KDirWatchPrivate::useQFSWatch & bug 499865 comment there
+#ifdef Q_OS_WIN
+    QVERIFY(QDir(QLatin1String("Y://")).isRoot());
+    QVERIFY(QDir(QLatin1String("Y:/")).isRoot());
+    QVERIFY(QDir(QLatin1String("Y:\\")).isRoot());
+    QVERIFY(QDir(QLatin1String("Y:\\\\")).isRoot());
+    QVERIFY(!QDir(QLatin1String("Y:/a")).isRoot());
+#else
+    QVERIFY(QDir(QLatin1String("/")).isRoot());
+    QVERIFY(QDir(QLatin1String("//")).isRoot());
+    QVERIFY(!QDir(QLatin1String("/test")).isRoot());
+#endif
 }
 
 #include "kdirwatch_unittest.moc"

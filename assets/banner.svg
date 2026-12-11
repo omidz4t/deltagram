@@ -1,0 +1,159 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 576" width="1024" height="576" fill="none">
+  <defs>
+    <!-- Subtle dot grid pattern (16x16 pitch, centered on multiples of 16) -->
+    <pattern id="dot-grid" x="8" y="8" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="8" cy="8" r="1.45" fill="#3a3d49"/>
+    </pattern>
+
+    <!-- Soft drop shadow under the logo squircle -->
+    <filter id="logo-drop-shadow" x="95" y="150" width="290" height="295" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#05060a" flood-opacity="0.55"/>
+    </filter>
+
+    <!-- === Logo definitions (exact vector logo from assets/logo.svg) === -->
+    <linearGradient id="sq-rim" x1="310" y1="163" x2="714" y2="861" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6d7b8e"/>
+      <stop offset="35%" stop-color="#536073"/>
+      <stop offset="72%" stop-color="#303848"/>
+      <stop offset="100%" stop-color="#272e3e"/>
+    </linearGradient>
+
+    <linearGradient id="sq-body" x1="310" y1="168" x2="714" y2="855" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3f4b5e"/>
+      <stop offset="50%" stop-color="#2c3647"/>
+      <stop offset="100%" stop-color="#19202e"/>
+    </linearGradient>
+
+    <linearGradient id="bubble-rim" x1="390" y1="256" x2="634" y2="767" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38aef6"/>
+      <stop offset="48%" stop-color="#2380df"/>
+      <stop offset="100%" stop-color="#1652b8"/>
+    </linearGradient>
+
+    <linearGradient id="bubble-body" x1="390" y1="268" x2="634" y2="754" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3db5f2"/>
+      <stop offset="50%" stop-color="#2c90ec"/>
+      <stop offset="100%" stop-color="#185fda"/>
+    </linearGradient>
+
+    <linearGradient id="bubble-glow-ring" x1="400" y1="264" x2="600" y2="756" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9ceeff" stop-opacity="0.78"/>
+      <stop offset="45%" stop-color="#5bc8fa" stop-opacity="0.48"/>
+      <stop offset="78%" stop-color="#38a2ee" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#38a2ee" stop-opacity="0.44"/>
+    </linearGradient>
+
+    <radialGradient id="bubble-glow-crown" cx="500" cy="252" r="185" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d8faff" stop-opacity="0.98"/>
+      <stop offset="52%" stop-color="#96e8ff" stop-opacity="0.56"/>
+      <stop offset="100%" stop-color="#38aef6" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="tri-fill" x1="512" y1="358" x2="512" y2="633" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="45%" stop-color="#f3f7fa"/>
+      <stop offset="82%" stop-color="#e8f0f6"/>
+      <stop offset="100%" stop-color="#dfe9f1"/>
+    </linearGradient>
+
+    <linearGradient id="tri-bevel" x1="512" y1="360" x2="512" y2="635" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d8e5ee"/>
+      <stop offset="50%" stop-color="#c2d6e4"/>
+      <stop offset="100%" stop-color="#a9c2d5"/>
+    </linearGradient>
+
+    <path id="sq-outer-path" d="M 349.15 163.15 L 674.85 163.15 C 731.85 163.15 778.95 169.05 816.95 207.05 C 854.95 245.05 860.85 292.15 860.85 349.15 L 860.85 674.85 C 860.85 731.85 854.95 778.95 816.95 816.95 C 778.95 854.95 731.85 860.85 674.85 860.85 L 349.15 860.85 C 292.15 860.85 245.05 854.95 207.05 816.95 C 169.05 778.95 163.15 731.85 163.15 674.85 L 163.15 349.15 C 163.15 292.15 169.05 245.05 207.05 207.05 C 245.05 169.05 292.15 163.15 349.15 163.15 Z"/>
+    <path id="sq-inner-path" d="M 353.5 168.8 L 670.5 168.8 C 726.5 168.8 773 174.8 810 211.8 C 847 248.8 855.2 295.5 855.2 353.5 L 855.2 670.5 C 855.2 726.5 847 773 810 810 C 773 847 726.5 855.2 670.5 855.2 L 353.5 855.2 C 295.5 855.2 248.8 847 211.8 810 C 174.8 773 168.8 726.5 168.8 670.5 L 168.8 353.5 C 168.8 295.5 174.8 248.8 211.8 211.8 C 248.8 174.8 295.5 168.8 353.5 168.8 Z"/>
+
+    <clipPath id="clip-sq-body">
+      <use href="#sq-inner-path"/>
+    </clipPath>
+
+    <path id="bubble-outer-path" d="M 628.5 739.5 A 256 256 0 1 1 712.1 671.2 C 716.5 702 732 730 750.5 750 C 754.5 756 750 767.5 735 767.5 C 699 768.5 662 758.5 628.5 739.5 Z"/>
+    <path id="bubble-inner-path" d="M 623.5 728 A 244 244 0 1 1 702 664.7 C 706.5 694 721 721 737 739.5 C 741.5 745.5 737.5 755.5 724 755.5 C 691 756.5 655 746.5 623.5 728 Z"/>
+
+    <clipPath id="clip-bubble-inner">
+      <use href="#bubble-inner-path"/>
+    </clipPath>
+
+    <path id="tri-path" d="M 512 379.5 L 646.1 611.75 L 377.9 611.75 Z"/>
+
+    <mask id="tri-mask" maskUnits="userSpaceOnUse" x="340" y="340" width="344" height="320">
+      <use href="#tri-path" stroke="#ffffff" stroke-width="42" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+    </mask>
+
+    <filter id="bubble-shadow" x="180" y="180" width="664" height="680" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="2" dy="16" stdDeviation="16" flood-color="#040b18" flood-opacity="0.72"/>
+    </filter>
+
+    <filter id="glow-blur-wide" x="200" y="200" width="624" height="624" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="11"/>
+    </filter>
+    <filter id="glow-blur-tight" x="200" y="200" width="624" height="624" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="2.8"/>
+    </filter>
+
+    <filter id="tri-bevel-blur" x="340" y="340" width="344" height="320" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="2.5"/>
+    </filter>
+
+    <filter id="tri-shadow" x="280" y="300" width="464" height="410" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#083078" flood-opacity="0.44"/>
+    </filter>
+  </defs>
+
+  <!-- 1. Dark Background + Dot Grid -->
+  <rect width="1024" height="576" fill="#191b24"/>
+  <rect width="1024" height="576" fill="url(#dot-grid)"/>
+
+  <!-- 2. Deltagram Logo (centered at x=238.5, y=288, squircle 216x216) -->
+  <g filter="url(#logo-drop-shadow)">
+    <g transform="translate(80.0, 129.5) scale(0.3096)">
+      <use href="#sq-outer-path" fill="url(#sq-rim)"/>
+      <use href="#sq-inner-path" fill="url(#sq-body)"/>
+
+      <g clip-path="url(#clip-sq-body)">
+        <g filter="url(#bubble-shadow)">
+          <use href="#bubble-outer-path" fill="url(#bubble-rim)"/>
+        </g>
+
+        <use href="#bubble-inner-path" fill="url(#bubble-body)"/>
+
+        <g clip-path="url(#clip-bubble-inner)">
+          <use href="#bubble-inner-path" stroke="url(#bubble-glow-ring)" stroke-width="20" fill="none" filter="url(#glow-blur-wide)"/>
+          <use href="#bubble-inner-path" stroke="url(#bubble-glow-crown)" stroke-width="24" fill="none" filter="url(#glow-blur-wide)"/>
+          <use href="#bubble-inner-path" stroke="url(#bubble-glow-ring)" stroke-width="4.5" fill="none" filter="url(#glow-blur-tight)"/>
+          <use href="#bubble-inner-path" stroke="url(#bubble-glow-crown)" stroke-width="6" fill="none" filter="url(#glow-blur-tight)"/>
+        </g>
+      </g>
+
+      <g filter="url(#tri-shadow)">
+        <g mask="url(#tri-mask)">
+          <use href="#tri-path" stroke="url(#tri-bevel)" stroke-width="44" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+          <use href="#tri-path" transform="translate(0, -5.5)" stroke="url(#tri-fill)" stroke-width="40" stroke-linejoin="round" stroke-linecap="round" fill="none" filter="url(#tri-bevel-blur)"/>
+        </g>
+      </g>
+    </g>
+  </g>
+
+  <!-- 3. Wordmark & Subtitle -->
+  <text
+    x="400.5"
+    y="297.5"
+    fill="#ffffff"
+    font-family="'Inter', 'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+    font-size="85"
+    font-weight="800"
+    letter-spacing="-1.1"
+  >deltagram</text>
+
+  <text
+    x="400.5"
+    y="348"
+    fill="#9ea3b2"
+    font-family="'Inter', 'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+    font-size="24.2"
+    font-weight="400"
+    letter-spacing="0.22"
+  >Delta Chat client built on Telegram Desktop</text>
+</svg>

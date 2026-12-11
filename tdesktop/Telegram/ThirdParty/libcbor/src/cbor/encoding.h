@@ -1,8 +1,6 @@
 /*
- * Copyright (c) 2014-2020 Pavel Kalvoda <me@pavelkalvoda.com>
- *
- * libcbor is free software; you can redistribute it and/or modify
- * it under the terms of the MIT license. See LICENSE for details.
+ * SPDX-FileCopyrightText: 2014-2026 Pavel Kalvoda <me@pavelkalvoda.com>
+ * SPDX-License-Identifier: MIT
  */
 
 #ifndef LIBCBOR_ENCODING_H
@@ -27,76 +25,74 @@ extern "C" {
  * case it is not modified).
  */
 
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_uint8(uint8_t, unsigned char *,
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_uint8(uint8_t, unsigned char*,
                                                      size_t);
 
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_uint16(uint16_t, unsigned char *,
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_uint16(uint16_t, unsigned char*,
                                                       size_t);
 
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_uint32(uint32_t, unsigned char *,
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_uint32(uint32_t, unsigned char*,
                                                       size_t);
 
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_uint64(uint64_t, unsigned char *,
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_uint64(uint64_t, unsigned char*,
                                                       size_t);
 
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_uint(uint64_t, unsigned char *,
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_uint(uint64_t, unsigned char*,
                                                     size_t);
 
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_negint8(uint8_t, unsigned char *,
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_negint8(uint8_t, unsigned char*,
                                                        size_t);
 
 _CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_negint16(uint16_t,
-                                                        unsigned char *,
-                                                        size_t);
+                                                        unsigned char*, size_t);
 
 _CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_negint32(uint32_t,
-                                                        unsigned char *,
-                                                        size_t);
+                                                        unsigned char*, size_t);
 
 _CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_negint64(uint64_t,
-                                                        unsigned char *,
-                                                        size_t);
+                                                        unsigned char*, size_t);
 
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_negint(uint64_t, unsigned char *,
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_negint(uint64_t, unsigned char*,
                                                       size_t);
 
 _CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_bytestring_start(size_t,
-                                                                unsigned char *,
+                                                                unsigned char*,
                                                                 size_t);
 
 _CBOR_NODISCARD CBOR_EXPORT size_t
-cbor_encode_indef_bytestring_start(unsigned char *, size_t);
+cbor_encode_indef_bytestring_start(unsigned char*, size_t);
 
 _CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_string_start(size_t,
-                                                            unsigned char *,
+                                                            unsigned char*,
                                                             size_t);
 
 _CBOR_NODISCARD CBOR_EXPORT size_t
-cbor_encode_indef_string_start(unsigned char *, size_t);
+cbor_encode_indef_string_start(unsigned char*, size_t);
 
 _CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_array_start(size_t,
-                                                           unsigned char *,
+                                                           unsigned char*,
                                                            size_t);
 
-_CBOR_NODISCARD CBOR_EXPORT size_t
-cbor_encode_indef_array_start(unsigned char *, size_t);
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_indef_array_start(unsigned char*,
+                                                                 size_t);
 
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_map_start(size_t,
-                                                         unsigned char *,
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_map_start(size_t, unsigned char*,
                                                          size_t);
 
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_indef_map_start(unsigned char *,
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_indef_map_start(unsigned char*,
                                                                size_t);
 
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_tag(uint64_t, unsigned char *,
+/** Encodes a tag header (see the `CBOR_TAG_*` constants in `cbor/tags.h`, e.g.
+ * #CBOR_TAG_DATETIME_STRING, for RFC 8949 tags) */
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_tag(uint64_t, unsigned char*,
                                                    size_t);
 
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_bool(bool, unsigned char *,
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_bool(bool, unsigned char*,
                                                     size_t);
 
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_null(unsigned char *, size_t);
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_null(unsigned char*, size_t);
 
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_undef(unsigned char *, size_t);
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_undef(unsigned char*, size_t);
 
 /** Encodes a half-precision float
  *
@@ -116,21 +112,39 @@ _CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_undef(unsigned char *, size_t);
  *     is cut off to represent the 'magnitude' of the input, by which we
  *     mean (-1)^{signbit} x 1.0e{exponent}. The value in the significand is
  * lost.
+ *   - If the logical value of the exponent is > 15 (i.e. the magnitude is
+ *     >= 65536, beyond the largest finite half-float 65504), the output is
+ *     infinity with the sign bit preserved
  *   - In all other cases, the sign bit, the exponent, and 10 most significant
  * bits of the significand are kept
+ *
+ * Note: NaN sign and the top 10 bits of the payload are preserved. Signaling
+ * NaN payloads are preserved on a best-effort basis: some CPUs quiet them
+ * when the value passes through a floating point register.
  */
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_half(float, unsigned char *,
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_half(float, unsigned char*,
                                                     size_t);
-
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_single(float, unsigned char *,
+/** Encodes a single precision float
+ *
+ * The IEEE 754 bit pattern is preserved, including the sign and payload of
+ * NaNs. Signaling NaN payloads are preserved on a best-effort basis: some
+ * CPUs quiet them when the value passes through a floating point register.
+ */
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_single(float, unsigned char*,
                                                       size_t);
 
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_double(double, unsigned char *,
+/** Encodes a double precision float
+ *
+ * The IEEE 754 bit pattern is preserved, including the sign and payload of
+ * NaNs. Signaling NaN payloads are preserved on a best-effort basis: some
+ * CPUs quiet them when the value passes through a floating point register.
+ */
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_double(double, unsigned char*,
                                                       size_t);
 
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_break(unsigned char *, size_t);
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_break(unsigned char*, size_t);
 
-_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_ctrl(uint8_t, unsigned char *,
+_CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_ctrl(uint8_t, unsigned char*,
                                                     size_t);
 
 #ifdef __cplusplus

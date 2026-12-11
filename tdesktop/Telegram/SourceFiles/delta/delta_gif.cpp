@@ -496,7 +496,7 @@ public:
 
 protected:
 	void paintEvent(QPaintEvent *e) override {
-		Painter p(this);
+		QPainter p(this);
 		p.fillRect(rect(), st().categoriesBg);
 		const auto count = int(std::size(kCategories));
 		if (count <= 0 || width() <= 0) {
@@ -733,6 +733,7 @@ struct GifPickerWidget::Impl {
 	QPointer<Ui::RoundButton> secondaryBtn;
 	QPointer<Ui::RoundButton> retryBtn;
 	PeerData *targetPeer = nullptr;
+	int accountGen = 0;
 
 	GifCategory category = GifCategory::Trending;
 	QString activeSearch;
@@ -1476,6 +1477,15 @@ GifPickerWidget::~GifPickerWidget() = default;
 
 void GifPickerWidget::setTargetPeer(PeerData *peer) {
 	_impl->targetPeer = peer;
+	const auto gen = AccountGeneration();
+	if (_impl->accountGen != gen) {
+		_impl->accountGen = gen;
+		if (_impl->isShowingSaved()) {
+			_impl->loadSavedGifs();
+		} else {
+			_impl->syncUiState();
+		}
+	}
 }
 
 rpl::producer<> GifPickerWidget::cancelRequests() const {
@@ -1557,7 +1567,7 @@ void GifPickerWidget::visibleTopBottomUpdated(int visibleTop, int visibleBottom)
 }
 
 void GifPickerWidget::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	QPainter p(this);
 	p.fillRect(e->rect(), st().bg);
 
 	const auto w = width();

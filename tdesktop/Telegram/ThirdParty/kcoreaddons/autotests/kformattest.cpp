@@ -12,15 +12,19 @@
 #include "kformattest.h"
 
 #include <QTest>
+#include <QTimeZone>
 
 #include "kformat.h"
+
+using namespace Qt::Literals;
 
 void setupEnvironment()
 {
 #ifndef Q_OS_WIN
     // ignore translations
-    qputenv("XDG_DATA_DIRS", "does-not-exist");
+    qputenv("XDG_DATA_DIRS", "/does-not-exist");
 #endif
+    qputenv("TZ", "Asia/Kolkata");
 }
 Q_CONSTRUCTOR_FUNCTION(setupEnvironment)
 
@@ -118,12 +122,11 @@ void KFormatTest::formatValue()
              QString::fromUtf8("10.6 µm"));
 }
 
-enum TimeConstants {
-    MSecsInDay = 86400000,
-    MSecsInHour = 3600000,
-    MSecsInMinute = 60000,
-    MSecsInSecond = 1000,
-};
+constexpr quint64 MSecsInYear = (quint64)1000 * 60 * 60 * 24 * 365; // approximation of a year
+constexpr quint64 MSecsInDay = 1000 * 60 * 60 * 24;
+constexpr quint64 MSecsInHour = 3600000;
+constexpr quint64 MSecsInMinute = 60000;
+constexpr quint64 MSecsInSecond = 1000;
 
 void KFormatTest::formatDuration()
 {
@@ -273,6 +276,31 @@ void KFormatTest::formatDuration()
     QCOMPARE(format.formatDuration(doubleDay, options), QStringLiteral("14708m03.700s"));
     QCOMPARE(format.formatDuration(roundingIssues, options), QStringLiteral("179m59.900s"));
     QCOMPARE(format.formatDuration(largeValue, options), QStringLiteral("166666m39.999s"));
+
+    // ensure inline options work
+    QCOMPARE(format.formatDuration(12 * MSecsInHour + 59 * MSecsInMinute, KFormat::AbbreviatedDuration | KFormat::HideSeconds), "12 hr 59 min"_L1);
+}
+
+void KFormatTest::formatAbbreviatedDuration()
+{
+    KFormat fmt(QLocale::c());
+    KFormat::DurationFormatOptions opt = KFormat::AbbreviatedDuration;
+
+    QCOMPARE(fmt.formatDuration(0, opt), "0 sec"_L1);
+    QCOMPARE(fmt.formatDuration(0, opt | KFormat::HideSeconds), "0 min"_L1);
+    QCOMPARE(fmt.formatDuration(MSecsInSecond, opt), "1 sec"_L1);
+    QCOMPARE(fmt.formatDuration(MSecsInMinute, opt), "1 min 0 sec"_L1);
+    QCOMPARE(fmt.formatDuration(MSecsInMinute, opt | KFormat::HideSeconds), "1 min"_L1);
+    QCOMPARE(fmt.formatDuration(MSecsInHour, opt), "1 hr 0 min"_L1);
+    QCOMPARE(fmt.formatDuration(MSecsInHour, opt | KFormat::HideSeconds), "1 hr 0 min"_L1);
+    QCOMPARE(fmt.formatDuration(MSecsInHour, opt | KFormat::HideSeconds | KFormat::FoldHours), "60 min"_L1);
+    QCOMPARE(fmt.formatDuration(12 * MSecsInHour + 59 * MSecsInMinute, opt | KFormat::HideSeconds), "12 hr 59 min"_L1);
+    QCOMPARE(fmt.formatDuration(17 * MSecsInDay + 2 * MSecsInHour + 19 * MSecsInMinute, opt), "17 d 2 hr"_L1);
+    QCOMPARE(fmt.formatDuration(19 * MSecsInMinute + 5 * MSecsInSecond, opt), "19 min 5 sec"_L1);
+    QCOMPARE(fmt.formatDuration(19 * MSecsInMinute + 5 * MSecsInSecond, opt | KFormat::HideSeconds), "19 min"_L1);
+    QCOMPARE(fmt.formatDuration(2 * MSecsInYear + 2 * MSecsInHour + 19 * MSecsInMinute, opt), "2 yr"_L1);
+
+    QCOMPARE(fmt.formatDuration(2 * MSecsInYear + 4 * MSecsInDay + 19 * MSecsInMinute, opt), "2 yr 4 d"_L1);
 }
 
 void KFormatTest::formatDecimalDuration()
@@ -318,7 +346,6 @@ void KFormatTest::formatRelativeDate()
     KFormat format(QLocale::c());
 
     QDate testDate = QDate::currentDate();
-
     QCOMPARE(format.formatRelativeDate(testDate, QLocale::LongFormat), QStringLiteral("Today"));
     QCOMPARE(format.formatRelativeDate(testDate, QLocale::ShortFormat), QStringLiteral("Today"));
     QCOMPARE(format.formatRelativeDate(testDate, QLocale::NarrowFormat), QStringLiteral("Today"));
@@ -365,17 +392,34 @@ void KFormatTest::formatRelativeDate()
     }
 
     QDateTime testDateTime = now.addSecs(-3600);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 11, 0)
+    QCOMPARE(format.formatRelativeDateTime(testDateTime, QLocale::ShortFormat),
+             QStringLiteral("Today at %1").arg(testDateTime.toString(QStringLiteral("hh:mm"))));
+#else
     QCOMPARE(format.formatRelativeDateTime(testDateTime, QLocale::ShortFormat),
              QStringLiteral("Today at %1").arg(testDateTime.toString(QStringLiteral("hh:mm:ss"))));
+#endif
 
+    // Use a safety margin (e.g -15s instead of -1s) to avoid flackiness
     // 1 second ago
     now = QDateTime::currentDateTime();
-    testDateTime = now.addSecs(-1);
+    testDateTime = now.addSecs(-15);
     QCOMPARE(format.formatRelativeDateTime(testDateTime, QLocale::ShortFormat), QStringLiteral("Just now"));
 
+    // 1 second ahead
+    now = QDateTime::currentDateTime();
+    testDateTime = now.addSecs(15);
+    QCOMPARE(format.formatRelativeDateTime(testDateTime, QLocale::ShortFormat), QStringLiteral("Now"));
+
     // 5 minutes ago
-    testDateTime = now.addSecs(-300);
+    now = QDateTime::currentDateTime();
+    testDateTime = now.addSecs(-330);
     QCOMPARE(format.formatRelativeDateTime(testDateTime, QLocale::ShortFormat), QStringLiteral("5 minute(s) ago"));
+
+    // 5 minutes ahead
+    now = QDateTime::currentDateTime();
+    testDateTime = now.addSecs(330);
+    QCOMPARE(format.formatRelativeDateTime(testDateTime, QLocale::ShortFormat), "In 5 minute(s)"_L1);
 
     testDateTime = QDateTime(QDate::currentDate().addDays(8), QTime(3, 0, 0));
     QCOMPARE(format.formatRelativeDateTime(testDateTime, QLocale::LongFormat),
@@ -383,7 +427,7 @@ void KFormatTest::formatRelativeDate()
                  .arg(QLocale::c().toString(testDateTime.date(), QLocale::LongFormat), QLocale::c().toString(testDateTime.time(), QLocale::ShortFormat)));
 
     // 2021-10-03 07:33:57.000
-    testDateTime = QDateTime::fromMSecsSinceEpoch(1633239237000, Qt::UTC);
+    testDateTime = QDateTime::fromMSecsSinceEpoch(1633239237000, QTimeZone::utc());
     QCOMPARE(format.formatRelativeDateTime(testDateTime, QLocale::LongFormat),
              QStringLiteral("%1 at %2")
                  .arg(QLocale::c().toString(testDateTime.date(), QLocale::LongFormat), QLocale::c().toString(testDateTime.time(), QLocale::ShortFormat)));
@@ -392,9 +436,199 @@ void KFormatTest::formatRelativeDate()
                  .arg(QLocale::c().toString(testDateTime.date(), QLocale::ShortFormat), QLocale::c().toString(testDateTime.time(), QLocale::ShortFormat)));
 
     // With a different local for double check
-    QLocale englishLocal = QLocale::English;
-    KFormat formatEnglish(englishLocal);
-    QCOMPARE(formatEnglish.formatRelativeDateTime(testDateTime, QLocale::LongFormat), QStringLiteral("Sunday, October 3, 2021 at 5:33 AM"));
+    QLocale frenchLocal = QLocale::French;
+    KFormat formatFrench(frenchLocal);
+    QCOMPARE(formatFrench.formatRelativeDateTime(testDateTime, QLocale::LongFormat), QStringLiteral("Dimanche 3 octobre 2021 at 05:33"));
+
+    // narrow format
+    testDateTime = QDateTime::currentDateTime().addSecs(-15);
+    QCOMPARE(format.formatRelativeDateTime(testDateTime, QLocale::NarrowFormat), "Just now"_L1);
+    testDateTime = QDateTime::currentDateTime().addSecs(15);
+    QCOMPARE(format.formatRelativeDateTime(testDateTime, QLocale::NarrowFormat), "Now"_L1);
+
+    testDateTime = QDateTime::currentDateTime().addSecs(-330);
+    QCOMPARE(format.formatRelativeDateTime(testDateTime, QLocale::NarrowFormat), "5 min(s) ago"_L1);
+    testDateTime = QDateTime::currentDateTime().addSecs(330);
+    QCOMPARE(format.formatRelativeDateTime(testDateTime, QLocale::NarrowFormat), "5 min(s)"_L1);
+}
+
+void KFormatTest::formatRelativeDateTimeInOtherTimeZone_data()
+{
+    QTest::addColumn<QByteArray>("timeZone");
+    QTest::addColumn<int>("daysFromToday");
+    QTest::addColumn<QString>("expectedDay");
+
+    // The local time zone is Asia/Kolkata. These zones are 11 hours behind and 14 hours ahead of UTC,
+    // so their date differs from the UTC date or from the local date for most of the day.
+    QTest::newRow("Pago Pago, yesterday") << QByteArray("Pacific/Pago_Pago") << -1 << QStringLiteral("Yesterday");
+    QTest::newRow("Pago Pago, tomorrow") << QByteArray("Pacific/Pago_Pago") << 1 << QStringLiteral("Tomorrow");
+    QTest::newRow("Kiritimati, yesterday") << QByteArray("Pacific/Kiritimati") << -1 << QStringLiteral("Yesterday");
+    QTest::newRow("Kiritimati, tomorrow") << QByteArray("Pacific/Kiritimati") << 1 << QStringLiteral("Tomorrow");
+}
+
+void KFormatTest::formatRelativeDateTimeInOtherTimeZone()
+{
+    QFETCH(QByteArray, timeZone);
+    QFETCH(int, daysFromToday);
+    QFETCH(QString, expectedDay);
+
+    const QTimeZone zone(timeZone);
+    QVERIFY(zone.isValid());
+    KFormat format(QLocale::c());
+
+    // The day is counted in the time zone of the date, which is also the one its time is shown in.
+    const QDate today = QDateTime::currentDateTime(zone).date();
+    const QDateTime dateTime(today.addDays(daysFromToday), QTime(12, 0), zone);
+    QCOMPARE(format.formatRelativeDateTime(dateTime, QLocale::ShortFormat),
+             QStringLiteral("%1 at %2").arg(expectedDay, QLocale::c().toString(QTime(12, 0), QLocale::ShortFormat)));
+}
+
+void KFormatTest::formatTime()
+{
+    if (QTimeZone::systemTimeZone().id() != "Asia/Kolkata") {
+        qDebug() << QTimeZone::systemTimeZone().id();
+        QSKIP("Changing timezone not working on this platform!");
+    }
+
+    KFormat fmt(QLocale(u"en_GB"));
+    QCOMPARE(fmt.formatTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone::LocalTime}, QLocale::ShortFormat, KFormat::AddTimezoneAbbreviation), "12:23"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone::utc()}, QLocale::ShortFormat, KFormat::AddTimezoneAbbreviation), "12:23 UTC"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone::utc()}, QLocale::ShortFormat, KFormat::AddTimezoneAbbreviationIfNeeded), "12:23 UTC"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone("Asia/Kolkata")}, QLocale::ShortFormat, KFormat::AddTimezoneAbbreviationIfNeeded),
+             "12:23"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone("Asia/Kolkata")}, QLocale::ShortFormat, KFormat::AddTimezoneAbbreviation), "12:23 IST"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone("Europe/Brussels")}, QLocale::ShortFormat, KFormat::AddTimezoneAbbreviationIfNeeded),
+             "12:23 CEST"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 1, 23}, {12, 23, 45}, QTimeZone("Europe/Brussels")}, QLocale::ShortFormat, KFormat::AddTimezoneAbbreviation),
+             "12:23 CET"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 1, 23}, {12, 23, 45}, QTimeZone("Europe/Brussels")}, QLocale::ShortFormat, KFormat::DoNotAddTimeZone), "12:23"_L1);
+
+    QCOMPARE(fmt.formatTime({{2025, 1, 23}, {12, 23, 45}, QTimeZone::fromSecondsAheadOfUtc(0)}, QLocale::ShortFormat, KFormat::AddTimezoneAbbreviationIfNeeded),
+             "12:23 UTC"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 1, 23}, {12, 23, 45}, QTimeZone::fromSecondsAheadOfUtc(8 * 3600)},
+                            QLocale::ShortFormat,
+                            KFormat::AddTimezoneAbbreviationIfNeeded),
+             "12:23 UTC+08:00"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 1, 23}, {12, 23, 45}, QTimeZone::fromSecondsAheadOfUtc(5.5 * 3600)},
+                            QLocale::ShortFormat,
+                            KFormat::AddTimezoneAbbreviationIfNeeded),
+             "12:23"_L1);
+
+    KFormat de_fmt(QLocale(u"de_DE"));
+    QCOMPARE(de_fmt.formatTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone("Europe/Brussels")}, QLocale::ShortFormat, KFormat::AddTimezoneAbbreviationIfNeeded),
+             "12:23 MESZ"_L1);
+
+    // and now all the same tests in long-format
+    QCOMPARE(fmt.formatTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone::LocalTime}, QLocale::LongFormat, KFormat::AddTimezoneAbbreviation), "12:23:45"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone::utc()}, QLocale::LongFormat, KFormat::AddTimezoneAbbreviation), "12:23:45 UTC"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone::utc()}, QLocale::LongFormat, KFormat::AddTimezoneAbbreviationIfNeeded), "12:23:45 UTC"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone("Asia/Kolkata")}, QLocale::LongFormat, KFormat::AddTimezoneAbbreviationIfNeeded),
+             "12:23:45"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone("Asia/Kolkata")}, QLocale::LongFormat, KFormat::AddTimezoneAbbreviation),
+             "12:23:45 IST"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone("Europe/Brussels")}, QLocale::LongFormat, KFormat::AddTimezoneAbbreviationIfNeeded),
+             "12:23:45 CEST"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 1, 23}, {12, 23, 45}, QTimeZone("Europe/Brussels")}, QLocale::LongFormat, KFormat::AddTimezoneAbbreviation),
+             "12:23:45 CET"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 1, 23}, {12, 23, 45}, QTimeZone("Europe/Brussels")}, QLocale::LongFormat, KFormat::DoNotAddTimeZone), "12:23:45"_L1);
+
+    QCOMPARE(fmt.formatTime({{2025, 1, 23}, {12, 23, 45}, QTimeZone::fromSecondsAheadOfUtc(0)}, QLocale::LongFormat, KFormat::AddTimezoneAbbreviationIfNeeded),
+             "12:23:45 UTC"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 1, 23}, {12, 23, 45}, QTimeZone::fromSecondsAheadOfUtc(8 * 3600)},
+                            QLocale::LongFormat,
+                            KFormat::AddTimezoneAbbreviationIfNeeded),
+             "12:23:45 UTC+08:00"_L1);
+    QCOMPARE(fmt.formatTime({{2025, 1, 23}, {12, 23, 45}, QTimeZone::fromSecondsAheadOfUtc(5.5 * 3600)},
+                            QLocale::LongFormat,
+                            KFormat::AddTimezoneAbbreviationIfNeeded),
+             "12:23:45"_L1);
+
+    QCOMPARE(de_fmt.formatTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone("Europe/Brussels")}, QLocale::LongFormat, KFormat::AddTimezoneAbbreviationIfNeeded),
+             "12:23:45 MESZ"_L1);
+}
+
+void KFormatTest::formatDateTime()
+{
+    if (QTimeZone::systemTimeZone().id() != "Asia/Kolkata") {
+        qDebug() << QTimeZone::systemTimeZone().id();
+        QSKIP("Changing timezone not working on this platform!");
+    }
+
+    KFormat fmt(QLocale(u"en_GB"));
+    QCOMPARE(fmt.formatDateTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone::LocalTime}, QLocale::ShortFormat, KFormat::AddTimezoneAbbreviation),
+             "23/05/2025 12:23"_L1);
+    QCOMPARE(fmt.formatDateTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone::utc()}, QLocale::ShortFormat, KFormat::AddTimezoneAbbreviation),
+             "23/05/2025 12:23 UTC"_L1);
+    QCOMPARE(fmt.formatDateTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone::utc()}, QLocale::ShortFormat, KFormat::AddTimezoneAbbreviationIfNeeded),
+             "23/05/2025 12:23 UTC"_L1);
+    QCOMPARE(fmt.formatDateTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone("Asia/Kolkata")}, QLocale::ShortFormat, KFormat::AddTimezoneAbbreviationIfNeeded),
+             "23/05/2025 12:23"_L1);
+    QCOMPARE(fmt.formatDateTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone("Asia/Kolkata")}, QLocale::ShortFormat, KFormat::AddTimezoneAbbreviation),
+             "23/05/2025 12:23 IST"_L1);
+
+    QCOMPARE(fmt.formatDateTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone("Europe/Brussels")}, QLocale::LongFormat, KFormat::AddTimezoneAbbreviationIfNeeded),
+             "Friday, 23 May 2025 12:23:45 CEST"_L1);
+    QCOMPARE(fmt.formatDateTime({{2025, 1, 23}, {12, 23, 45}, QTimeZone("Europe/Brussels")}, QLocale::LongFormat, KFormat::AddTimezoneAbbreviation),
+             "Thursday, 23 January 2025 12:23:45 CET"_L1);
+    QCOMPARE(fmt.formatDateTime({{2025, 1, 23}, {12, 23, 45}, QTimeZone("Europe/Brussels")}, QLocale::LongFormat, KFormat::DoNotAddTimeZone),
+             "Thursday, 23 January 2025 12:23:45"_L1);
+
+    QCOMPARE(
+        fmt.formatDateTime({{2025, 1, 23}, {12, 23, 45}, QTimeZone::fromSecondsAheadOfUtc(0)}, QLocale::LongFormat, KFormat::AddTimezoneAbbreviationIfNeeded),
+        "Thursday, 23 January 2025 12:23:45 UTC"_L1);
+    QCOMPARE(fmt.formatDateTime({{2025, 1, 23}, {12, 23, 45}, QTimeZone::fromSecondsAheadOfUtc(8 * 3600)},
+                                QLocale::LongFormat,
+                                KFormat::AddTimezoneAbbreviationIfNeeded),
+             "Thursday, 23 January 2025 12:23:45 UTC+08:00"_L1);
+    QCOMPARE(fmt.formatDateTime({{2025, 1, 23}, {12, 23, 45}, QTimeZone::fromSecondsAheadOfUtc(5.5 * 3600)},
+                                QLocale::LongFormat,
+                                KFormat::AddTimezoneAbbreviationIfNeeded),
+             "Thursday, 23 January 2025 12:23:45"_L1);
+
+    KFormat de_fmt(QLocale(u"de_DE"));
+    QCOMPARE(
+        de_fmt.formatDateTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone("America/New_York")}, QLocale::ShortFormat, KFormat::AddTimezoneAbbreviationIfNeeded),
+        "23.05.25 12:23 GMT-4"_L1);
+    QCOMPARE(de_fmt.formatDateTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone("America/New_York")}, QLocale::LongFormat, KFormat::DoNotAddTimeZone),
+             "Freitag, 23. Mai 2025 12:23:45"_L1);
+
+    QCOMPARE(de_fmt.formatDateTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone("Europe/Brussels")}, QLocale::ShortFormat, KFormat::AddTimezoneAbbreviationIfNeeded),
+             "23.05.25 12:23 MESZ"_L1);
+    QCOMPARE(de_fmt.formatDateTime({{2025, 5, 23}, {12, 23, 45}, QTimeZone("Europe/Brussels")}, QLocale::LongFormat, KFormat::AddTimezoneAbbreviationIfNeeded),
+             "Freitag, 23. Mai 2025 12:23:45 MESZ"_L1);
+}
+
+void KFormatTest::formatDistance()
+{
+    {
+        KFormat fmt(QLocale(u"en_US"));
+        QCOMPARE(fmt.formatDistance(0.0), "0 ft"_L1);
+        QCOMPARE(fmt.formatDistance(0.1), "0 ft"_L1);
+        QCOMPARE(fmt.formatDistance(0.3), "1 ft"_L1);
+        QCOMPARE(fmt.formatDistance(152.3), "500 ft"_L1);
+        QCOMPARE(fmt.formatDistance(152.5), "0.1 mi"_L1);
+        QCOMPARE(fmt.formatDistance(2414.6), "1.5 mi"_L1);
+        QCOMPARE(fmt.formatDistance(16100.0), "10 mi"_L1);
+        QCOMPARE(fmt.formatDistance(1610000.0), "1,000 mi"_L1);
+
+        QCOMPARE(fmt.formatDistance(0.0, KFormat::MetricDistanceUnits), "0 m"_L1);
+        QCOMPARE(fmt.formatDistance(0.1, KFormat::MetricDistanceUnits), "0 m"_L1);
+        QCOMPARE(fmt.formatDistance(0.5, KFormat::MetricDistanceUnits), "1 m"_L1);
+        QCOMPARE(fmt.formatDistance(123.4, KFormat::MetricDistanceUnits), "123 m"_L1);
+        QCOMPARE(fmt.formatDistance(1234.5, KFormat::MetricDistanceUnits), "1.2 km"_L1);
+        QCOMPARE(fmt.formatDistance(12345.6, KFormat::MetricDistanceUnits), "12 km"_L1);
+        QCOMPARE(fmt.formatDistance(1234567.8, KFormat::MetricDistanceUnits), "1,235 km"_L1);
+    }
+    {
+        KFormat fmt(QLocale(u"de_DE"));
+        QCOMPARE(fmt.formatDistance(0.0), "0 m"_L1);
+        QCOMPARE(fmt.formatDistance(0.1), "0 m"_L1);
+        QCOMPARE(fmt.formatDistance(0.5), "1 m"_L1);
+        QCOMPARE(fmt.formatDistance(123.4), "123 m"_L1);
+        QCOMPARE(fmt.formatDistance(1234.5), "1,2 km"_L1);
+        QCOMPARE(fmt.formatDistance(12345.6), "12 km"_L1);
+        QCOMPARE(fmt.formatDistance(1234567.8, KFormat::MetricDistanceUnits), "1.235 km"_L1);
+    }
 }
 
 QTEST_MAIN(KFormatTest)

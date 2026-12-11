@@ -31,6 +31,8 @@ class AniTests : public QObject
 private Q_SLOTS:
     void initTestCase()
     {
+        // addLibraryPath is a no-op if the path added is already present in the list
+        QCoreApplication::removeLibraryPath(QStringLiteral(PLUGIN_DIR));
         QCoreApplication::addLibraryPath(QStringLiteral(PLUGIN_DIR));
     }
 
@@ -48,7 +50,7 @@ private Q_SLOTS:
         QCOMPARE(reader.text(QStringLiteral("Author")), QStringLiteral("KDE Community"));
     }
 
-    void textRead()
+    void testRead()
     {
         QImageReader reader(QFINDTESTDATA("ani/test.ani"));
         QVERIFY(reader.canRead());

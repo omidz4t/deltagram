@@ -10,9 +10,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "delta/account_backend.h"
 #include "delta/delta_bridge.h"
 #include "delta/delta_calls.h"
-
-#include "settings/settings_common_session.h"
-
 #include "api/api_authorizations.h"
 #include "api/api_blocked_peers.h"
 #include "api/api_cloud_password.h"
@@ -38,40 +35,41 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_peer_values.h"
 #include "data/data_session.h"
 #include "history/view/media/history_view_media_common.h"
-#include "ui/chat/chat_style.h"
 #include "lang/lang_keys.h"
 #include "main/main_app_config.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
 #include "platform/platform_webauthn.h"
-#include "settings/settings_builder.h"
 #include "settings/cloud_password/settings_cloud_password_email_confirm.h"
 #include "settings/cloud_password/settings_cloud_password_input.h"
 #include "settings/cloud_password/settings_cloud_password_start.h"
-#include "settings/sections/settings_main.h"
 #include "settings/sections/settings_active_sessions.h"
 #include "settings/sections/settings_blocked_peers.h"
 #include "settings/sections/settings_global_ttl.h"
 #include "settings/sections/settings_local_passcode.h"
+#include "settings/sections/settings_main.h"
 #include "settings/sections/settings_passkeys.h"
 #include "settings/sections/settings_premium.h"
-#include "settings/settings_privacy_controllers.h"
 #include "settings/sections/settings_websites.h"
+#include "settings/settings_builder.h"
+#include "settings/settings_common_session.h"
+#include "settings/settings_privacy_controllers.h"
 #include "storage/storage_domain.h"
 #include "ui/boxes/confirm_box.h"
+#include "ui/chat/chat_style.h"
 #include "ui/effects/premium_graphics.h"
 #include "ui/layers/generic_box.h"
 #include "ui/painter.h"
-#include "ui/rect.h"
 #include "ui/text/format_values.h"
 #include "ui/text/text_utilities.h"
 #include "ui/toast/toast.h"
-#include "ui/vertical_list.h"
+#include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
-#include "ui/widgets/fields/input_field.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
+#include "ui/rect.h"
+#include "ui/vertical_list.h"
 #include "window/window_session_controller.h"
 #include "styles/style_boxes.h"
 #include "styles/style_dialogs.h"
@@ -341,13 +339,15 @@ bool CheckEditCloudPassword(not_null<::Main::Session*> session) {
 	return !current->outdatedClient;
 }
 
-object_ptr<Ui::BoxContent> EditCloudPasswordBox(not_null<::Main::Session*> session) {
+object_ptr<Ui::BoxContent> EditCloudPasswordBox(
+		not_null<::Main::Session*> session,
+		std::shared_ptr<Ui::Show> show) {
 	const auto current = session->api().cloudPassword().stateCurrent();
 	Assert(current.has_value());
 
-	auto result = Box<PasscodeBox>(
-		session,
-		PasscodeBox::CloudFields::From(*current));
+	auto fields = PasscodeBox::CloudFields::From(*current);
+	fields.customShow = std::move(show);
+	auto result = Box<PasscodeBox>(session, fields);
 	const auto box = result.data();
 
 	rpl::merge(
@@ -390,6 +390,7 @@ void OpenFileConfirmationsBox(not_null<Ui::GenericBox*> box) {
 		tr::lng_settings_edit_ip_confirm(),
 		st::settingsButtonNoIcon
 	))->toggleOn(rpl::single(settings->ipRevealWarning()));
+	ip->setAllowTextLines();
 	Ui::AddSkip(layout);
 	Ui::AddDividerText(layout, tr::lng_settings_edit_ip_confirm_about());
 
@@ -416,34 +417,6 @@ void OpenFileConfirmationsBox(not_null<Ui::GenericBox*> box) {
 
 	});
 	box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
-}
-
-void RemoveCloudPassword(not_null<Window::SessionController*> controller) {
-	const auto session = &controller->session();
-	const auto current = session->api().cloudPassword().stateCurrent();
-	Assert(current.has_value());
-
-	if (!current->hasPassword) {
-		session->api().cloudPassword().clearUnconfirmedPassword();
-		return;
-	}
-	auto fields = PasscodeBox::CloudFields::From(*current);
-	fields.turningOff = true;
-	auto box = Box<PasscodeBox>(session, fields);
-
-	rpl::merge(
-		box->newPasswordSet() | rpl::to_empty,
-		box->passwordReloadNeeded()
-	) | rpl::on_next([=] {
-		session->api().cloudPassword().reload();
-	}, box->lifetime());
-
-	box->clearUnconfirmedPassword(
-	) | rpl::on_next([=] {
-		session->api().cloudPassword().clearUnconfirmedPassword();
-	}, box->lifetime());
-
-	controller->show(std::move(box));
 }
 
 object_ptr<Ui::BoxContent> CloudPasswordAppOutdatedBox() {
@@ -579,7 +552,8 @@ void BuildSecuritySection(
 				? PasswordState::On
 				: PasswordState::Off;
 		})) | rpl::distinct_until_changed();
-		auto cloudLabel = rpl::duplicate(
+
+		auto cloudPasswordLabel = rpl::duplicate(
 			passwordState
 		) | rpl::map([=](PasswordState state) {
 			return (state == PasswordState::Loading)
@@ -588,39 +562,32 @@ void BuildSecuritySection(
 				? tr::lng_settings_cloud_password_on(tr::now)
 				: tr::lng_settings_cloud_password_off(tr::now);
 		});
+
 		builder.addButton({
 			.id = u"security/cloud_password"_q,
 			.title = tr::lng_settings_cloud_password_start_title(),
-			.icon = { &st::menuIconPermissions },
-			.label = std::move(cloudLabel),
-			.onClick = [=] {
-				const auto current = session->api().cloudPassword().stateCurrent();
-				if (!current) {
+			.icon = { &st::menuIcon2SV },
+			.label = std::move(cloudPasswordLabel),
+			.onClick = [=, passwordState = base::duplicate(passwordState)] {
+				const auto state = rpl::variable<PasswordState>(
+					base::duplicate(passwordState)).current();
+				if (state == PasswordState::Loading) {
 					return;
-				} else if (!current->unconfirmedPattern.isEmpty()) {
-					showOther(CloudPasswordEmailConfirmId());
-				} else if (current->hasPassword) {
+				} else if (state == PasswordState::On) {
 					showOther(CloudPasswordInputId());
-				} else {
+				} else if (state == PasswordState::Off) {
 					showOther(CloudPasswordStartId());
+				} else if (state == PasswordState::Unconfirmed) {
+					showOther(CloudPasswordEmailConfirmId());
 				}
 			},
-			.keywords = { u"password"_q, u"cloud"_q, u"2fa"_q },
+			.keywords = { u"password"_q, u"2fa"_q, u"two-factor"_q },
 		});
-		builder.add([controller, session](const WidgetContext &ctx) {
-			const auto reloadOnActivation = [=](Qt::ApplicationState state) {
-				if (state == Qt::ApplicationActive) {
-					session->api().cloudPassword().reload();
-				}
-			};
-			QObject::connect(
-				static_cast<QGuiApplication*>(QCoreApplication::instance()),
-				&QGuiApplication::applicationStateChanged,
-				ctx.container,
-				reloadOnActivation);
+
+		if (builder.needsControlData(u"security/cloud_password")
+			|| builder.needsControlData(u"security/login_email")) {
 			session->api().cloudPassword().reload();
-			return SectionBuilder::WidgetToAdd{};
-		});
+		}
 	}
 
 	if (Delta::UsesTelegramBackend(session)) {
@@ -643,19 +610,17 @@ void BuildSecuritySection(
 		});
 	}
 
-	if (Delta::UsesTelegramBackend(session)) {
-		builder.add([session, updateTrigger = rpl::duplicate(updateTrigger)](const WidgetContext &ctx) mutable {
-			std::move(updateTrigger) | rpl::on_next([=] {
-				session->api().selfDestruct().reload();
-			}, ctx.container->lifetime());
-			return SectionBuilder::WidgetToAdd{};
-		});
+	if (Delta::UsesTelegramBackend(session)
+		&& builder.needsControlData(u"security/ttl")) {
+		rpl::duplicate(updateTrigger) | rpl::on_next([=] {
+			session->api().selfDestruct().reload();
+		}, builder.container()->lifetime());
 	}
 
 	auto passcodeHas = rpl::single(rpl::empty) | rpl::then(
 		session->domain().local().localPasscodeChanged()
 	) | rpl::map([=] {
-		return session->domain().local().hasLocalPasscode();
+		return session->domain().local().hasPasscode();
 	});
 	auto passcodeLabel = rpl::combine(
 		tr::lng_settings_cloud_password_on(),
@@ -681,10 +646,13 @@ void BuildSecuritySection(
 	});
 
 	if (Delta::UsesTelegramBackend(session) && session->passkeys().possible()) {
+		const auto updates = builder.needsControlData(u"security/passkeys")
+			? session->passkeys().requestList()
+			: rpl::producer<>();
+		auto changed = rpl::single() | rpl::then(rpl::duplicate(updates));
 		auto passkeysLabel = rpl::combine(
 			tr::lng_profile_loading(),
-			(rpl::single(rpl::empty_value())
-				| rpl::then(session->passkeys().requestList())) | rpl::map([=] {
+			rpl::duplicate(changed) | rpl::map([=] {
 				return session->passkeys().list().size();
 			})
 		) | rpl::map([=](const QString &loading, int count) {
@@ -697,8 +665,7 @@ void BuildSecuritySection(
 				: tr::lng_settings_cloud_password_off(tr::now);
 		});
 
-		auto passkeysShown = (rpl::single(rpl::empty_value())
-			| rpl::then(session->passkeys().requestList())) | rpl::map([=] {
+		auto passkeysShown = std::move(changed) | rpl::map([=] {
 			return Platform::WebAuthn::IsSupported()
 				|| !session->passkeys().list().empty();
 		});
@@ -745,9 +712,11 @@ void BuildSecuritySection(
 		return;
 	}
 
+	auto blocked = builder.needsControlData(u"security/blocked")
+		? session->api().blockedPeers().slice()
+		: rpl::producer<Api::BlockedPeers::Slice>();
 	auto blockedCount = rpl::combine(
-		session->api().blockedPeers().slice(
-		) | rpl::map([](const Api::BlockedPeers::Slice &data) {
+		std::move(blocked) | rpl::map([](const auto &data) {
 			return data.total;
 		}),
 		tr::lng_settings_no_blocked_users()
@@ -766,20 +735,13 @@ void BuildSecuritySection(
 		.keywords = { u"blocked"_q, u"ban"_q },
 	});
 
-	builder.add([session, updateTrigger = rpl::duplicate(updateTrigger)](const WidgetContext &ctx) mutable {
-		std::move(updateTrigger) | rpl::on_next([=] {
+	if (builder.needsControlData(u"security/blocked")) {
+		rpl::duplicate(updateTrigger) | rpl::on_next([=] {
 			session->api().blockedPeers().reload();
-		}, ctx.container->lifetime());
-		return SectionBuilder::WidgetToAdd{};
-	});
+		}, builder.container()->lifetime());
+	}
 
 	using namespace rpl::mappers;
-	builder.add([session, updateTrigger = rpl::duplicate(updateTrigger)](const WidgetContext &ctx) mutable {
-		std::move(updateTrigger) | rpl::on_next([=] {
-			session->api().websites().reload();
-		}, ctx.container->lifetime());
-		return SectionBuilder::WidgetToAdd{};
-	});
 	auto websiteCount = session->api().websites().totalValue();
 	auto websiteCountText = rpl::duplicate(
 		websiteCount
@@ -798,12 +760,12 @@ void BuildSecuritySection(
 		.shown = rpl::duplicate(websiteCount) | rpl::map(_1 > 0),
 	});
 
-	builder.add([session, updateTrigger = rpl::duplicate(updateTrigger)](const WidgetContext &ctx) mutable {
-		std::move(updateTrigger) | rpl::on_next([=] {
-			session->api().authorizations().reload();
-		}, ctx.container->lifetime());
-		return SectionBuilder::WidgetToAdd{};
-	});
+	if (builder.needsControlData(u"security/websites")) {
+		rpl::duplicate(updateTrigger) | rpl::on_next([=] {
+			session->api().websites().reload();
+		}, builder.container()->lifetime());
+	}
+
 	auto sessionCount = session->api().authorizations().totalValue(
 	) | rpl::map([](int count) {
 		return count ? QString::number(count) : QString();
@@ -819,6 +781,11 @@ void BuildSecuritySection(
 		.keywords = { u"sessions"_q, u"devices"_q, u"active"_q },
 	});
 
+	if (builder.needsControlData(u"security/sessions")) {
+		std::move(updateTrigger) | rpl::on_next([=] {
+			session->api().authorizations().reload();
+		}, builder.container()->lifetime());
+	}
 
 }
 

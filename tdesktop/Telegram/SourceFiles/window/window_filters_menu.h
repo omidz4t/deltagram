@@ -11,8 +11,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 #include "base/weak_qptr.h"
 #include "ui/effects/animations.h"
-#include "ui/widgets/side_bar_button.h"
 #include "ui/widgets/scroll_area.h"
+#include "ui/widgets/side_bar_button.h"
 
 namespace Data {
 struct ChatFilterTitle;
@@ -26,6 +26,7 @@ namespace Ui {
 class VerticalLayout;
 class VerticalLayoutReorder;
 enum class FilterIcon : uchar;
+struct FilterTitleIcon;
 enum class ChatsFiltersTabsMode;
 class PopupMenu;
 template <typename Widget>
@@ -63,16 +64,24 @@ private:
 	[[nodiscard]] bool premium() const;
 	[[nodiscard]] Ui::ChatsFiltersTabsMode tabsMode() const;
 	[[nodiscard]] const style::SideBarButton &buttonStyle() const;
-	[[nodiscard]] base::unique_qptr<Ui::SideBarButton> prepareAll();
 	[[nodiscard]] base::unique_qptr<Ui::SideBarButton> prepareButton(
 		not_null<Ui::VerticalLayout*> container,
 		FilterId id,
 		Data::ChatFilterTitle title,
 		Ui::FilterIcon icon,
 		bool locked = false,
-		bool toBeginning = false);
+		bool toBeginning = false,
+		const Ui::FilterTitleIcon *titleIcon = nullptr);
 	void setupMainMenuIcon();
 	void showMenu(QPoint position, FilterId id);
+	void showProfileMenu(
+		QPoint position,
+		int accountId,
+		QString name,
+		bool selected,
+		bool isFirst,
+		bool muted,
+		QString label);
 	void scrollToButton(not_null<Ui::RpWidget*> widget);
 	void applyFilterAt(int start, int delta);
 	void moveToFilter(int delta);
@@ -90,6 +99,7 @@ private:
 	not_null<Ui::VerticalLayout*> _container;
 	Ui::VerticalLayout *_list = nullptr;
 	Ui::VerticalLayout *_profileList = nullptr;
+	std::unique_ptr<Ui::VerticalLayoutReorder> _profileReorder;
 	int _profilesRevision = 0;
 	std::unique_ptr<Ui::VerticalLayoutReorder> _reorder;
 	base::unique_qptr<Ui::SideBarButton> _setup;
@@ -101,6 +111,7 @@ private:
 	int _reordering = 0;
 	bool _ignoreRefresh = false;
 	bool _waitingSuggested = false;
+	rpl::lifetime _titleIconsLifetime;
 
 	Api::RemoveComplexChatFilter _removeApi;
 

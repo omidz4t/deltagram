@@ -145,6 +145,7 @@ void KTextToHTMLTest::testGetUrl2(const QString &left, const QString &right)
     urls << QStringLiteral("user:pass@www.kde.org:1234/sub/path:with:colon/special(123)?a=1#anchor[bla]");
     urls << QStringLiteral("user:pass@www.kde.org:1234/\nsub/path:with:colon/\nspecial(123)?\na=1#anchor[bla]");
     urls << QStringLiteral("user:pass@www.kde.org:1234/  \n  sub/path:with:colon/  \n\t   \t   special(123)?") + QStringLiteral("\n\t  \n\t   a=1#anchor[bla]");
+    urls << QStringLiteral("en.wikipedia.org/wiki/%C3%98_(disambiguation)");
 
     for (const QString &schema : std::as_const(schemas)) {
         for (QString url : std::as_const(urls)) {
@@ -328,6 +329,13 @@ void KTextToHTMLTest::testHtmlConvert_data()
                       << KTextToHTML::Options(KTextToHTML::PreserveSpaces | KTextToHTML::HighlightText)
                       << "the /etc/{rsyslog.d,syslog-ng.d}/package.rpmnew file";
 
+    QTest::newRow("bug504078") << "You should see a _<foo>_ on this line." << KTextToHTML::Options(KTextToHTML::PreserveSpaces | KTextToHTML::HighlightText)
+                               << "You should see a <u>_&lt;foo&gt;_</u> on this line.";
+
+    QTest::newRow("angle-brackets-in-italic") << "\t/* prefixed with <bus>: */"
+                                              << KTextToHTML::Options(KTextToHTML::PreserveSpaces | KTextToHTML::HighlightText)
+                                              << "&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<i>/* prefixed with &lt;bus&gt;: */</i>";
+
     // This test has problems with the encoding, apparently.
     // QTest::newRow( "" ) << "*Ça fait plaisir de pouvoir utiliser des lettres accentuées dans du"
     //                       " texte mis en forme*." << 0x09 << "<b>Ça fait plaisir de pouvoir"
@@ -399,6 +407,10 @@ void KTextToHTMLTest::testHtmlConvert_data()
     QTest::newRow("two url with space") << "http://www.kde.org/standards/kcfg/1.0 http://www.kde.org/" << KTextToHTML::Options(KTextToHTML::PreserveSpaces)
                                         << "<a href=\"http://www.kde.org/standards/kcfg/1.0\">http://www.kde.org/standards/kcfg/1.0</a> <a "
                                            "href=\"http://www.kde.org/\">http://www.kde.org/</a>";
+    QTest::newRow("url ends with double-quote") << "file:///srv/http\"" << KTextToHTML::Options(KTextToHTML::PreserveSpaces) << "file:///srv/http&quot;";
+    QTest::newRow("url in middle of string ends with double-quote")
+        << "echo \"Server = file:///srv/http\" >> /etc/pacman.conf" << KTextToHTML::Options(KTextToHTML::PreserveSpaces)
+        << "echo &quot;Server = file:///srv/http&quot; &gt;&gt; /etc/pacman.conf";
 
     // Bug kmail
     QTest::newRow("two url with space-2")
@@ -479,6 +491,58 @@ void KTextToHTMLTest::testHtmlConvert()
 
     const QString actualHtml = KTextToHTML::convertToHtml(plainText, flags);
     QCOMPARE(actualHtml, htmlText);
+}
+
+#define s(x) QStringLiteral(x)
+
+void KTextToHTMLTest::testEmoticons_data()
+{
+    QTest::addColumn<QString>("input");
+    QTest::addColumn<QString>("output");
+    QTest::newRow("empty") << QString() << QString();
+    QTest::newRow("trailing") << s("Hello :-)") << s("Hello 🙂");
+    QTest::newRow("embedded") << s("Hello :-) How are you?") << s("Hello 🙂 How are you?");
+    QTest::newRow("leading") << s(":-( Bye") << s("🙁 Bye");
+    QTest::newRow("embedded-html") << s("<b>:(</b>") << s("&lt;b&gt;:(&lt;/b&gt;");
+    QTest::newRow("html-attribute") << s("<img src=\"...\" title=\":-)\" />") << s("&lt;img src=&quot;...&quot; title=&quot;:-)&quot; /&gt;");
+    QTest::newRow("broken-1") << s(":))") << s("😆");
+    QTest::newRow("broken-4") << s(":D and :-D are not the same as :d and :-d") << s("😀 and 😀 are not the same as :d and :-d");
+    QTest::newRow("broken-5") << s("4d:D>:)F:/&gt;:-(:Pu:d9") << s("4d:D&gt;:)F:/&amp;gt;:-(:Pu:d9");
+    QTest::newRow("broken-6") << s("&lt;::pvar:: test=1&gt;") << s("&amp;lt;::pvar:: test=1&amp;gt;");
+    QTest::newRow("working-5") << s("(&amp;)") << s("(&amp;amp;)");
+    QTest::newRow("working-6") << s("Bla (&nbsp;)") << s("Bla (&amp;nbsp;)");
+    QTest::newRow("working-7") << s("a non-breaking space (&nbsp;) character") << s("a non-breaking space (&amp;nbsp;) character");
+
+    QTest::newRow("angle-bracket-1") << s(">:)") << s("😈");
+    QTest::newRow("angle-bracket-2") << s("<b>:)") << s("&lt;b&gt;:)");
+}
+
+void KTextToHTMLTest::testEmoticons()
+{
+    QFETCH(QString, input);
+    QFETCH(QString, output);
+    QCOMPARE(KTextToHTML::convertToHtml(input, KTextToHTML::ReplaceSmileys | KTextToHTML::IgnoreUrls), output);
+}
+
+void KTextToHTMLTest::testEmoticonsNoReplace_data()
+{
+    QTest::addColumn<QString>("input");
+    QTest::newRow("empty") << QString();
+    QTest::newRow("no-space-spearator") << s("Very happy! :-):-)");
+    QTest::newRow("broken-2") << s("In a sentence:practical example");
+    QTest::newRow("broken-8") << s("-+-[-:-(-:-)-:-]-+-");
+    QTest::newRow("broken-9") << s("::shrugs::");
+    QTest::newRow("broken-10") << s(":Ptesting:P");
+    QTest::newRow("working-1") << s(":):)");
+    QTest::newRow("working-4") << s("http://www.kde.org");
+    QTest::newRow("working-3") << s("End of sentence:p");
+    QTest::newRow("xmpp-1") << s("an xmpp emoticon (%)");
+}
+
+void KTextToHTMLTest::testEmoticonsNoReplace()
+{
+    QFETCH(QString, input);
+    QCOMPARE(KTextToHTML::convertToHtml(input, KTextToHTML::ReplaceSmileys | KTextToHTML::IgnoreUrls), input);
 }
 
 #include "moc_ktexttohtmltest.cpp"

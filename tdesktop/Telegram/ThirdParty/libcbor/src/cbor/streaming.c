@@ -1,22 +1,33 @@
 /*
- * Copyright (c) 2014-2020 Pavel Kalvoda <me@pavelkalvoda.com>
- *
- * libcbor is free software; you can redistribute it and/or modify
- * it under the terms of the MIT license. See LICENSE for details.
+ * SPDX-FileCopyrightText: 2014-2026 Pavel Kalvoda <me@pavelkalvoda.com>
+ * SPDX-License-Identifier: MIT
  */
 
 #include "streaming.h"
 #include "internal/loaders.h"
 
-static bool claim_bytes(size_t required, size_t provided,
-                        struct cbor_decoder_result *result) {
-  if (required > (provided - result->read)) {
-    result->required = required + result->read;
+// Increment the number of bytes read in the `result` by `required` if there are
+// enough bytes `provided` and return true, or set the `result` to an error
+// state and return false.
+//
+// `required` is a `uint64_t` since it may come from an 8B length that does not
+// fit into `size_t`; such a claim can never be satisfied.
+static bool claim_bytes(uint64_t required, size_t provided,
+                        struct cbor_decoder_result* result) {
+  // Safe from underflow: read is only incremented on successful claims
+  CBOR_ASSERT(result->read <= provided);
+  if (required > provided - result->read) {
+    // Saturate instead of overflowing: a total that does not fit into `size_t`
+    // can never be provided
+    result->required = required > SIZE_MAX - result->read
+                           ? SIZE_MAX
+                           : (size_t)required + result->read;
     result->read = 0;
     result->status = CBOR_DECODER_NEDATA;
     return false;
   } else {
-    result->read += required;
+    // `required <= provided - read`, so the cast cannot truncate
+    result->read += (size_t)required;
     result->required = 0;
     return true;
   }
@@ -42,7 +53,7 @@ static bool claim_bytes(size_t required, size_t provided,
 
 struct cbor_decoder_result cbor_stream_decode(
     cbor_data source, size_t source_size,
-    const struct cbor_callbacks *callbacks, void *context) {
+    const struct cbor_callbacks* callbacks, void* context) {
   // Attempt to claim the initial MTB byte
   struct cbor_decoder_result result = {.status = CBOR_DECODER_FINISHED};
   if (!claim_bytes(1, source_size, &result)) {
@@ -529,10 +540,12 @@ struct cbor_decoder_result cbor_stream_decode(
     case 0xF0: /* Fallthrough */
     case 0xF1: /* Fallthrough */
     case 0xF2: /* Fallthrough */
-    case 0xF3: /* Simple value - unassigned */
-    {
-      return (struct cbor_decoder_result){.status = CBOR_DECODER_ERROR};
-    }
+    case 0xF3:
+      /* Simple value 0..19, unassigned but well-formed */
+      {
+        callbacks->simple_value(context, (uint8_t)(*source - 0xE0));
+        return result;
+      }
     case 0xF4:
       /* False */
       {
@@ -558,8 +571,20 @@ struct cbor_decoder_result cbor_stream_decode(
         return result;
       }
     case 0xF8:
-      /* 1B simple value, unassigned */
-      { return (struct cbor_decoder_result){.status = CBOR_DECODER_ERROR}; }
+      /* 1B simple value */
+      {
+        if (claim_bytes(1, source_size, &result)) {
+          uint8_t value = source[1];
+          if (value < 32) {
+            /* RFC 8949 Section 3.3: 0xF8 followed by a byte below 0x20 is not
+             * well-formed (values 0..23 have a one-byte encoding, 24..31 are
+             * reserved) */
+            return (struct cbor_decoder_result){.status = CBOR_DECODER_ERROR};
+          }
+          callbacks->simple_value(context, value);
+        }
+        return result;
+      }
     case 0xF9:
       /* 2B float */
       {
@@ -592,9 +617,10 @@ struct cbor_decoder_result cbor_stream_decode(
     case 0xFF:
       /* Break */
       callbacks->indef_break(context);
-      // Never happens, the switch statement is exhaustive on the 1B range; make
-      // compiler happy
-    default:
       return result;
+    default:  // LCOV_EXCL_START
+      // Never happens, the switch statement is exhaustive on the 1B range
+      _CBOR_UNREACHABLE;
+      return result;  // LCOV_EXCL_STOP
   }
 }

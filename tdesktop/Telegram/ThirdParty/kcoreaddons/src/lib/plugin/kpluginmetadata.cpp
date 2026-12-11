@@ -8,7 +8,6 @@
 */
 
 #include "kpluginmetadata.h"
-#include "desktopfileparser_p.h"
 #include "kstaticpluginhelpers_p.h"
 
 #include "kcoreaddons_debug.h"
@@ -25,22 +24,36 @@
 #include <QStandardPaths>
 
 #include "kaboutdata.h"
-#include "kpluginfactory.h"
-#include "kpluginloader.h"
 
 #include <optional>
+#include <unordered_map>
+
+using PluginCache = std::unordered_map<QString, std::vector<KPluginMetaData>>;
+Q_GLOBAL_STATIC(PluginCache, s_pluginNamespaceCache)
 
 class KPluginMetaDataPrivate : public QSharedData
 {
 public:
+    KPluginMetaDataPrivate(const QJsonObject &obj, const QString &fileName, KPluginMetaData::KPluginMetaDataOptions options = {})
+        : m_metaData(obj)
+        , m_rootObj(obj.value(QLatin1String("KPlugin")).toObject())
+        , m_fileName(fileName)
+        , m_options(options)
+    {
+    }
+    const QJsonObject m_metaData;
+    const QJsonObject m_rootObj;
     // If we want to load a file, but it does not exist we want to keep the requested file name for logging
     QString m_requestedFileName;
-    QString metaDataFileName;
-    // TODO KF6, use std::optional for m_metaData, currently this is a member of the exported class
-    // see https://phabricator.kde.org/T14958
-    KPluginMetaData::KPluginMetaDataOption m_option = KPluginMetaData::DoNotAllowEmptyMetaData;
+    const QString m_fileName;
+    const KPluginMetaData::KPluginMetaDataOptions m_options;
     std::optional<QStaticPlugin> staticPlugin = std::nullopt;
-    static void forEachPlugin(const QString &directory, std::function<void(const QString &)> callback)
+    // We determine this once and reuse the value. It can never change during the
+    // lifetime of the KPluginMetaData object
+    QString m_pluginId;
+    qint64 m_lastQueriedTs = 0;
+
+    static void forEachPlugin(const QString &directory, std::function<void(const QFileInfo &)> callback)
     {
         QStringList dirsToCheck;
 #ifdef Q_OS_ANDROID
@@ -51,7 +64,7 @@ public:
         } else {
             dirsToCheck = QCoreApplication::libraryPaths();
             const QString appDirPath = QCoreApplication::applicationDirPath();
-            dirsToCheck.removeAll(appDirPath);
+            dirsToCheck.removeOne(appDirPath);
             dirsToCheck.prepend(appDirPath);
 
             for (QString &libDir : dirsToCheck) {
@@ -75,7 +88,7 @@ public:
 #else
                 if (QLibrary::isLibrary(it.fileName())) {
 #endif
-                    callback(it.fileInfo().absoluteFilePath());
+                    callback(it.fileInfo());
                 }
             }
         }
@@ -86,20 +99,20 @@ public:
         QJsonObject metaData;
     };
     // This is only relevant in the findPlugins context and thus internal API.
-    // If one has a static plugin from QPluginLoader::staticPlugins and does not want it to have metadata, using KPluginMetaData makes no sense
-    StaticPluginLoadResult loadStaticPlugin(QStaticPlugin plugin, KPluginMetaData::KPluginMetaDataOption option)
+    // If one has a static plugin from QPluginLoader::staticPlugins and does not
+    // want it to have metadata, using KPluginMetaData makes no sense
+    static KPluginMetaData
+    ofStaticPlugin(const QString &pluginNamespace, const QString &fileName, KPluginMetaData::KPluginMetaDataOptions options, QStaticPlugin plugin)
     {
-        staticPlugin = plugin;
-        auto metaDataObject = plugin.metaData().value(QLatin1String("MetaData")).toObject();
-        m_option = option;
-        auto names = plugin.metaData().value(QLatin1String("X-KDE-FileName")).toVariant().toStringList();
-        QString fileName;
-        if (!names.isEmpty()) {
-            fileName = names.constFirst();
-        }
-        return {fileName, metaDataObject};
+        QString pluginPath = pluginNamespace + u'/' + fileName;
+        auto d = new KPluginMetaDataPrivate(plugin.metaData().value(QLatin1String("MetaData")).toObject(), pluginPath, options);
+        d->staticPlugin = plugin;
+        d->m_pluginId = fileName;
+        KPluginMetaData data;
+        data.d = d;
+        return data;
     }
-    static void getPluginLoaderForPath(QPluginLoader &loader, const QString &path)
+    static void pluginLoaderForPath(QPluginLoader &loader, const QString &path)
     {
         if (path.startsWith(QLatin1Char('/'))) { // Absolute path, use as it is
             loader.setFileName(path);
@@ -110,214 +123,139 @@ public:
             }
         }
     }
+
+    static KPluginMetaDataPrivate *ofPath(const QString &path, KPluginMetaData::KPluginMetaDataOptions options)
+    {
+        QPluginLoader loader;
+        pluginLoaderForPath(loader, path);
+
+        const QJsonObject metaData = loader.metaData();
+
+        if (metaData.isEmpty()) {
+            qCDebug(KCOREADDONS_DEBUG) << "no metadata found in" << loader.fileName() << loader.errorString();
+        }
+        auto ret = new KPluginMetaDataPrivate(metaData.value(QLatin1String("MetaData")).toObject(), //
+                                              QFileInfo(loader.fileName()).absoluteFilePath(),
+                                              options);
+        ret->m_requestedFileName = path;
+        return ret;
+    }
 };
 
 KPluginMetaData::KPluginMetaData()
-    : KPluginMetaData({}, {}, {})
+    : d(new KPluginMetaDataPrivate(QJsonObject(), QString()))
 {
 }
 
 KPluginMetaData::KPluginMetaData(const KPluginMetaData &other)
-    : m_metaData(other.m_metaData)
-    , m_fileName(other.fileName())
-    , d(other.d)
+    : d(other.d)
 {
 }
 
 KPluginMetaData &KPluginMetaData::operator=(const KPluginMetaData &other)
 {
-    m_metaData = other.m_metaData;
-    m_fileName = other.m_fileName;
     d = other.d;
     return *this;
 }
 
-KPluginMetaData::~KPluginMetaData()
-{
-}
+KPluginMetaData::~KPluginMetaData() = default;
 
-KPluginMetaData::KPluginMetaData(const QString &file)
-    : KPluginMetaData(file, DoNotAllowEmptyMetaData)
+KPluginMetaData::KPluginMetaData(const QString &pluginFile, KPluginMetaDataOptions options)
+    : d(KPluginMetaDataPrivate::ofPath(pluginFile, options))
 {
-}
-
-KPluginMetaData::KPluginMetaData(const QString &file, KPluginMetaDataOption option)
-    : d(new KPluginMetaDataPrivate)
-{
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 92)
-    if (file.endsWith(QLatin1String(".desktop"))) {
-        Q_ASSERT_X(option == DoNotAllowEmptyMetaData, Q_FUNC_INFO, "The AllowEmptyMetaData flag is only allowed for binary plugins");
-        qCDebug(KCOREADDONS_DEBUG)
-            << "Using the KPluginMetaData(const QString &file) constructor for desktop files is deprcated, use KPluginMetaData::fromDesktopFile instead";
-        loadFromDesktopFile(file, QStringList());
-    } else if (file.endsWith(QLatin1String(".json"))) {
-        Q_ASSERT_X(option == DoNotAllowEmptyMetaData, Q_FUNC_INFO, "The AllowEmptyMetaData flag is only allowed for binary plugins");
-        qCDebug(KCOREADDONS_DEBUG)
-            << "Using the KPluginMetaData(const QString &file) constructor for json files is deprcated, use KPluginMetaData::fromJsonFile instead";
-        loadFromJsonFile(file);
-    } else {
-#endif
-        d->m_option = option;
-        QPluginLoader loader;
-        KPluginMetaDataPrivate::getPluginLoaderForPath(loader, file);
-        d->m_requestedFileName = file;
-        m_fileName = QFileInfo(loader.fileName()).absoluteFilePath();
-        const auto qtMetaData = loader.metaData();
-        if (!qtMetaData.isEmpty()) {
-            m_metaData = qtMetaData.value(QStringLiteral("MetaData")).toObject();
-            d->metaDataFileName = m_fileName;
-            if (m_metaData.isEmpty() && option == DoNotAllowEmptyMetaData) {
-                qCDebug(KCOREADDONS_DEBUG) << "plugin metadata in" << file << "does not have a valid 'MetaData' object";
-            }
-        } else {
-            qCDebug(KCOREADDONS_DEBUG) << "no metadata found in" << file << loader.errorString();
-        }
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 92)
+    // passing QFileInfo an empty string gives the CWD, which is not what we want
+    if (!d->m_fileName.isEmpty()) {
+        d->m_pluginId = QFileInfo(d->m_fileName).completeBaseName();
     }
-#endif
+
+    if (d->m_metaData.isEmpty() && !options.testFlags(KPluginMetaDataOption::AllowEmptyMetaData)) {
+        qCDebug(KCOREADDONS_DEBUG) << "plugin metadata in" << pluginFile << "does not have a valid 'MetaData' object";
+    }
+    if (const QString id = d->m_rootObj[QLatin1String("Id")].toString(); !id.isEmpty()) {
+        if (id != d->m_pluginId) {
+            qWarning(KCOREADDONS_DEBUG) << "The plugin" << pluginFile
+                                        << "explicitly states an Id in the embedded metadata, which is different from the one derived from the filename"
+                                        << "The Id field from the KPlugin object in the metadata should be removed";
+        } else {
+            qInfo(KCOREADDONS_DEBUG) << "The plugin" << pluginFile << "explicitly states an 'Id' in the embedded metadata."
+                                     << "This value should be removed, the resulting pluginId will not be affected by it";
+        }
+    }
 }
 
-KPluginMetaData::KPluginMetaData(const QPluginLoader &loader)
-    : KPluginMetaData(loader.metaData().value(QStringLiteral("MetaData")).toObject(), QFileInfo(loader.fileName()).absoluteFilePath())
+KPluginMetaData::KPluginMetaData(const QPluginLoader &loader, KPluginMetaDataOptions options)
+    : d(new KPluginMetaDataPrivate(loader.metaData().value(QLatin1String("MetaData")).toObject(), loader.fileName(), options))
 {
+    if (!loader.fileName().isEmpty()) {
+        d->m_pluginId = QFileInfo(loader.fileName()).completeBaseName();
+    }
 }
 
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 86)
-KPluginMetaData::KPluginMetaData(const KPluginLoader &loader)
-    : KPluginMetaData(loader.metaData().value(QStringLiteral("MetaData")).toObject(), QFileInfo(loader.fileName()).absoluteFilePath())
+KPluginMetaData::KPluginMetaData(const QJsonObject &metaData, const QString &fileName)
+    : d(new KPluginMetaDataPrivate(metaData, fileName))
 {
-}
-#endif
-
-KPluginMetaData::KPluginMetaData(const QJsonObject &metaData, const QString &file)
-    : KPluginMetaData(metaData, file, QString())
-{
-}
-
-KPluginMetaData::KPluginMetaData(const QJsonObject &metaData, const QString &pluginFile, const QString &metaDataFile)
-    : m_metaData(metaData)
-    , m_fileName(pluginFile)
-    , d(new KPluginMetaDataPrivate)
-{
-    d->metaDataFileName = metaDataFile;
+    auto nameFromMetaData = d->m_rootObj.constFind(QStringLiteral("Id"));
+    if (nameFromMetaData != d->m_rootObj.constEnd()) {
+        d->m_pluginId = nameFromMetaData.value().toString();
+    }
+    if (d->m_pluginId.isEmpty()) {
+        d->m_pluginId = QFileInfo(d->m_fileName).completeBaseName();
+    }
 }
 
-KPluginMetaData::KPluginMetaData(QStaticPlugin plugin, const QJsonObject &metaData)
-    : d(new KPluginMetaDataPrivate)
-{
-    const auto result = d->loadStaticPlugin(plugin, DoNotAllowEmptyMetaData);
-    m_fileName = result.fileName;
-    m_metaData = result.metaData.isEmpty() ? metaData : result.metaData;
-}
-
-KPluginMetaData KPluginMetaData::findPluginById(const QString &directory, const QString &pluginId)
-
+KPluginMetaData KPluginMetaData::findPluginById(const QString &directory, const QString &pluginId, KPluginMetaDataOptions options)
 {
     QPluginLoader loader;
-    KPluginMetaDataPrivate::getPluginLoaderForPath(loader, directory + QLatin1Char('/') + pluginId);
+    const QString fileName = directory + QLatin1Char('/') + pluginId;
+    KPluginMetaDataPrivate::pluginLoaderForPath(loader, fileName);
     if (loader.load()) {
-        // Load the JSON metadata and make sure the pluginId matches
-        KPluginMetaData metaData(loader.metaData().value(QLatin1String("MetaData")).toObject(), loader.fileName());
-        if (metaData.isValid() && metaData.pluginId() == pluginId) {
+        if (KPluginMetaData metaData(loader, options); metaData.isValid()) {
             return metaData;
         }
     }
 
-    // TODO KF6 remove, this is fallback logic if the pluginId is not the same as the file name
-    auto filter = [&pluginId](const KPluginMetaData &md) -> bool {
-        return md.pluginId() == pluginId;
-    };
-    const QVector<KPluginMetaData> metaDataVector = KPluginMetaData::findPlugins(directory, filter);
-    if (!metaDataVector.isEmpty()) {
-        return metaDataVector.first();
+    if (const auto staticOptional = KStaticPluginHelpers::findById(directory, pluginId)) {
+        KPluginMetaData data = KPluginMetaDataPrivate::ofStaticPlugin(directory, pluginId, options, staticOptional.value());
+        Q_ASSERT(data.fileName() == fileName);
+        return data;
     }
 
     return KPluginMetaData{};
 }
 
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 92)
-KPluginMetaData KPluginMetaData::fromDesktopFile(const QString &file, const QStringList &serviceTypes)
+KPluginMetaData KPluginMetaData::fromJsonFile(const QString &file)
 {
-    KPluginMetaData result;
-    result.loadFromDesktopFile(file, serviceTypes);
-    return result;
-}
-
-void KPluginMetaData::loadFromDesktopFile(const QString &file, const QStringList &serviceTypes)
-{
-    QString libraryPath;
-    if (!DesktopFileParser::convert(file, serviceTypes, m_metaData, &libraryPath, QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation))) {
-        Q_ASSERT(!isValid());
-        return; // file could not be parsed for some reason, leave this object invalid
-    }
-    d = new KPluginMetaDataPrivate;
-    d->metaDataFileName = QFileInfo(file).absoluteFilePath();
-    if (!libraryPath.isEmpty()) {
-        // this was a plugin with a shared library
-        m_fileName = libraryPath;
-    } else {
-        // no library, make filename point to the .desktop file
-        m_fileName = d->metaDataFileName;
-    }
-}
-#endif
-
-void KPluginMetaData::loadFromJsonFile(const QString &file)
-{
-    d = new KPluginMetaDataPrivate;
     QFile f(file);
     bool b = f.open(QIODevice::ReadOnly);
     if (!b) {
         qCWarning(KCOREADDONS_DEBUG) << "Couldn't open" << file;
-        return;
+        return {};
     }
     QJsonParseError error;
-    m_metaData = QJsonDocument::fromJson(f.readAll(), &error).object();
+    const QJsonObject metaData = QJsonDocument::fromJson(f.readAll(), &error).object();
     if (error.error) {
         qCWarning(KCOREADDONS_DEBUG) << "error parsing" << file << error.errorString();
     }
-    QString abspath = QFileInfo(file).absoluteFilePath();
-    m_fileName = abspath;
-    d->metaDataFileName = abspath;
-}
 
-KPluginMetaData KPluginMetaData::fromJsonFile(const QString &file)
-{
-    KPluginMetaData result;
-    result.loadFromJsonFile(file);
-    return result;
+    return KPluginMetaData(metaData, QFileInfo(file).absoluteFilePath());
 }
 
 QJsonObject KPluginMetaData::rawData() const
 {
-    return m_metaData;
+    return d->m_metaData;
 }
 
 QString KPluginMetaData::fileName() const
 {
-    return m_fileName;
+    return d->m_fileName;
 }
-
-QString KPluginMetaData::metaDataFileName() const
+QList<KPluginMetaData>
+KPluginMetaData::findPlugins(const QString &directory, std::function<bool(const KPluginMetaData &)> filter, KPluginMetaDataOptions options)
 {
-    return d && !d->metaDataFileName.isEmpty() ? d->metaDataFileName : m_fileName;
-}
-
-QVector<KPluginMetaData> KPluginMetaData::findPlugins(const QString &directory, std::function<bool(const KPluginMetaData &)> filter)
-{
-    return findPlugins(directory, filter, KPluginMetaData::DoNotAllowEmptyMetaData);
-}
-
-QVector<KPluginMetaData>
-KPluginMetaData::findPlugins(const QString &directory, std::function<bool(const KPluginMetaData &)> filter, KPluginMetaDataOption option)
-{
-    QVector<KPluginMetaData> ret;
+    QList<KPluginMetaData> ret;
     const auto staticPlugins = KStaticPluginHelpers::staticPlugins(directory);
-    for (QStaticPlugin p : staticPlugins) {
-        KPluginMetaData metaData;
-        const auto loadingResult = metaData.d->loadStaticPlugin(p, option);
-        metaData.m_fileName = loadingResult.fileName;
-        metaData.m_metaData = loadingResult.metaData;
+    for (auto it = staticPlugins.begin(); it != staticPlugins.end(); ++it) {
+        KPluginMetaData metaData = KPluginMetaDataPrivate::ofStaticPlugin(directory, it.key(), options, it.value());
         if (metaData.isValid()) {
             if (!filter || filter(metaData)) {
                 ret << metaData;
@@ -325,10 +263,35 @@ KPluginMetaData::findPlugins(const QString &directory, std::function<bool(const 
         }
     }
     QSet<QString> addedPluginIds;
-    KPluginMetaDataPrivate::forEachPlugin(directory, [&](const QString &pluginPath) {
-        KPluginMetaData metadata(pluginPath, option);
+    const qint64 nowTs = QDateTime::currentMSecsSinceEpoch(); // For the initial load, stating all files is not needed
+    const bool checkCache = options.testFlags(KPluginMetaData::CacheMetaData);
+    std::vector<KPluginMetaData> &cache = (*s_pluginNamespaceCache)[directory];
+    KPluginMetaDataPrivate::forEachPlugin(directory, [&](const QFileInfo &pluginInfo) {
+        const QString pluginFile = pluginInfo.absoluteFilePath();
+
+        KPluginMetaData metadata;
+        if (checkCache) {
+            const auto it = std::find_if(cache.begin(), cache.end(), [&pluginFile](const KPluginMetaData &data) {
+                return pluginFile == data.fileName();
+            });
+            bool isNew = it == cache.cend();
+            if (!isNew) {
+                const qint64 lastQueried = (*it).d->m_lastQueriedTs;
+                Q_ASSERT(lastQueried > 0);
+                isNew = lastQueried < pluginInfo.lastModified().toMSecsSinceEpoch();
+            }
+            if (!isNew) {
+                metadata = *it;
+            } else {
+                metadata = KPluginMetaData(pluginFile, options);
+                metadata.d->m_lastQueriedTs = nowTs;
+                cache.push_back(metadata);
+            }
+        } else {
+            metadata = KPluginMetaData(pluginFile, options);
+        }
         if (!metadata.isValid()) {
-            qCDebug(KCOREADDONS_DEBUG) << pluginPath << "does not contain valid JSON metadata";
+            qCDebug(KCOREADDONS_DEBUG) << pluginFile << "does not contain valid JSON metadata";
             return;
         }
         if (addedPluginIds.contains(metadata.pluginId())) {
@@ -345,58 +308,21 @@ KPluginMetaData::findPlugins(const QString &directory, std::function<bool(const 
 
 bool KPluginMetaData::isValid() const
 {
-    // it can be valid even if m_fileName is empty (as long as the plugin id is set)
-    return !pluginId().isEmpty() && (!m_metaData.isEmpty() || d->m_option == AllowEmptyMetaData);
+    // it can be valid even if m_fileName is empty (as long as the plugin id is
+    // set)
+    return !pluginId().isEmpty() && (!d->m_metaData.isEmpty() || d->m_options.testFlags(AllowEmptyMetaData));
 }
 
 bool KPluginMetaData::isHidden() const
 {
-    return rootObject()[QStringLiteral("Hidden")].toBool();
+    return d->m_rootObj[QLatin1String("Hidden")].toBool();
 }
-
-QJsonObject KPluginMetaData::rootObject() const
-{
-    return m_metaData[QStringLiteral("KPlugin")].toObject();
-}
-
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 88)
-QStringList KPluginMetaData::readStringList(const QJsonObject &obj, const QString &key)
-{
-    const QJsonValue value = obj.value(key);
-    if (value.isUndefined() || value.isObject() || value.isNull()) {
-        return QStringList();
-    } else if (value.isArray()) {
-        return value.toVariant().toStringList();
-    } else {
-        QString asString = value.isString() ? value.toString() : value.toVariant().toString();
-        if (asString.isEmpty()) {
-            return QStringList();
-        }
-        const QString id = obj.value(QStringLiteral("KPlugin")).toObject().value(QStringLiteral("Id")).toString();
-        qCWarning(KCOREADDONS_DEBUG) << "Expected JSON property" << key
-                                     << "to be a string list."
-                                        " Treating it as a list with a single entry:"
-                                     << asString << id.toLatin1().constData();
-        return QStringList(asString);
-    }
-}
-
-QJsonValue KPluginMetaData::readTranslatedValue(const QJsonObject &jo, const QString &key, const QJsonValue &defaultValue)
-{
-    return KJsonUtils::readTranslatedValue(jo, key, defaultValue);
-}
-
-QString KPluginMetaData::readTranslatedString(const QJsonObject &jo, const QString &key, const QString &defaultValue)
-{
-    return readTranslatedValue(jo, key, defaultValue).toString(defaultValue);
-}
-#endif
 
 static inline void addPersonFromJson(const QJsonObject &obj, QList<KAboutPerson> *out)
 {
     KAboutPerson person = KAboutPerson::fromJSON(obj);
     if (person.name().isEmpty()) {
-        qCWarning(KCOREADDONS_DEBUG) << "Invalid plugin metadata: Attempting to create a KAboutPerson from json without 'Name' property:" << obj;
+        qCWarning(KCOREADDONS_DEBUG) << "Invalid plugin metadata: Attempting to create a KAboutPerson from JSON without 'Name' property:" << obj;
         return;
     }
     out->append(person);
@@ -421,37 +347,37 @@ static QList<KAboutPerson> aboutPersonFromJSON(const QJsonValue &people)
 
 QList<KAboutPerson> KPluginMetaData::authors() const
 {
-    return aboutPersonFromJSON(rootObject()[QStringLiteral("Authors")]);
+    return aboutPersonFromJSON(d->m_rootObj[QLatin1String("Authors")]);
 }
 
 QList<KAboutPerson> KPluginMetaData::translators() const
 {
-    return aboutPersonFromJSON(rootObject()[QStringLiteral("Translators")]);
+    return aboutPersonFromJSON(d->m_rootObj[QLatin1String("Translators")]);
 }
 
 QList<KAboutPerson> KPluginMetaData::otherContributors() const
 {
-    return aboutPersonFromJSON(rootObject()[QStringLiteral("OtherContributors")]);
+    return aboutPersonFromJSON(d->m_rootObj[QLatin1String("OtherContributors")]);
 }
 
 QString KPluginMetaData::category() const
 {
-    return rootObject()[QStringLiteral("Category")].toString();
+    return d->m_rootObj[QLatin1String("Category")].toString();
 }
 
 QString KPluginMetaData::description() const
 {
-    return KJsonUtils::readTranslatedString(rootObject(), QStringLiteral("Description"));
+    return KJsonUtils::readTranslatedString(d->m_rootObj, QStringLiteral("Description"));
 }
 
 QString KPluginMetaData::iconName() const
 {
-    return rootObject()[QStringLiteral("Icon")].toString();
+    return d->m_rootObj[QLatin1String("Icon")].toString();
 }
 
 QString KPluginMetaData::license() const
 {
-    return rootObject()[QStringLiteral("License")].toString();
+    return d->m_rootObj[QLatin1String("License")].toString();
 }
 
 QString KPluginMetaData::licenseText() const
@@ -461,70 +387,37 @@ QString KPluginMetaData::licenseText() const
 
 QString KPluginMetaData::name() const
 {
-    return KJsonUtils::readTranslatedString(rootObject(), QStringLiteral("Name"));
+    return KJsonUtils::readTranslatedString(d->m_rootObj, QStringLiteral("Name"));
 }
 
 QString KPluginMetaData::copyrightText() const
 {
-    return KJsonUtils::readTranslatedString(rootObject(), QStringLiteral("Copyright"));
+    return KJsonUtils::readTranslatedString(d->m_rootObj, QStringLiteral("Copyright"));
 }
-
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 87)
-QString KPluginMetaData::extraInformation() const
-{
-    return KJsonUtils::readTranslatedString(rootObject(), QStringLiteral("ExtraInformation"));
-}
-#endif
 
 QString KPluginMetaData::pluginId() const
 {
-    QJsonObject root = rootObject();
-    auto nameFromMetaData = root.constFind(QStringLiteral("Id"));
-    if (nameFromMetaData != root.constEnd()) {
-        const QString id = nameFromMetaData.value().toString();
-        if (!id.isEmpty()) {
-            return id;
-        }
-    }
-    // passing QFileInfo an empty string gives the CWD, which is not what we want
-    if (m_fileName.isEmpty()) {
-        return QString();
-    }
-    return QFileInfo(m_fileName).completeBaseName();
+    return d->m_pluginId;
 }
 
 QString KPluginMetaData::version() const
 {
-    return rootObject()[QStringLiteral("Version")].toString();
+    return d->m_rootObj[QLatin1String("Version")].toString();
 }
 
 QString KPluginMetaData::website() const
 {
-    return rootObject()[QStringLiteral("Website")].toString();
+    return d->m_rootObj[QLatin1String("Website")].toString();
 }
 
 QString KPluginMetaData::bugReportUrl() const
 {
-    return rootObject()[QStringLiteral("BugReportUrl")].toString();
+    return d->m_rootObj[QLatin1String("BugReportUrl")].toString();
 }
-
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 79)
-QStringList KPluginMetaData::dependencies() const
-{
-    return readStringList(rootObject(), QStringLiteral("Dependencies"));
-}
-#endif
-
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 89)
-QStringList KPluginMetaData::serviceTypes() const
-{
-    return rootObject().value(QStringLiteral("ServiceTypes")).toVariant().toStringList();
-}
-#endif
 
 QStringList KPluginMetaData::mimeTypes() const
 {
-    return rootObject().value(QStringLiteral("MimeTypes")).toVariant().toStringList();
+    return d->m_rootObj[QLatin1String("MimeTypes")].toVariant().toStringList();
 }
 
 bool KPluginMetaData::supportsMimeType(const QString &mimeType) const
@@ -544,61 +437,52 @@ bool KPluginMetaData::supportsMimeType(const QString &mimeType) const
         return false;
     }
 
-    auto inherits = [&](const QString &supportedMimeName) {
+    return std::any_of(mimes.begin(), mimes.end(), [&](const QString &supportedMimeName) {
         return mime.inherits(supportedMimeName);
-    };
-    return std::find_if(mimes.begin(), mimes.end(), inherits) != mimes.end();
+    });
 }
 
 QStringList KPluginMetaData::formFactors() const
 {
-    return rootObject().value(QStringLiteral("FormFactors")).toVariant().toStringList();
+    return d->m_rootObj.value(QLatin1String("FormFactors")).toVariant().toStringList();
 }
 
 bool KPluginMetaData::isEnabledByDefault() const
 {
-    QJsonValue val = rootObject()[QStringLiteral("EnabledByDefault")];
+    const QLatin1String key("EnabledByDefault");
+    const QJsonValue val = d->m_rootObj[key];
     if (val.isBool()) {
         return val.toBool();
     } else if (val.isString()) {
+        qCWarning(KCOREADDONS_DEBUG) << "Expected JSON property" << key << "in" << d->m_fileName << "to be boolean, but it was a string";
         return val.toString() == QLatin1String("true");
     }
     return false;
 }
 
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 104)
-int KPluginMetaData::initialPreference() const
+QString KPluginMetaData::value(QStringView key, const QString &defaultValue) const
 {
-    return rootObject()[QStringLiteral("InitialPreference")].toInt();
-}
-#endif
-
-QString KPluginMetaData::value(const QString &key, const QString &defaultValue) const
-{
-    const QJsonValue value = m_metaData.value(key);
+    const QJsonValue value = d->m_metaData.value(key);
     if (value.isString()) {
         return value.toString(defaultValue);
     } else if (value.isArray()) {
-        qCWarning(KCOREADDONS_DEBUG) << "Expected JSON property" << key
-                                     << "to be a single string."
-                                        " but it is a stringlist";
-        const QStringList list = value.toVariant().toStringList();
-        if (list.isEmpty()) {
-            return defaultValue;
-        }
-        return list.join(QChar::fromLatin1(','));
+        qCWarning(KCOREADDONS_DEBUG) << "Expected JSON property" << key << "in" << d->m_fileName << "to be a single string, but it is an array";
+        return value.toVariant().toStringList().join(QChar::fromLatin1(','));
     } else if (value.isBool()) {
-        qCWarning(KCOREADDONS_DEBUG) << "Expected JSON property" << key
-                                     << "to be a single string."
-                                        " but it is a bool";
+        qCWarning(KCOREADDONS_DEBUG) << "Expected JSON property" << key << "in" << d->m_fileName << "to be a single string, but it is a bool";
         return value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
     }
     return defaultValue;
 }
 
-bool KPluginMetaData::value(const QString &key, bool defaultValue) const
+QString KPluginMetaData::value(const QString &key, const QString &defaultValue) const
 {
-    const QJsonValue value = m_metaData.value(key);
+    return value(QStringView(key), defaultValue);
+}
+
+bool KPluginMetaData::value(QStringView key, bool defaultValue) const
+{
+    const QJsonValue value = d->m_metaData.value(key);
     if (value.isBool()) {
         return value.toBool();
     } else if (value.isString()) {
@@ -608,9 +492,14 @@ bool KPluginMetaData::value(const QString &key, bool defaultValue) const
     }
 }
 
-int KPluginMetaData::value(const QString &key, int defaultValue) const
+bool KPluginMetaData::value(const QString &key, bool defaultValue) const
 {
-    const QJsonValue value = m_metaData.value(key);
+    return value(QStringView(key), defaultValue);
+}
+
+int KPluginMetaData::value(QStringView key, int defaultValue) const
+{
+    const QJsonValue value = d->m_metaData.value(key);
     if (value.isDouble()) {
         return value.toInt();
     } else if (value.isString()) {
@@ -620,21 +509,26 @@ int KPluginMetaData::value(const QString &key, int defaultValue) const
         if (ok) {
             return convertedIntValue;
         } else {
-            qCWarning(KCOREADDONS_DEBUG) << "Expected" << key << "to be an int, instead" << intString << "was specified in the json metadata" << m_fileName;
+            qCWarning(KCOREADDONS_DEBUG) << "Expected" << key << "to be an int, instead" << intString << "was specified in the JSON metadata" << d->m_fileName;
             return defaultValue;
         }
     } else {
         return defaultValue;
     }
 }
-QStringList KPluginMetaData::value(const QString &key, const QStringList &defaultValue) const
+
+int KPluginMetaData::value(const QString &key, int defaultValue) const
 {
-    const QJsonValue value = m_metaData.value(key);
+    return value(QStringView(key), defaultValue);
+}
+
+QStringList KPluginMetaData::value(QStringView key, const QStringList &defaultValue) const
+{
+    const QJsonValue value = d->m_metaData.value(key);
     if (value.isUndefined() || value.isNull()) {
         return defaultValue;
     } else if (value.isObject()) {
-        qCWarning(KCOREADDONS_DEBUG) << "Expected JSON property" << key << "to be a string list, instead an object was specified in the json metadata"
-                                     << m_fileName;
+        qCWarning(KCOREADDONS_DEBUG) << "Expected JSON property" << key << "to be a string list, instead an object was specified in" << d->m_fileName;
         return defaultValue;
     } else if (value.isArray()) {
         return value.toVariant().toStringList();
@@ -643,62 +537,30 @@ QStringList KPluginMetaData::value(const QString &key, const QStringList &defaul
         if (asString.isEmpty()) {
             return defaultValue;
         }
-        qCDebug(KCOREADDONS_DEBUG) << "Expected JSON property" << key << "to be a string list in the json metadata" << m_fileName
+        qCDebug(KCOREADDONS_DEBUG) << "Expected JSON property" << key << "to be a string list in" << d->m_fileName
                                    << "Treating it as a list with a single entry:" << asString;
         return QStringList(asString);
     }
 }
 
+QStringList KPluginMetaData::value(const QString &key, const QStringList &defaultValue) const
+{
+    return value(QStringView(key), defaultValue);
+}
+
 bool KPluginMetaData::operator==(const KPluginMetaData &other) const
 {
-    return m_fileName == other.m_fileName && m_metaData == other.m_metaData;
+    return d->m_fileName == other.d->m_fileName && d->m_metaData == other.d->m_metaData;
 }
 
-#if KCOREADDONS_ENABLE_DEPRECATED_SINCE(5, 86)
-QObject *KPluginMetaData::instantiate() const
-{
-    QPluginLoader loader(m_fileName);
-    const auto ret = loader.instance();
-    if (!ret) {
-        qCWarning(KCOREADDONS_DEBUG) << "Could not create plugin" << name() << "error:" << loader.errorString();
-    }
-    return ret;
-}
-#endif
-
-template<class T>
-QVariantList listToVariant(const QList<T> &values)
-{
-    QVariantList ret;
-    ret.reserve(values.count());
-    std::transform(values.cbegin(), values.cend(), std::back_inserter(ret), [](const T &license) {
-        return QVariant::fromValue(license);
-    });
-    return ret;
-}
-
-QVariantList KPluginMetaData::authorsVariant() const
-{
-    return listToVariant(authors());
-}
-
-QVariantList KPluginMetaData::translatorsVariant() const
-{
-    return listToVariant(translators());
-}
-
-QVariantList KPluginMetaData::otherContributorsVariant() const
-{
-    return listToVariant(otherContributors());
-}
 bool KPluginMetaData::isStaticPlugin() const
 {
-    return d && d->staticPlugin.has_value();
+    return d->staticPlugin.has_value();
 }
 
 QString KPluginMetaData::requestedFileName() const
 {
-    return d ? d->m_requestedFileName : QString();
+    return d->m_requestedFileName;
 }
 
 QStaticPlugin KPluginMetaData::staticPlugin() const
@@ -706,6 +568,13 @@ QStaticPlugin KPluginMetaData::staticPlugin() const
     Q_ASSERT(d);
     Q_ASSERT(d->staticPlugin.has_value());
     return d->staticPlugin.value();
+}
+
+QDebug operator<<(QDebug debug, const KPluginMetaData &metaData)
+{
+    QDebugStateSaver saver(debug);
+    debug.nospace() << "KPluginMetaData(pluginId:" << metaData.pluginId() << ", fileName: " << metaData.fileName() << ')';
+    return debug;
 }
 
 #include "moc_kpluginmetadata.cpp"

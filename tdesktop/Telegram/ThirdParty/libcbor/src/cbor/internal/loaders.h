@@ -1,8 +1,6 @@
 /*
- * Copyright (c) 2014-2020 Pavel Kalvoda <me@pavelkalvoda.com>
- *
- * libcbor is free software; you can redistribute it and/or modify
- * it under the terms of the MIT license. See LICENSE for details.
+ * SPDX-FileCopyrightText: 2014-2026 Pavel Kalvoda <me@pavelkalvoda.com>
+ * SPDX-License-Identifier: MIT
  */
 
 #ifndef LIBCBOR_LOADERS_H
@@ -16,16 +14,16 @@ extern "C" {
 
 /* Read the given uint from the given location, no questions asked */
 _CBOR_NODISCARD
-uint8_t _cbor_load_uint8(const unsigned char *source);
+uint8_t _cbor_load_uint8(const unsigned char* source);
 
 _CBOR_NODISCARD
-uint16_t _cbor_load_uint16(const unsigned char *source);
+uint16_t _cbor_load_uint16(const unsigned char* source);
 
 _CBOR_NODISCARD
-uint32_t _cbor_load_uint32(const unsigned char *source);
+uint32_t _cbor_load_uint32(const unsigned char* source);
 
 _CBOR_NODISCARD
-uint64_t _cbor_load_uint64(const unsigned char *source);
+uint64_t _cbor_load_uint64(const unsigned char* source);
 
 _CBOR_NODISCARD
 float _cbor_load_half(cbor_data source);

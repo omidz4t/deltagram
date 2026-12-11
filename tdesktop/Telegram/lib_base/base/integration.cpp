@@ -16,11 +16,11 @@
 namespace base {
 namespace {
 
-Integration *IntegrationInstance = nullptr;
+std::atomic<Integration*> IntegrationInstance = nullptr;
 
 } // namespace
 
-void Integration::Set(not_null<Integration*> instance) {
+void Integration::Set(Integration *instance) {
 	IntegrationInstance = instance;
 }
 
@@ -28,6 +28,10 @@ Integration &Integration::Instance() {
 	Expects(IntegrationInstance != nullptr);
 
 	return *IntegrationInstance;
+}
+
+Integration *Integration::InstanceOrNull() {
+	return IntegrationInstance;
 }
 
 bool Integration::Exists() {
@@ -49,6 +53,12 @@ Integration::Integration(int argc, char *argv[]) {
 	_executableName = info.fileName();
 }
 
+Integration::~Integration() {
+	if (IntegrationInstance == this) {
+		IntegrationInstance = nullptr;
+	}
+}
+
 void Integration::logAssertionViolation(const QString &info) {
 	logMessage("Assertion Failed! " + info);
 }
@@ -68,6 +78,10 @@ QString Integration::executableName() const {
 
 QString Integration::executablePath() const {
 	return _executableDir + _executableName;
+}
+
+std::string Integration::instanceHash() const {
+	return {};
 }
 
 } // namespace base

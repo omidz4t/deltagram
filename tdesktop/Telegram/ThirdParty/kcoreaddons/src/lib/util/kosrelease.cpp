@@ -113,12 +113,15 @@ public:
         //       we have sort of expected default values to use.
         // TODO: it might still be handy to indicate to the outside whether
         //       fallback values are being used or not.
-        file.open(QIODevice::ReadOnly | QIODevice::Text);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            qCWarning(KCOREADDONS_DEBUG) << "Failed to open os-release file!" << file.errorString();
+            return;
+        }
         QString line;
         QStringList parts;
         while (!file.atEnd()) {
             // Trimmed to handle indented comment lines properly
-            line = QString::fromLatin1(file.readLine()).trimmed();
+            line = QString::fromUtf8(file.readLine()).trimmed();
 
             if (line.startsWith(QLatin1Char('#'))) {
                 // Comment line
