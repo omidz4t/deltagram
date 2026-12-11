@@ -1,6 +1,16 @@
 # Changelog
 
-<!-- release-commit: ef0eed0fd12dbf9b0d734b188c5df604c8859937 -->
+<!-- release-commit: 9c574ebaff21a3e90f38417033100f9d9f02e29b -->
+
+## 0.9.0 (2026-12-11)
+
+### Features
+- sync upstream tdesktop v7.5.2, profiles sidebar, and UI/perf fixes ([7b5c301](https://github.com/omidz4t/deltagram/commit/7b5c30190df0595c73275a1f528b5edcdb1928b0))
+
+### Bug Fixes
+- **webview**: restore DELTA_TEL_WRAPPER and preload libwebkitfix for Webxdc ([caf4148](https://github.com/omidz4t/deltagram/commit/caf414842e9bc716c5cab74bee83819558c30a60))
+- show message reaction list in context menu and fix single-emoji draft alignment ([1aab1dd](https://github.com/omidz4t/deltagram/commit/1aab1dd3db311d512d18d8c04a22ec8012fb48f9))
+- **ci**: ignore benign third-party example home paths in source audit ([9c574eb](https://github.com/omidz4t/deltagram/commit/9c574ebaff21a3e90f38417033100f9d9f02e29b))
 
 ## 0.8.0 (2026-12-10)
 

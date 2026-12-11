@@ -1,3 +1,10 @@
+0.9.0 (11.12.26)
+
+- sync upstream tdesktop v7.5.2, profiles sidebar, and UI/perf fixes
+- webview: restore DELTA_TEL_WRAPPER and preload libwebkitfix for Webxdc
+- show message reaction list in context menu and fix single-emoji draft alignment
+- ci: ignore benign third-party example home paths in source audit
+
 0.8.0 (10.12.26)
 
 - native Core voice/video calls, call privacy, Core engine switcher, and updater fixes
