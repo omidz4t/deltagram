@@ -470,7 +470,7 @@ public:
 				strong->closeNow();
 			}
 		});
-		_window->setNavigationStartHandler([weak](QString url, bool newWindow) {
+		_window->setNavigationPolicyHandler([weak](QString url, bool newWindow) {
 			const auto strong = weak.get();
 			if (!strong) {
 				return false;

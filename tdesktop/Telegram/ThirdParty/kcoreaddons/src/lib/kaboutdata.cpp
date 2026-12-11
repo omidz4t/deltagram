@@ -13,12 +13,12 @@
 
 #include "kaboutdata.h"
 #include "kjsonutils.h"
-#include "kpluginmetadata.h"
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QFile>
+#include <QFileInfo>
 #include <QHash>
 #include <QJsonObject>
 #include <QList>
@@ -26,9 +26,11 @@
 #include <QSharedData>
 #include <QStandardPaths>
 #include <QTextStream>
-#include <QUrl>
+#include <QXmlStreamReader>
 
 #include <algorithm>
+
+using namespace Qt::StringLiterals;
 
 Q_DECLARE_LOGGING_CATEGORY(KABOUTDATA)
 // logging category for this framework, default: log stuff >= warning
@@ -41,17 +43,17 @@ public:
     QString _task;
     QString _emailAddress;
     QString _webAddress;
-    QString _ocsUsername;
+    QUrl _avatarUrl;
 };
 
-KAboutPerson::KAboutPerson(const QString &_name, const QString &_task, const QString &_emailAddress, const QString &_webAddress, const QString &_ocsUsername)
+KAboutPerson::KAboutPerson(const QString &_name, const QString &_task, const QString &_emailAddress, const QString &_webAddress, const QUrl &avatarUrl)
     : d(new KAboutPersonPrivate)
 {
     d->_name = _name;
     d->_task = _task;
     d->_emailAddress = _emailAddress;
     d->_webAddress = _webAddress;
-    d->_ocsUsername = _ocsUsername;
+    d->_avatarUrl = avatarUrl;
 }
 
 KAboutPerson::KAboutPerson(const QString &_name, const QString &_email, bool)
@@ -85,9 +87,9 @@ QString KAboutPerson::webAddress() const
     return d->_webAddress;
 }
 
-QString KAboutPerson::ocsUsername() const
+QUrl KAboutPerson::avatarUrl() const
 {
-    return d->_ocsUsername;
+    return d->_avatarUrl;
 }
 
 KAboutPerson &KAboutPerson::operator=(const KAboutPerson &other) = default;
@@ -96,10 +98,10 @@ KAboutPerson KAboutPerson::fromJSON(const QJsonObject &obj)
 {
     const QString name = KJsonUtils::readTranslatedString(obj, QStringLiteral("Name"));
     const QString task = KJsonUtils::readTranslatedString(obj, QStringLiteral("Task"));
-    const QString email = obj[QStringLiteral("Email")].toString();
-    const QString website = obj[QStringLiteral("Website")].toString();
-    const QString userName = obj[QStringLiteral("UserName")].toString();
-    return KAboutPerson(name, task, email, website, userName);
+    const QString email = obj.value(QLatin1String("Email")).toString();
+    const QString website = obj.value(QLatin1String("Website")).toString();
+    const QUrl avatarUrl = obj.value(QLatin1String("AvatarUrl")).toVariant().toUrl();
+    return KAboutPerson(name, task, email, website, avatarUrl);
 }
 
 class KAboutLicensePrivate : public QSharedData
@@ -145,18 +147,32 @@ QString KAboutLicensePrivate::spdxID() const
         return QStringLiteral("GPL-2.0");
     case KAboutLicense::LGPL_V2:
         return QStringLiteral("LGPL-2.0");
-    case KAboutLicense::BSDL:
+    case KAboutLicense::BSD_2_Clause:
         return QStringLiteral("BSD-2-Clause");
+    case KAboutLicense::BSD_3_Clause:
+        return QStringLiteral("BSD-3-Clause");
     case KAboutLicense::Artistic:
         return QStringLiteral("Artistic-1.0");
-    case KAboutLicense::QPL_V1_0:
-        return QStringLiteral("QPL-1.0");
     case KAboutLicense::GPL_V3:
         return QStringLiteral("GPL-3.0");
     case KAboutLicense::LGPL_V3:
         return QStringLiteral("LGPL-3.0");
     case KAboutLicense::LGPL_V2_1:
         return QStringLiteral("LGPL-2.1");
+    case KAboutLicense::MIT:
+        return QStringLiteral("MIT");
+    case KAboutLicense::ODbL_V1:
+        return QStringLiteral("ODbL-1.0");
+    case KAboutLicense::Apache_V2:
+        return QStringLiteral("Apache-2.0");
+    case KAboutLicense::FTL:
+        return QStringLiteral("FTL");
+    case KAboutLicense::BSL_V1:
+        return QStringLiteral("BSL-1.0");
+    case KAboutLicense::CC0_V1:
+        return QStringLiteral("CC0-1.0");
+    case KAboutLicense::MPL_V2:
+        return QStringLiteral("MPL-2.0");
     case KAboutLicense::Custom:
     case KAboutLicense::File:
     case KAboutLicense::Unknown:
@@ -212,7 +228,9 @@ QString KAboutLicense::text() const
 
     const QString lineFeed = QStringLiteral("\n\n");
 
-    if (d->_aboutData && !d->_aboutData->copyrightStatement().isEmpty()) {
+    if (d->_aboutData && !d->_aboutData->copyrightStatement().isEmpty()
+        && (d->_licenseKey == KAboutLicense::BSD_2_Clause || d->_licenseKey == KAboutLicense::BSD_3_Clause || d->_licenseKey == KAboutLicense::MIT
+            || d->_licenseKey == KAboutLicense::Artistic)) {
         result = d->_aboutData->copyrightStatement() + lineFeed;
     }
 
@@ -230,17 +248,13 @@ QString KAboutLicense::text() const
         knownLicense = true;
         pathToFile = QStringLiteral("LGPL_V2");
         break;
-    case KAboutLicense::BSDL:
+    case KAboutLicense::BSD_2_Clause:
         knownLicense = true;
         pathToFile = QStringLiteral("BSD");
         break;
     case KAboutLicense::Artistic:
         knownLicense = true;
         pathToFile = QStringLiteral("ARTISTIC");
-        break;
-    case KAboutLicense::QPL_V1_0:
-        knownLicense = true;
-        pathToFile = QStringLiteral("QPL_V1.0");
         break;
     case KAboutLicense::GPL_V3:
         knownLicense = true;
@@ -253,6 +267,23 @@ QString KAboutLicense::text() const
     case KAboutLicense::LGPL_V2_1:
         knownLicense = true;
         pathToFile = QStringLiteral("LGPL_V21");
+        break;
+    case KAboutLicense::MIT:
+        knownLicense = true;
+        pathToFile = QStringLiteral("MIT");
+        break;
+    case KAboutLicense::ODbL_V1:
+    case KAboutLicense::Apache_V2:
+    case KAboutLicense::FTL:
+    case KAboutLicense::BSL_V1:
+    case KAboutLicense::BSD_3_Clause:
+    case KAboutLicense::CC0_V1:
+    case KAboutLicense::MPL_V2:
+        result +=
+            QCoreApplication::translate("KAboutLicense", "<p>This program is distributed under the terms of the %1.</p>").arg(name(KAboutLicense::ShortName))
+            + QCoreApplication::translate("KAboutLicense",
+                                          "<p>You can find the full terms on <a href=\"https://spdx.org/licenses/%1.html\">the SPDX website</a>.</p>")
+                  .arg(d->spdxID());
         break;
     case KAboutLicense::Custom:
         if (!d->_licenseText.isEmpty()) {
@@ -269,11 +300,7 @@ QString KAboutLicense::text() const
     }
 
     if (knownLicense) {
-#ifndef Q_OS_ANDROID
-        pathToFile = QStandardPaths::locate(QStandardPaths::GenericDataLocation, QStringLiteral("kf" QT_STRINGIFY(QT_VERSION_MAJOR) "/licenses/") + pathToFile);
-#else
-        pathToFile = QStringLiteral("assets:/share/kf5/licenses/") + pathToFile;
-#endif
+        pathToFile = QStringLiteral(":/org.kde.kcoreaddons/licenses/") + pathToFile;
         result += QCoreApplication::translate("KAboutLicense", "This program is distributed under the terms of the %1.").arg(name(KAboutLicense::ShortName));
         if (!pathToFile.isEmpty()) {
             result += lineFeed;
@@ -325,17 +352,13 @@ QString KAboutLicense::name(KAboutLicense::NameFormat formatName) const
         licenseShort = QCoreApplication::translate("KAboutLicense", "LGPL v2", "@item license (short name)");
         licenseFull = QCoreApplication::translate("KAboutLicense", "GNU Lesser General Public License Version 2", "@item license");
         break;
-    case KAboutLicense::BSDL:
+    case KAboutLicense::BSD_2_Clause:
         licenseShort = QCoreApplication::translate("KAboutLicense", "BSD License", "@item license (short name)");
         licenseFull = QCoreApplication::translate("KAboutLicense", "BSD License", "@item license");
         break;
     case KAboutLicense::Artistic:
         licenseShort = QCoreApplication::translate("KAboutLicense", "Artistic License", "@item license (short name)");
         licenseFull = QCoreApplication::translate("KAboutLicense", "Artistic License", "@item license");
-        break;
-    case KAboutLicense::QPL_V1_0:
-        licenseShort = QCoreApplication::translate("KAboutLicense", "QPL v1.0", "@item license (short name)");
-        licenseFull = QCoreApplication::translate("KAboutLicense", "Q Public License", "@item license");
         break;
     case KAboutLicense::GPL_V3:
         licenseShort = QCoreApplication::translate("KAboutLicense", "GPL v3", "@item license (short name)");
@@ -348,6 +371,38 @@ QString KAboutLicense::name(KAboutLicense::NameFormat formatName) const
     case KAboutLicense::LGPL_V2_1:
         licenseShort = QCoreApplication::translate("KAboutLicense", "LGPL v2.1", "@item license (short name)");
         licenseFull = QCoreApplication::translate("KAboutLicense", "GNU Lesser General Public License Version 2.1", "@item license");
+        break;
+    case KAboutLicense::MIT:
+        licenseShort = QCoreApplication::translate("KAboutLicense", "MIT License", "@item license (short name)");
+        licenseFull = QCoreApplication::translate("KAboutLicense", "MIT License", "@item license");
+        break;
+    case KAboutLicense::CC0_V1:
+        licenseShort = QCoreApplication::translate("KAboutLicense", "CC0", "@item license (short name)");
+        licenseFull = QCoreApplication::translate("KAboutLicense", "Creative Commons Zero", "@item license");
+        break;
+    case KAboutLicense::ODbL_V1:
+        licenseShort = QCoreApplication::translate("KAboutLicense", "ODbL v1.0", "@item license (short name)");
+        licenseFull = QCoreApplication::translate("KAboutLicense", "Open Data Commons Open Database License v1.0", "@item license");
+        break;
+    case KAboutLicense::Apache_V2:
+        licenseShort = QCoreApplication::translate("KAboutLicense", "Apache 2.0", "@item license (short name)");
+        licenseFull = QCoreApplication::translate("KAboutLicense", "Apache License 2.0", "@item license");
+        break;
+    case KAboutLicense::FTL:
+        licenseShort = QCoreApplication::translate("KAboutLicense", "FTL", "@item license (short name)");
+        licenseFull = QCoreApplication::translate("KAboutLicense", "Freetype Project License", "@item license");
+        break;
+    case KAboutLicense::BSL_V1:
+        licenseShort = QCoreApplication::translate("KAboutLicense", "Boost License", "@item license (short name)");
+        licenseFull = QCoreApplication::translate("KAboutLicense", "Boost Software License 1.0", "@item license");
+        break;
+    case KAboutLicense::BSD_3_Clause:
+        licenseShort = QCoreApplication::translate("KAboutLicense", "BSD-3-Clause", "@item license (short name)");
+        licenseFull = QCoreApplication::translate("KAboutLicense", "BSD 3-Clause \"New\" or \"Revised\" License", "@item license");
+        break;
+    case KAboutLicense::MPL_V2:
+        licenseShort = QCoreApplication::translate("KAboutLicense", "MPL 2.0", "@item license (short name)");
+        licenseFull = QCoreApplication::translate("KAboutLicense", "Mozilla Public License 2.0", "@item license");
         break;
     case KAboutLicense::Custom:
     case KAboutLicense::File:
@@ -383,22 +438,22 @@ KAboutLicense KAboutLicense::byKeyword(const QString &rawKeyword)
         {"gpl20+", KAboutLicense::GPL_V2},     {"lgpl", KAboutLicense::LGPL},
         {"lgplv2", KAboutLicense::LGPL_V2},    {"lgplv2+", KAboutLicense::LGPL_V2},
         {"lgpl20", KAboutLicense::LGPL_V2},    {"lgpl20+", KAboutLicense::LGPL_V2},
-        {"bsd", KAboutLicense::BSDL},          {"bsd2clause", KAboutLicense::BSDL},
+        {"bsd", KAboutLicense::BSD_2_Clause},  {"bsd2clause", KAboutLicense::BSD_2_Clause},
+        {"apache", KAboutLicense::Apache_V2},  {"bsd3clause", KAboutLicense::BSD_3_Clause},
         {"artistic", KAboutLicense::Artistic}, {"artistic10", KAboutLicense::Artistic},
-        {"qpl", KAboutLicense::QPL},           {"qplv1", KAboutLicense::QPL_V1_0},
-        {"qplv10", KAboutLicense::QPL_V1_0},   {"qpl10", KAboutLicense::QPL_V1_0},
         {"gplv3", KAboutLicense::GPL_V3},      {"gplv3+", KAboutLicense::GPL_V3},
         {"gpl30", KAboutLicense::GPL_V3},      {"gpl30+", KAboutLicense::GPL_V3},
         {"lgplv3", KAboutLicense::LGPL_V3},    {"lgplv3+", KAboutLicense::LGPL_V3},
         {"lgpl30", KAboutLicense::LGPL_V3},    {"lgpl30+", KAboutLicense::LGPL_V3},
         {"lgplv21", KAboutLicense::LGPL_V2_1}, {"lgplv21+", KAboutLicense::LGPL_V2_1},
         {"lgpl21", KAboutLicense::LGPL_V2_1},  {"lgpl21+", KAboutLicense::LGPL_V2_1},
+        {"mit", KAboutLicense::MIT},
     };
 
     // Normalize keyword.
     QString keyword = rawKeyword;
     keyword = keyword.toLower();
-    keyword.replace(QLatin1String("-or-later"), QLatin1String("+"));
+    keyword.replace(QLatin1StringView("-or-later"), QLatin1StringView("+"));
     keyword.remove(QLatin1Char(' '));
     keyword.remove(QLatin1Char('.'));
     keyword.remove(QLatin1Char('-'));
@@ -478,6 +533,64 @@ KAboutLicense KAboutComponent::license() const
 
 KAboutComponent &KAboutComponent::operator=(const KAboutComponent &other) = default;
 
+class KAboutReleasePrivate : public QSharedData
+{
+public:
+    QString m_version;
+    QDate m_date;
+    QString m_description;
+    QString m_untranslatedDescription;
+    QUrl m_url;
+};
+
+KAboutRelease::KAboutRelease()
+    : d(new KAboutReleasePrivate)
+{
+}
+
+KAboutRelease::KAboutRelease(const QString &version, const QDate &date, const QString &description, const QString &untranslatedDescription, const QUrl &url)
+    : d(new KAboutReleasePrivate)
+{
+    d->m_version = version;
+    d->m_date = date;
+    d->m_description = description;
+    d->m_untranslatedDescription = untranslatedDescription;
+    d->m_url = url;
+}
+
+KAboutRelease::KAboutRelease(const KAboutRelease &) = default;
+KAboutRelease::KAboutRelease(KAboutRelease &&) noexcept = default;
+
+KAboutRelease::~KAboutRelease() = default;
+
+KAboutRelease &KAboutRelease::operator=(const KAboutRelease &) = default;
+KAboutRelease &KAboutRelease::operator=(KAboutRelease &&) noexcept = default;
+
+QString KAboutRelease::version() const
+{
+    return d->m_version;
+}
+
+QDate KAboutRelease::date() const
+{
+    return d->m_date;
+}
+
+QString KAboutRelease::description() const
+{
+    return d->m_description;
+}
+
+QString KAboutRelease::untranslatedDescription() const
+{
+    return d->m_untranslatedDescription;
+}
+
+QUrl KAboutRelease::url() const
+{
+    return d->m_url;
+}
+
 class KAboutDataPrivate
 {
 public:
@@ -490,21 +603,18 @@ public:
     QString _shortDescription;
     QString _copyrightStatement;
     QString _otherText;
-    QString _homepageAddress;
+    QHash<KAboutData::UrlType, QString> _urls;
     QList<KAboutPerson> _authorList;
     QList<KAboutPerson> _creditList;
     QList<KAboutPerson> _translatorList;
     QList<KAboutComponent> _componentList;
     QList<KAboutLicense> _licenseList;
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 2)
-    QString programIconName;
-#endif
+    QList<KAboutRelease> _releaseList;
     QVariant programLogo;
     QString customAuthorPlainText, customAuthorRichText;
     bool customAuthorTextEnabled;
 
     QString organizationDomain;
-    QString _ocsProviderUrl;
     QString desktopFileName;
 
     // Everything dr.konqi needs, we store as utf-8, so we
@@ -543,7 +653,7 @@ KAboutData::KAboutData(const QString &_componentName,
     d->_licenseList.append(KAboutLicense(licenseType, this));
     d->_copyrightStatement = _copyrightStatement;
     d->_otherText = text;
-    d->_homepageAddress = homePageAddress;
+    d->_urls[KAboutData::Homepage] = homePageAddress;
     d->_bugAddress = bugAddress.toUtf8();
 
     QUrl homePageUrl(homePageAddress);
@@ -620,42 +730,39 @@ KAboutData &KAboutData::operator=(const KAboutData &other)
     return *this;
 }
 
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 65)
-KAboutData KAboutData::fromPluginMetaData(const KPluginMetaData &plugin)
+KAboutData &KAboutData::addAuthor(const QString &name, const QString &task, const QString &emailAddress, const QString &webAddress, const QUrl &avatarUrl)
 {
-    KAboutData ret(plugin.pluginId(),
-                   plugin.name(),
-                   plugin.version(),
-                   plugin.description(),
-                   KAboutLicense::byKeyword(plugin.license()).key(),
-                   plugin.copyrightText(),
-                   plugin.extraInformation(),
-                   plugin.website());
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 2)
-    ret.d->programIconName = plugin.iconName();
-#endif
-    ret.d->_authorList = plugin.authors();
-    ret.d->_translatorList = plugin.translators();
-    ret.d->_creditList = plugin.otherContributors();
-    return ret;
-}
-#endif
-
-KAboutData &KAboutData::addAuthor(const QString &name, const QString &task, const QString &emailAddress, const QString &webAddress, const QString &ocsUsername)
-{
-    d->_authorList.append(KAboutPerson(name, task, emailAddress, webAddress, ocsUsername));
+    d->_authorList.append(KAboutPerson(name, task, emailAddress, webAddress, avatarUrl));
     return *this;
 }
 
-KAboutData &KAboutData::addCredit(const QString &name, const QString &task, const QString &emailAddress, const QString &webAddress, const QString &ocsUsername)
+KAboutData &KAboutData::addAuthor(const KAboutPerson &author)
 {
-    d->_creditList.append(KAboutPerson(name, task, emailAddress, webAddress, ocsUsername));
+    d->_authorList.append(author);
+    return *this;
+}
+
+KAboutData &KAboutData::addCredit(const KAboutPerson &person)
+{
+    d->_creditList.append(person);
+    return *this;
+}
+
+KAboutData &KAboutData::addCredit(const QString &name, const QString &task, const QString &emailAddress, const QString &webAddress, const QUrl &avatarUrl)
+{
+    d->_creditList.append(KAboutPerson(name, task, emailAddress, webAddress, avatarUrl));
     return *this;
 }
 
 KAboutData &KAboutData::setTranslator(const QString &name, const QString &emailAddress)
 {
     d->_translatorList = KAboutDataPrivate::parseTranslators(name, emailAddress);
+    return *this;
+}
+
+KAboutData &KAboutData::addComponent(const KAboutComponent &component)
+{
+    d->_componentList.append(component);
     return *this;
 }
 
@@ -732,12 +839,6 @@ KAboutData &KAboutData::setDisplayName(const QString &_displayName)
     return *this;
 }
 
-KAboutData &KAboutData::setOcsProvider(const QString &_ocsProviderUrl)
-{
-    d->_ocsProviderUrl = _ocsProviderUrl;
-    return *this;
-}
-
 KAboutData &KAboutData::setVersion(const QByteArray &_version)
 {
     d->_version = _version;
@@ -761,6 +862,13 @@ KAboutData &KAboutData::setLicense(KAboutLicense::LicenseKey licenseKey, KAboutL
     return *this;
 }
 
+KAboutData &KAboutData::setLicense(KAboutLicense &&license)
+{
+    license.d->_aboutData = this;
+    d->_licenseList[0] = std::move(license);
+    return *this;
+}
+
 KAboutData &KAboutData::addLicense(KAboutLicense::LicenseKey licenseKey)
 {
     return addLicense(licenseKey, KAboutLicense::OnlyThisVersion);
@@ -778,6 +886,15 @@ KAboutData &KAboutData::addLicense(KAboutLicense::LicenseKey licenseKey, KAboutL
     return *this;
 }
 
+KAboutData &KAboutData::addLicense(KAboutLicense &&license)
+{
+    if (d->_licenseList.size() == 1 && d->_licenseList[0].key() == KAboutLicense::Unknown) {
+        return setLicense(std::move(license));
+    }
+    d->_licenseList.push_back(std::move(license));
+    return *this;
+}
+
 KAboutData &KAboutData::setCopyrightStatement(const QString &_copyrightStatement)
 {
     d->_copyrightStatement = _copyrightStatement;
@@ -792,7 +909,7 @@ KAboutData &KAboutData::setOtherText(const QString &_otherText)
 
 KAboutData &KAboutData::setHomepage(const QString &homepage)
 {
-    d->_homepageAddress = homepage;
+    d->_urls[KAboutData::Homepage] = homepage;
     return *this;
 }
 
@@ -834,10 +951,7 @@ const char *KAboutData::internalProductName() const
 
 QString KAboutData::displayName() const
 {
-    if (!d->_displayName.isEmpty()) {
-        return d->_displayName;
-    }
-    return componentName();
+    return d->_displayName;
 }
 
 /// @internal
@@ -848,19 +962,6 @@ const char *KAboutData::internalProgramName() const
     return d->_internalProgramName.constData();
 }
 
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 2)
-QString KAboutData::programIconName() const
-{
-    return d->programIconName.isEmpty() ? componentName() : d->programIconName;
-}
-
-KAboutData &KAboutData::setProgramIconName(const QString &iconName)
-{
-    d->programIconName = iconName;
-    return *this;
-}
-#endif
-
 QVariant KAboutData::programLogo() const
 {
     return d->programLogo;
@@ -870,11 +971,6 @@ KAboutData &KAboutData::setProgramLogo(const QVariant &image)
 {
     d->programLogo = image;
     return *this;
-}
-
-QString KAboutData::ocsProviderUrl() const
-{
-    return d->_ocsProviderUrl;
 }
 
 QString KAboutData::version() const
@@ -897,7 +993,7 @@ QString KAboutData::shortDescription() const
 
 QString KAboutData::homepage() const
 {
-    return d->_homepageAddress;
+    return d->_urls.value(KAboutData::Homepage);
 }
 
 QString KAboutData::bugAddress() const
@@ -937,11 +1033,12 @@ QList<KAboutPerson> KAboutDataPrivate::parseTranslators(const QString &translato
         return {};
     }
 
-    const QStringList nameList(translatorName.split(QLatin1Char(',')));
+    // use list of string views to delay creating new QString instances after the white-space trimming
+    const QList<QStringView> nameList = QStringView(translatorName).split(QLatin1Char(','));
 
-    QStringList emailList;
+    QList<QStringView> emailList;
     if (!translatorEmail.isEmpty() && translatorEmail != QLatin1String("Your emails")) {
-        emailList = translatorEmail.split(QLatin1Char(','), Qt::KeepEmptyParts);
+        emailList = QStringView(translatorEmail).split(QLatin1Char(','), Qt::KeepEmptyParts);
     }
 
     QList<KAboutPerson> personList;
@@ -949,14 +1046,14 @@ QList<KAboutPerson> KAboutDataPrivate::parseTranslators(const QString &translato
 
     auto eit = emailList.constBegin();
 
-    for (const QString &name : nameList) {
-        QString email;
+    for (const QStringView &name : nameList) {
+        QStringView email;
         if (eit != emailList.constEnd()) {
             email = *eit;
             ++eit;
         }
 
-        personList.append(KAboutPerson(name.trimmed(), email.trimmed(), true));
+        personList.append(KAboutPerson(name.trimmed().toString(), email.trimmed().toString(), true));
     }
 
     return personList;
@@ -1061,27 +1158,43 @@ QString KAboutData::desktopFileName() const
 #endif
 }
 
+KAboutData &KAboutData::setUrl(KAboutData::UrlType type, const QString &url)
+{
+    d->_urls[type] = url;
+    return *this;
+}
+
+QString KAboutData::url(KAboutData::UrlType type) const
+{
+    return d->_urls.value(type);
+}
+
+KAboutData &KAboutData::addRelease(KAboutRelease &&release)
+{
+    d->_releaseList.push_back(std::move(release));
+    return *this;
+}
+
+QList<KAboutRelease> KAboutData::releases() const
+{
+    return d->_releaseList;
+}
+
 class KAboutDataRegistry
 {
 public:
-    KAboutDataRegistry()
+    KAboutDataRegistry() noexcept
         : m_appData(nullptr)
     {
     }
     ~KAboutDataRegistry()
     {
         delete m_appData;
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 76)
-        qDeleteAll(m_pluginData);
-#endif
     }
     KAboutDataRegistry(const KAboutDataRegistry &) = delete;
     KAboutDataRegistry &operator=(const KAboutDataRegistry &) = delete;
 
     KAboutData *m_appData;
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 76)
-    QHash<QString, KAboutData *> m_pluginData;
-#endif
 };
 
 Q_GLOBAL_STATIC(KAboutDataRegistry, s_registry)
@@ -1184,28 +1297,11 @@ void KAboutData::setApplicationData(const KAboutData &aboutData)
     // Options are to remove the overlapping properties of KAboutData for cleancode, or making the
     // overlapping properties official shadow properties of their Q*Application countparts, though
     // that increases behavioural complexity a little.
-}
 
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 76)
-void KAboutData::registerPluginData(const KAboutData &aboutData)
-{
-    auto &data = s_registry->m_pluginData[aboutData.componentName()];
-    if (data) {
-        // silently ignore double registration, assuming it's for the same plugin
-        // all of this is getting deprecated anyways, we just don't want to leak anything
-        return;
+    if (KAboutDataListener::s_theListener) {
+        Q_EMIT KAboutDataListener::s_theListener->applicationDataChanged();
     }
-    data = new KAboutData(aboutData);
 }
-#endif
-
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 76)
-KAboutData *KAboutData::pluginData(const QString &componentName)
-{
-    KAboutData *ad = s_registry->m_pluginData.value(componentName);
-    return ad;
-}
-#endif
 
 // only for KCrash (no memory allocation allowed)
 const KAboutData *KAboutData::applicationDataPointer()
@@ -1245,7 +1341,13 @@ void KAboutData::processCommandLine(QCommandLineParser *parser)
             printf("%s\n",
                    qPrintable(QCoreApplication::translate("KAboutData CLI", "This application was written by somebody who wants to remain anonymous.")));
         } else {
-            printf("%s\n", qPrintable(QCoreApplication::translate("KAboutData CLI", "%1 was written by:").arg(qAppName())));
+            QString appDisplayName = d->_displayName;
+
+            if (appDisplayName.isEmpty()) {
+                appDisplayName = d->_componentName;
+            }
+
+            printf("%s\n", qPrintable(QCoreApplication::translate("KAboutData CLI", "%1 was written by:").arg(appDisplayName)));
             for (const KAboutPerson &person : std::as_const(d->_authorList)) {
                 QString authorData = QLatin1String("    ") + person.name();
                 if (!person.emailAddress().isEmpty()) {
@@ -1272,7 +1374,7 @@ void KAboutData::processCommandLine(QCommandLineParser *parser)
 
     const QString desktopFileName = parser->value(QStringLiteral("desktopfile"));
     if (!desktopFileName.isEmpty()) {
-        d->desktopFileName = desktopFileName;
+        setApplicationData(setDesktopFileName(desktopFileName));
     }
 
     if (foundArgument) {
@@ -1280,40 +1382,310 @@ void KAboutData::processCommandLine(QCommandLineParser *parser)
     }
 }
 
-template<class T>
-QVariantList listToVariant(const QList<T> &values)
+[[nodiscard]] static QString resolveLanguage(const std::unordered_map<QString, QString> &value, const QStringList &langs = QLocale().uiLanguages())
 {
-    QVariantList ret;
-    ret.reserve(values.count());
-    for (const auto &value : values) {
-        ret << QVariant::fromValue(value);
+    for (auto langIt = langs.begin(); langIt != langs.end(); ++langIt) {
+        auto it = value.find(*langIt);
+        if (it != value.end()) {
+            return (*it).second;
+        }
+
+        const auto idx = (*langIt).indexOf('-'_L1);
+        if (idx <= 0) {
+            continue;
+        }
+        const auto genericLang = QStringView(*langIt).left(idx);
+        if (std::next(langIt) != langs.end() && (*std::next(langIt)).startsWith(genericLang)) {
+            continue;
+        }
+        it = value.find(genericLang.toString());
+        if (it != value.end()) {
+            return (*it).second;
+        }
     }
-    return ret;
+
+    const auto it = value.find(QString());
+    return it != value.end() ? (*it).second : QString();
 }
 
-QVariantList KAboutData::licensesVariant() const
+// built-in entities that QXmlStreamReader resolves and that we need to re-apply to rich text content
+struct {
+    const unsigned char c;
+    const char entity[5];
+} static constexpr const entity_map[] = {
+    {'<', "lt"},
+    {'>', "gt"},
+    {'&', "amp"},
+    {'\'', "apos"},
+    {'"', "quot"},
+};
+
+[[nodiscard]] static QString quoteEntities(QStringView s)
 {
-    return listToVariant(d->_licenseList);
+    QString out;
+    out.reserve(s.size());
+    for (const auto c : s) {
+        const auto it = std::ranges::find_if(entity_map, [c](const auto &m) {
+            return m.c == c.cell() && c.row() == 0;
+        });
+        if (it != std::end(entity_map)) {
+            out += '&'_L1 + QLatin1StringView((*it).entity) + ';'_L1;
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
 }
 
-QVariantList KAboutData::authorsVariant() const
+struct AppDataDesc {
+    QString desc;
+    QString rawDesc;
+    bool isTranslated = false;
+};
+
+[[nodiscard]] static AppDataDesc readAppStreamDescription(QXmlStreamReader &reader)
 {
-    return listToVariant(d->_authorList);
+    AppDataDesc desc;
+
+    QString elemName;
+    std::unordered_map<QString, QString> translationBuffer;
+
+    while (!reader.atEnd() && !reader.hasError()) {
+        const auto token = reader.readNext();
+        if (token == QXmlStreamReader::EndElement) {
+            break;
+        }
+        if (token == QXmlStreamReader::StartElement) {
+            const auto lang = reader.attributes().value("http://www.w3.org/XML/1998/namespace"_L1, "lang"_L1).toString();
+            desc.isTranslated |= !lang.isEmpty();
+            if ((lang.isEmpty() || elemName != reader.name()) && !translationBuffer.empty()) {
+                desc.desc += '<'_L1 + elemName + '>'_L1 + resolveLanguage(translationBuffer) + "</"_L1 + elemName + '>'_L1;
+                translationBuffer.clear();
+            }
+            elemName = reader.name().toString();
+            auto subDesc = readAppStreamDescription(reader);
+            if (subDesc.isTranslated) {
+                desc.desc += '<'_L1 + elemName + '>'_L1 + subDesc.desc + "</"_L1 + elemName + '>'_L1;
+                desc.rawDesc += '<'_L1 + elemName + '>'_L1 + subDesc.rawDesc + "</"_L1 + elemName + '>'_L1;
+                desc.isTranslated = true;
+            } else {
+                translationBuffer[lang] = std::move(subDesc.desc);
+                if (lang.isEmpty() && !translationBuffer.empty()) {
+                    desc.rawDesc += '<'_L1 + elemName + '>'_L1 + resolveLanguage(translationBuffer, {}) + "</"_L1 + elemName + '>'_L1;
+                }
+            }
+        }
+        if (token == QXmlStreamReader::Characters && !reader.isWhitespace()) {
+            if (!translationBuffer.empty()) {
+                desc.desc += '<'_L1 + elemName + '>'_L1 + resolveLanguage(translationBuffer) + "</"_L1 + elemName + '>'_L1;
+                desc.rawDesc += '<'_L1 + elemName + '>'_L1 + resolveLanguage(translationBuffer, {}) + "</"_L1 + elemName + '>'_L1;
+                translationBuffer.clear();
+            }
+            desc.desc += quoteEntities(reader.text());
+            desc.rawDesc += quoteEntities(reader.text());
+        }
+    }
+    if (!translationBuffer.empty()) {
+        desc.desc += '<'_L1 + elemName + '>'_L1 + resolveLanguage(translationBuffer) + "</"_L1 + elemName + '>'_L1;
+    }
+
+    desc.desc = std::move(desc.desc).trimmed();
+    desc.rawDesc = std::move(desc.rawDesc).trimmed();
+    return desc;
 }
 
-QVariantList KAboutData::creditsVariant() const
+[[nodiscard]] static QStringList readAppStreamBinaries(QXmlStreamReader &reader)
 {
-    return listToVariant(d->_creditList);
+    QStringList l;
+    while (!reader.atEnd() && !reader.hasError()) {
+        const auto token = reader.readNext();
+        if (token == QXmlStreamReader::EndElement) {
+            break;
+        }
+        if (token == QXmlStreamReader::StartElement) {
+            if (reader.name() == "binary"_L1) {
+                l.push_back(reader.readElementText());
+            } else {
+                reader.skipCurrentElement();
+            }
+        }
+    }
+    return l;
 }
 
-QVariantList KAboutData::translatorsVariant() const
+struct {
+    QLatin1StringView name;
+    KAboutData::UrlType type;
+} static constexpr const url_type_map[] = {
+    {"homepage"_L1, KAboutData::Homepage},
+    {"bugtracker"_L1, KAboutData::Bugtracker},
+    {"faq"_L1, KAboutData::Faq},
+    {"help"_L1, KAboutData::Help},
+    {"donation"_L1, KAboutData::Donation},
+    {"translate"_L1, KAboutData::Translate},
+    {"contact"_L1, KAboutData::Contact},
+    {"vcs-browser"_L1, KAboutData::VCSBrowser},
+    {"contribute"_L1, KAboutData::Contribute},
+    {"KDE::matrix"_L1, KAboutData::XKDEMatrixRoom},
+    {"KDE::forum"_L1, KAboutData::XKDEForum},
+    {"KDE::mastodon"_L1, KAboutData::XKDEMastodon},
+};
+
+KAboutData KAboutData::fromAppStreamFile(const QString &appStreamFileName)
 {
-    return listToVariant(d->_translatorList);
+    // Start from the application data, but fill in a copy: writing to the application data here
+    // would change the application identity behind the caller's back. In particular a <provides>
+    // entry overwrites the component name, which the next setApplicationData() call then pushes
+    // into QCoreApplication::applicationName().
+    KAboutData result = KAboutData::applicationData();
+    KAboutData *aboutData = &result;
+
+    QFile appStreamFile(appStreamFileName);
+    if (appStreamFile.fileName().isEmpty() || !appStreamFile.open(QFile::ReadOnly)) {
+        qCWarning(KABOUTDATA) << "Failed to open appStreamFile" << appStreamFile.fileName() << appStreamFile.errorString();
+        return *aboutData;
+    }
+
+    std::unordered_map<QString, QString> appName, appSummary;
+    QXmlStreamReader reader(&appStreamFile);
+    while (!reader.atEnd() && !reader.hasError()) {
+        const auto token = reader.readNext();
+        if (token != QXmlStreamReader::StartElement) {
+            continue;
+        }
+
+        if (reader.name() == "component"_L1 || reader.name() == "custom"_L1) {
+            // recurse into
+        } else if (reader.name() == "releases"_L1) {
+            aboutData->d->_releaseList.clear();
+            // and recurse into
+        } else if (reader.name() == "id"_L1) {
+            aboutData->setDesktopFileName(reader.readElementText());
+        } else if (reader.name() == "project_license"_L1) {
+            aboutData->addLicense(KAboutLicense::byKeyword(reader.readElementText()));
+        } else if (reader.name() == "developer"_L1) {
+            aboutData->setOrganizationDomain(reader.attributes().value("id"_L1).toUtf8());
+            // where to put developer-name?
+            reader.skipCurrentElement();
+        } else if (reader.name() == "provides"_L1) {
+            const auto l = readAppStreamBinaries(reader);
+            if (l.size() == 1) {
+                aboutData->setComponentName(l.front());
+            }
+        } else if (reader.name() == "name"_L1) {
+            const auto lang = reader.attributes().value("http://www.w3.org/XML/1998/namespace"_L1, "lang"_L1).toString();
+            appName[lang] = reader.readElementText();
+        } else if (reader.name() == "summary"_L1) {
+            const auto lang = reader.attributes().value("http://www.w3.org/XML/1998/namespace"_L1, "lang"_L1).toString();
+            appSummary[lang] = reader.readElementText();
+        } else if (reader.name() == "url"_L1) {
+            const auto type = reader.attributes().value("type"_L1);
+            for (const auto &m : url_type_map) {
+                if (m.name != type) {
+                    continue;
+                }
+                aboutData->setUrl(m.type, reader.readElementText());
+                if (m.name == "bugtracker"_L1) {
+                    aboutData->setBugAddress(aboutData->url(KAboutData::Bugtracker).toUtf8());
+                }
+                break;
+            }
+        } else if (reader.name() == "release"_L1) {
+            const auto version = reader.attributes().value("version"_L1).toString();
+            const auto date = QDate::fromString(QStringView(reader.attributes().value("date")).left(10), Qt::ISODate);
+            AppDataDesc desc;
+            QUrl url;
+
+            while (!reader.atEnd() && !reader.hasError()) {
+                const auto token = reader.readNext();
+                if (token == QXmlStreamReader::EndElement && reader.name() == "release"_L1) {
+                    break;
+                }
+                if (token != QXmlStreamReader::StartElement) {
+                    continue;
+                }
+
+                if (reader.name() == "url"_L1) {
+                    url = QUrl(reader.readElementText());
+                } else if (reader.name() == "description"_L1) {
+                    desc = readAppStreamDescription(reader);
+                } else {
+                    reader.skipCurrentElement();
+                }
+            }
+
+            if (!version.isEmpty() && !desc.desc.isEmpty()) {
+                aboutData->addRelease(KAboutRelease(version, date, desc.desc, desc.rawDesc, url));
+            }
+        } else if (reader.name() == "value"_L1) {
+            const auto key = reader.attributes().value("key"_L1);
+            for (const auto &m : url_type_map) {
+                if (m.name != key) {
+                    continue;
+                }
+                aboutData->setUrl(m.type, reader.readElementText());
+                break;
+            }
+        } else {
+            reader.skipCurrentElement();
+        }
+    }
+
+    aboutData->setDisplayName(resolveLanguage(appName));
+    aboutData->setShortDescription(resolveLanguage(appSummary));
+    return *aboutData;
 }
 
-QVariantList KAboutData::componentsVariant() const
+KAboutData KAboutData::fromAppStreamId(const QString &applicationId)
 {
-    return listToVariant(d->_componentList);
+#ifndef Q_OS_ANDROID
+    // If there's multiple different versions of the same application installed, prefer
+    // the one in the same prefix as the running application, not the one first in the search path
+    // This avoids e.g. seeing the wrong release notes when having a older or newer Flatpak installed
+    // alongside a version on the host.
+    QStringList paths;
+    for (const auto &variant : {"metainfo"_L1, "appdata"_L1}) {
+        paths += QStandardPaths::locateAll(QStandardPaths::GenericDataLocation,
+                                           "metainfo/"_L1 + applicationId + '.'_L1 + variant + ".xml"_L1,
+                                           QStandardPaths::LocateFile);
+    }
+    if (!paths.isEmpty()) {
+        const auto appPath = QCoreApplication::applicationDirPath();
+        const auto it = std::ranges::max_element(paths, [&appPath](const QString &p1, const QString &p2) {
+            return std::distance(p1.begin(), std::ranges::mismatch(p1, appPath).in1) < std::distance(p2.begin(), std::ranges::mismatch(p2, appPath).in1);
+        });
+        return KAboutData::fromAppStreamFile(*it);
+    }
+#else
+    for (const auto &variant : {"metainfo"_L1, "appdata"_L1}) {
+        const auto p = "assets:/share/metainfo/"_L1 + applicationId + '.'_L1 + variant + ".xml"_L1;
+        if (QFileInfo::exists(p)) {
+            return KAboutData::fromAppStreamFile(p);
+        }
+    }
+#endif
+
+    return KAboutData();
+}
+
+KAboutData KAboutData::fromAppStreamForApplication()
+{
+    if (!s_registry->m_appData && QCoreApplication::instance()) {
+        // initialize with information already set on QCoreApplication
+        // to avoid things going out of sync when calling setters in the wrong order
+        std::ignore = KAboutData::applicationData();
+    }
+    return KAboutData::fromAppStreamId(QCoreApplication::instance()->property("desktopFileName").toString());
+}
+
+std::unique_ptr<KAboutDataListener> KAboutDataListener::s_theListener = nullptr;
+
+KAboutDataListener *KAboutDataListener::instance()
+{
+    if (!s_theListener) {
+        s_theListener = std::make_unique<KAboutDataListener>();
+    }
+    return s_theListener.get();
 }
 
 #include "moc_kaboutdata.cpp"

@@ -9,11 +9,17 @@ Pre-built Linux packages are available in most mainstream distributions
 
     apt-get install libcbor-dev
 
-**Fedora, openSUSE, etc.**:
+**Fedora**:
 
 .. code-block:: bash
 
     yum install libcbor-devel
+
+**openSUSE**:
+
+.. code-block:: bash
+
+    zypper install libcbor-devel
 
 
 **OS X** users can use `Homebrew <http://brew.sh/>`_:
@@ -29,8 +35,11 @@ Building & installing libcbor
 
 Prerequisites:
  - C99 compiler
- - CMake_ 2.8 or newer (might also be called ``cmakesetup``, ``cmake-gui`` or ``ccmake`` depending on the installed version and system)
+ - CMake_ 3.5 or newer (might also be called ``cmakesetup``, ``cmake-gui`` or ``ccmake`` depending on the installed version and system)
  - C build system CMake can target (make, Apple Xcode, MinGW, ...)
+
+A C++ compiler is also required when building the optional test suite or using
+CMake older than 3.12 (whose ``GenerateExportHeader`` module requires C++).
 
 .. _CMake: http://cmake.org/
 
@@ -38,34 +47,101 @@ Prerequisites:
 
 A handful of configuration flags can be passed to `cmake`. The following table lists libcbor compile-time directives and several important generic flags.
 
-========================  =======================================================   ======================  =====================================================================================================================
-Option                    Meaning                                                   Default                 Possible values
-------------------------  -------------------------------------------------------   ----------------------  ---------------------------------------------------------------------------------------------------------------------
-``CMAKE_C_COMPILER``      C compiler to use                                         ``cc``                   ``gcc``, ``clang``, ``clang-3.5``, ...
-``CMAKE_INSTALL_PREFIX``  Installation prefix                                       System-dependent         ``/usr/local/lib``, ...
-``BUILD_SHARED_LIBS``     Build as a shared library                                 ``OFF``                  ``ON``, ``OFF``
-``HUGE_FUZZ``             :doc:`Fuzz test </tests>` with 8GB of data                ``OFF``                  ``ON``, ``OFF``
-``SANE_MALLOC``           Assume ``malloc`` will refuse unreasonable allocations    ``OFF``                  ``ON``, ``OFF``
-``COVERAGE``              Generate test coverage instrumentation                    ``OFF``                  ``ON``, ``OFF``
-``WITH_TESTS``            Build unit tests (see :doc:`development`)                 ``OFF``                  ``ON``, ``OFF``
-========================  =======================================================   ======================  =====================================================================================================================
+.. list-table::
+   :header-rows: 1
+
+   * - Option
+     - Meaning
+     - Default
+     - Possible values
+   * - ``CMAKE_C_COMPILER``
+     - C compiler to use
+     - ``cc``
+     - ``gcc``, ``clang``, ``clang-3.5``, ...
+   * - ``CMAKE_INSTALL_PREFIX``
+     - Installation prefix
+     - System-dependent
+     - ``/usr/local/lib``, ...
+   * - ``CMAKE_INTERPROCEDURAL_OPTIMIZATION``
+     - Enable LTO (if supported)
+     - System-dependent
+     - ``ON``, ``OFF``
+   * - ``BUILD_SHARED_LIBS``
+     - Build as a shared library
+     - ``OFF``
+     - ``ON``, ``OFF``
+   * - ``WITH_TESTS``
+     - Build unit tests (requires CMocka and a C++ compiler; see :doc:`development`)
+     - ``OFF``
+     - ``ON``, ``OFF``
+   * - ``WITH_EXAMPLES``
+     - Build examples
+     - ``ON``
+     - ``ON``, ``OFF``
+   * - ``COVERAGE``
+     - Generate test coverage instrumentation
+     - ``OFF``
+     - ``ON``, ``OFF``
+   * - ``SANITIZE``
+     - Enable AddressSanitizer and compatible sanitizers in Debug builds
+     - ``ON``
+     - ``ON``, ``OFF``
+
+The following options are **test-only**: they only affect test behaviour and have no effect on the library itself. They require ``WITH_TESTS=ON``.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Option
+     - Meaning
+     - Default
+     - Possible values
+   * - ``HUGE_FUZZ``
+     - Run the :doc:`fuzz test </tests>` against 8 GB of data instead of the default smaller corpus. Slow; only useful for release validation.
+     - ``OFF``
+     - ``ON``, ``OFF``
+   * - ``PRINT_FUZZ``
+     - Print each input processed by the fuzz test to stdout. Only useful for fuzz test debugging.
+     - ``OFF``
+     - ``ON``, ``OFF``
+
 
 The following configuration options will also be defined as macros [#]_ in ``<cbor/common.h>`` and can therefore be used in client code:
 
-========================  =======================================================   ======================  =====================================================================================================================
-Option                    Meaning                                                   Default                 Possible values
-------------------------  -------------------------------------------------------   ----------------------  ---------------------------------------------------------------------------------------------------------------------
-``CBOR_PRETTY_PRINTER``   Include a pretty-printing routine                         ``ON``                  ``ON``, ``OFF``
-``CBOR_BUFFER_GROWTH``    Factor for buffer growth & shrinking                       ``2``                    Decimals > 1
-========================  =======================================================   ======================  =====================================================================================================================
+.. list-table::
+   :header-rows: 1
+
+   * - Option
+     - Meaning
+     - Default
+     - Possible values
+   * - ``CBOR_PRETTY_PRINTER``
+     - Include a pretty-printing routine
+     - ``ON``
+     - ``ON``, ``OFF``
+   * - ``CBOR_BUFFER_GROWTH``
+     - Factor for buffer growth & shrinking
+     - ``2``
+     - Decimals > 1
+   * - ``CBOR_MAX_STACK_SIZE``
+     - Maximum container and tag nesting depth accepted by :func:`cbor_load`
+     - ``2048``
+     - Positive integers
+   * - ``CBOR_MAX_UNCHECKED_DECLARED_SIZE``
+     - Largest array or map size that ``cbor_load`` preallocates without checking the input. Large values bring back preallocation unbounded by the input size, up to this many slots per open container
+     - ``16``
+     - Integers >= 0
+
 
 .. [#] ``ON`` & ``OFF`` will be translated to ``1`` and ``0`` using `cmakedefine <https://cmake.org/cmake/help/v3.2/command/configure_file.html?highlight=cmakedefine>`_.
 
 If you want to pass other custom configuration options, please refer to `<http://www.cmake.org/Wiki/CMake_Useful_Variables>`_.
 
-.. warning::
-    ``CBOR_CUSTOM_ALLOC`` has been `removed <https://github.com/PJK/libcbor/pull/237>`_. 
-    Custom allocators (historically a controlled by a build flag) are always enabled.
+.. note::
+    When ``CMAKE_INTERPROCEDURAL_OPTIMIZATION`` is enabled, the generated static library (`libcbor.a`) should be used with an LTO-enabled linker downstream. On LLVM toolchains without bitcode embedding (`-fembed-bitcode`), the archive will contain LLVM IR only and linking without LTO  `will not work <https://github.com/PJK/libcbor/issues/372>`_. 
+
+.. note::
+    Custom allocators are always enabled. The ``CBOR_CUSTOM_ALLOC`` build flag was `removed in 0.10.0 <https://github.com/PJK/libcbor/pull/237>`_.
 
 **Building using make**
 
@@ -112,7 +188,7 @@ libcbor is known to successfully work on ARM Android devices. Cross-compilation 
 Linking with libcbor
 ---------------------
 
-If you include and linker paths include the directories to which libcbor has been installed, compiling programs that uses libcbor requires
+If your include and linker paths include the directories to which libcbor has been installed, compiling programs that uses libcbor requires
 no extra considerations.
 
 You can verify that everything has been set up properly by creating a file with the following contents
@@ -166,7 +242,7 @@ location by checking the installation log. If you used make, it will look someth
     -- Installing: /usr/local/include/cbor/encoding.h
     ...
 
-Make sure that ``CMAKE_INSTALL_PREFIX`` (if you provided it) was correct. Including the path path during compilation should suffice, e.g.:
+Make sure that ``CMAKE_INSTALL_PREFIX`` (if you provided it) was correct. Including the path during compilation should suffice, e.g.:
 
 .. code-block:: bash
 

@@ -12,11 +12,8 @@
 
 #include <stdlib.h> // random()
 
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 67)
-#include <QRegExp> // for the word ranges
-#endif
+#include <QList>
 #include <QRegularExpression>
-#include <QVector>
 
 //
 // Capitalization routines
@@ -114,40 +111,6 @@ QStringList KStringHandler::perlSplit(const QChar &sep, const QString &str, int 
     return perlSplit(QStringView(&sep, 1), QStringView(str), max);
 }
 
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 67)
-QStringList KStringHandler::perlSplit(const QRegExp &sep, const QString &s, const int max)
-{
-    // nothing to split
-    if (s.isEmpty()) {
-        return QStringList();
-    }
-
-    const bool ignoreMax = 0 == max;
-
-    QStringList l;
-
-    int searchStart = 0;
-    int tokenStart = sep.indexIn(s, searchStart);
-    int len = sep.matchedLength();
-
-    while (-1 != tokenStart && (ignoreMax || l.count() < max - 1)) {
-        if (!s.midRef(searchStart, tokenStart - searchStart).isEmpty()) {
-            l << s.mid(searchStart, tokenStart - searchStart);
-        }
-
-        searchStart = tokenStart + len;
-        tokenStart = sep.indexIn(s, searchStart);
-        len = sep.matchedLength();
-    }
-
-    if (!s.midRef(searchStart, s.length() - searchStart).isEmpty()) {
-        l << s.mid(searchStart, s.length() - searchStart);
-    }
-
-    return l;
-}
-#endif
-
 QStringList KStringHandler::perlSplit(const QRegularExpression &sep, const QString &str, int max)
 {
     // nothing to split
@@ -166,7 +129,7 @@ QStringList KStringHandler::perlSplit(const QRegularExpression &sep, const QStri
     QRegularExpression separator(sep);
     separator.setPatternOptions(QRegularExpression::UseUnicodePropertiesOption);
 
-    QRegularExpressionMatchIterator iter = separator.globalMatch(strView);
+    QRegularExpressionMatchIterator iter = separator.globalMatchView(strView);
     QRegularExpressionMatch match;
     while (iter.hasNext() && (ignoreMax || list.count() < max - 1)) {
         match = iter.next();
@@ -211,114 +174,16 @@ QString KStringHandler::obscure(const QString &str)
     return result;
 }
 
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 112)
-bool KStringHandler::isUtf8(const char *buf)
+static inline bool containsSpaces(const QString &text)
 {
-    int i;
-    int n;
-    unsigned char c;
-    bool gotone = false;
-
-    if (!buf) {
-        return true; // whatever, just don't crash
-    }
-
-#define F 0 /* character never appears in text */
-#define T 1 /* character appears in plain ASCII text */
-#define I 2 /* character appears in ISO-8859 text */
-#define X 3 /* character appears in non-ISO extended ASCII (Mac, IBM PC) */
-    /* clang-format off */
-    static const unsigned char text_chars[256] = {
-        /*                  BEL BS HT LF    FF CR    */
-        F, F, F, F, F, F, F, T, T, T, T, F, T, T, F, F, /* 0x0X */
-        /*                              ESC          */
-        F, F, F, F, F, F, F, F, F, F, F, T, F, F, F, F, /* 0x1X */
-        T, T, T, T, T, T, T, T, T, T, T, T, T, T, T, T, /* 0x2X */
-        T, T, T, T, T, T, T, T, T, T, T, T, T, T, T, T, /* 0x3X */
-        T, T, T, T, T, T, T, T, T, T, T, T, T, T, T, T, /* 0x4X */
-        T, T, T, T, T, T, T, T, T, T, T, T, T, T, T, T, /* 0x5X */
-        T, T, T, T, T, T, T, T, T, T, T, T, T, T, T, T, /* 0x6X */
-        T, T, T, T, T, T, T, T, T, T, T, T, T, T, T, F, /* 0x7X */
-        /*            NEL                            */
-        X, X, X, X, X, T, X, X, X, X, X, X, X, X, X, X, /* 0x8X */
-        X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, X, /* 0x9X */
-        I, I, I, I, I, I, I, I, I, I, I, I, I, I, I, I, /* 0xaX */
-        I, I, I, I, I, I, I, I, I, I, I, I, I, I, I, I, /* 0xbX */
-        I, I, I, I, I, I, I, I, I, I, I, I, I, I, I, I, /* 0xcX */
-        I, I, I, I, I, I, I, I, I, I, I, I, I, I, I, I, /* 0xdX */
-        I, I, I, I, I, I, I, I, I, I, I, I, I, I, I, I, /* 0xeX */
-        I, I, I, I, I, I, I, I, I, I, I, I, I, I, I, I /* 0xfX */
-    };
-    /* clang-format on */
-
-    /* *ulen = 0; */
-    for (i = 0; (c = buf[i]); ++i) {
-        if ((c & 0x80) == 0) { /* 0xxxxxxx is plain ASCII */
-            /*
-             * Even if the whole file is valid UTF-8 sequences,
-             * still reject it if it uses weird control characters.
-             */
-
-            if (text_chars[c] != T) {
-                return false;
-            }
-
-        } else if ((c & 0x40) == 0) { /* 10xxxxxx never 1st byte */
-            return false;
-        } else { /* 11xxxxxx begins UTF-8 */
-            int following;
-
-            if ((c & 0x20) == 0) { /* 110xxxxx */
-                following = 1;
-            } else if ((c & 0x10) == 0) { /* 1110xxxx */
-                following = 2;
-            } else if ((c & 0x08) == 0) { /* 11110xxx */
-                following = 3;
-            } else if ((c & 0x04) == 0) { /* 111110xx */
-                following = 4;
-            } else if ((c & 0x02) == 0) { /* 1111110x */
-                following = 5;
-            } else {
-                return false;
-            }
-
-            for (n = 0; n < following; ++n) {
-                i++;
-                if (!(c = buf[i])) {
-                    goto done;
-                }
-
-                if ((c & 0x80) == 0 || (c & 0x40)) {
-                    return false;
-                }
-            }
-            gotone = true;
+    for (int i = 0; i < text.length(); i++) {
+        const QChar c = text[i];
+        if (c.isSpace()) {
+            return true;
         }
     }
-done:
-    return gotone; /* don't claim it's UTF-8 if it's all 7-bit */
+    return false;
 }
-
-#undef F
-#undef T
-#undef I
-#undef X
-
-#endif
-
-#if KCOREADDONS_BUILD_DEPRECATED_SINCE(5, 112)
-QString KStringHandler::from8Bit(const char *str)
-{
-    if (!str) {
-        return QString();
-    }
-    if (!*str) {
-        static const QLatin1String emptyString("");
-        return emptyString;
-    }
-    return KStringHandler::isUtf8(str) ? QString::fromUtf8(str) : QString::fromLocal8Bit(str);
-}
-#endif
 
 QString KStringHandler::preProcessWrap(const QString &text)
 {
@@ -327,8 +192,11 @@ QString KStringHandler::preProcessWrap(const QString &text)
     QString result;
     result.reserve(text.length());
 
+    const bool containsSpaces = ::containsSpaces(text);
+
     for (int i = 0; i < text.length(); i++) {
         const QChar c = text[i];
+
         const bool openingParens = (c == QLatin1Char('(') || c == QLatin1Char('{') || c == QLatin1Char('['));
         const bool singleQuote = (c == QLatin1Char('\''));
         const bool closingParens = (c == QLatin1Char(')') || c == QLatin1Char('}') || c == QLatin1Char(']'));
@@ -351,8 +219,9 @@ QString KStringHandler::preProcessWrap(const QString &text)
 
         result += c;
 
-        // Provide a breaking opportunity between camelCase and PascalCase sub-words
-        const bool isCamelCase = isLower && nextIsUpper;
+        // Provide a breaking opportunity between camelCase and PascalCase sub-words;
+        // but if source string contains whitespaces, then it should be sufficiently wrappable on its own
+        const bool isCamelCase = !containsSpaces && isLower && nextIsUpper;
 
         if (isCamelCase || (breakAfter && !openingParens && !nextIsSpace && !singleQuote)) {
             result += zwsp;

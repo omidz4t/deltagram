@@ -6,6 +6,8 @@
 //
 #pragma once
 
+#include <QtCore/QMutex>
+
 #include "base/weak_ptr.h"
 #include "webrtc/webrtc_device_common.h"
 
@@ -132,5 +134,7 @@ private:
 	rpl::lifetime _lifetime;
 
 };
+
+[[nodiscard]] QMutex *OpenALDeviceListMutex();
 
 } // namespace Webrtc

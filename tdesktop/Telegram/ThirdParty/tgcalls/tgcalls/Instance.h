@@ -187,6 +187,15 @@ public:
 	virtual void setMuteMicrophone(bool muteMicrophone) = 0;
 	virtual void setAudioOutputGainControlEnabled(bool enabled) = 0;
 	virtual void setEchoCancellationStrength(int strength) = 0;
+	virtual void setVideoSendAv1AllowedByPower(bool) {
+	}
+	virtual void setVideoSendCodecOverride(std::string const &) {
+	}
+	virtual void setVideoSendMaxBitrateKbps(int) {
+	}
+	virtual std::string getVideoStatsLine() {
+		return std::string();
+	}
 
 	virtual bool supportsVideo() = 0;
 	virtual void setIncomingVideoOutput(std::weak_ptr<rtc::VideoSinkInterface<webrtc::VideoFrame>> sink) = 0;
@@ -242,6 +251,7 @@ struct Descriptor {
     std::string initialInputDeviceId;
     std::string initialOutputDeviceId;
     std::shared_ptr<DirectConnectionChannel> directConnectionChannel;
+    std::shared_ptr<const std::vector<uint8_t>> opusDnnWeights;
 };
 
 class Meta {

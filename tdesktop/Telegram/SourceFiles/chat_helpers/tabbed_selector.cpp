@@ -12,38 +12,40 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "delta/delta_gif.h"
 #include "delta/delta_stickers.h"
 
+#include "apiwrap.h"
+#include "boxes/premium_preview_box.h"
 #include "chat_helpers/emoji_list_widget.h"
-#include "chat_helpers/stickers_list_widget.h"
 #include "chat_helpers/gifs_list_widget.h"
+#include "chat_helpers/stickers_list_widget.h"
+#include "data/stickers/data_custom_emoji.h" // AllowEmojiWithoutPremium.
+#include "data/stickers/data_stickers.h"
+#include "data/data_changes.h"
+#include "data/data_channel.h"
+#include "data/data_emoji_statuses.h"
+#include "data/data_session.h"
+#include "data/data_user.h"
+#include "lang/lang_keys.h"
+#include "main/main_session.h"
+#include "main/main_session_settings.h"
+#include "mainwindow.h"
 #include "menu/menu_send.h"
+#include "storage/localstorage.h"
 #include "ui/controls/swipe_handler.h"
 #include "ui/controls/tabbed_search.h"
+#include "ui/image/image_prepare.h"
+#include "ui/layers/box_content.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/buttons.h"
-#include "ui/widgets/labels.h"
-#include "ui/widgets/shadow.h"
 #include "ui/widgets/discrete_sliders.h"
+#include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/scroll_area.h"
-#include "ui/layers/box_content.h"
-#include "ui/image/image_prepare.h"
+#include "ui/widgets/shadow.h"
 #include "ui/cached_round_corners.h"
 #include "ui/painter.h"
 #include "ui/ui_utility.h"
 #include "window/window_session_controller.h"
-#include "main/main_session.h"
-#include "main/main_session_settings.h"
-#include "storage/localstorage.h"
-#include "data/data_channel.h"
-#include "data/data_emoji_statuses.h"
-#include "data/data_session.h"
-#include "data/data_changes.h"
-#include "data/stickers/data_stickers.h"
-#include "data/stickers/data_custom_emoji.h" // AllowEmojiWithoutPremium.
-#include "boxes/premium_preview_box.h"
-#include "lang/lang_keys.h"
-#include "mainwindow.h"
-#include "apiwrap.h"
+
 #include "styles/style_chat_helpers.h"
 
 namespace ChatHelpers {
@@ -392,13 +394,18 @@ TabbedSelector::TabbedSelector(
 	Ui::PrepareCornerPixmaps(st::emojiPanRadius, _st.categoriesBg))
 , _topShadow(full() ? object_ptr<Ui::PlainShadow>(this) : nullptr)
 , _bottomShadow(this)
-, _scroll(this, st::emojiScroll)
+, _scroll(this, _st.scroll)
 , _tabs([&] {
 	std::vector<Tab> tabs;
 	if (full()) {
 		tabs.reserve(3);
 		tabs.push_back(createTab(SelectorTab::Emoji, 0));
 		tabs.push_back(createTab(SelectorTab::Stickers, 1));
+		tabs.push_back(createTab(SelectorTab::Gifs, 2));
+	} else if (_mode == Mode::StoriesEditor) {
+		tabs.reserve(3);
+		tabs.push_back(createTab(SelectorTab::Stickers, 0));
+		tabs.push_back(createTab(SelectorTab::Emoji, 1));
 		tabs.push_back(createTab(SelectorTab::Gifs, 2));
 	} else if (mediaEditor()) {
 		tabs.reserve(2);
@@ -424,6 +431,7 @@ TabbedSelector::TabbedSelector(
 , _currentTabType(full()
 	? session().settings().selectorTab()
 	: (mediaEditor()
+		|| _mode == Mode::StoriesEditor
 		|| _mode == Mode::StickersOnly
 		|| _mode == Mode::StickersAndGifs
 		|| _mode == Mode::ChatIntro)
@@ -516,9 +524,12 @@ TabbedSelector::TabbedSelector(
 
 		rpl::merge(
 			session().premiumPossibleValue() | rpl::to_empty,
-			session().data().stickers().updated(hasMasksTab()
-				? Data::StickersType::Masks
-				: Data::StickersType::Stickers)
+			session().data().stickers().updated(
+				Data::StickersType::Stickers),
+			(hasMasksTab()
+				? session().data().stickers().updated(
+					Data::StickersType::Masks)
+				: rpl::never<>())
 		) | rpl::on_next([=] {
 			refreshStickers();
 		}, lifetime());
@@ -526,12 +537,7 @@ TabbedSelector::TabbedSelector(
 
 	style::PaletteChanged(
 	) | rpl::on_next([=] {
-		_panelRounding = Ui::PrepareCornerPixmaps(
-			st::emojiPanRadius,
-			_st.bg);
-		_categoriesRounding = Ui::PrepareCornerPixmaps(
-			st::emojiPanRadius,
-			_st.categoriesBg);
+		refreshRounding();
 	}, lifetime());
 
 	if (hasEmojiTab() && _mode == Mode::Full) {
@@ -647,29 +653,34 @@ TabbedSelector::Tab TabbedSelector::createTab(SelectorTab type, int index) {
 		case SelectorTab::Emoji: {
 			using EmojiMode = EmojiListWidget::Mode;
 			using Descriptor = EmojiListDescriptor;
-			return object_ptr<EmojiListWidget>(this, Descriptor{
-				.show = _show,
-				.mode = (_mode == Mode::EmojiStatus
-					? EmojiMode::EmojiStatus
-					: _mode == Mode::ChannelStatus
-					? EmojiMode::ChannelStatus
-					: _mode == Mode::BackgroundEmoji
-					? EmojiMode::BackgroundEmoji
-					: _mode == Mode::FullReactions
-					? EmojiMode::FullReactions
-					: _mode == Mode::RecentReactions
-					? EmojiMode::RecentReactions
-					: (_mode == Mode::CustomEmojiOnly
-						|| _mode == Mode::CustomEmojiAndGifs)
-					? EmojiMode::CustomOnly
-					: _mode == Mode::PeerTitle
-					? EmojiMode::PeerTitle
-					: EmojiMode::Full),
-				.customTextColor = _customTextColor,
-				.paused = paused,
-				.st = &_st,
-				.features = _features,
-			});
+			const auto mode = (_mode == Mode::EmojiStatus)
+				? EmojiMode::EmojiStatus
+				: (_mode == Mode::ChannelStatus)
+				? EmojiMode::ChannelStatus
+				: (_mode == Mode::BackgroundEmoji)
+				? EmojiMode::BackgroundEmoji
+				: (_mode == Mode::FullReactions)
+				? EmojiMode::FullReactions
+				: (_mode == Mode::RecentReactions)
+				? EmojiMode::RecentReactions
+				: (_mode == Mode::CustomEmojiOnly
+					|| _mode == Mode::CustomEmojiAndGifs)
+				? EmojiMode::CustomOnly
+				: (_mode == Mode::PeerTitle)
+				? EmojiMode::PeerTitle
+				: (_mode == Mode::UnicodeEmojiOnly)
+				? EmojiMode::UnicodeOnly
+				: EmojiMode::Full;
+			return object_ptr<EmojiListWidget>(
+				this,
+				Descriptor{
+					.show = _show,
+					.mode = mode,
+					.customTextColor = _customTextColor,
+					.paused = paused,
+					.st = &_st,
+					.features = _features,
+				});
 		}
 		case SelectorTab::Stickers: {
 			if (Delta::UsesCoreBackend(&session())) {
@@ -701,11 +712,18 @@ TabbedSelector::Tab TabbedSelector::createTab(SelectorTab type, int index) {
 					_st);
 			}
 			using Descriptor = GifsListDescriptor;
-			return object_ptr<GifsListWidget>(this, Descriptor{
-				.show = _show,
-				.paused = paused,
-				.st = &_st,
-			});
+			const auto story = (_mode == Mode::StoriesEditor);
+			return object_ptr<GifsListWidget>(
+				this,
+				Descriptor{
+					.show = _show,
+					.paused = paused,
+					.st = &_st,
+					.inlineQueryPeer = story
+						? session().user().get()
+						: nullptr,
+					.chooseBeforeLoad = story,
+				});
 		}
 		case SelectorTab::Masks: {
 			using StickersMode = StickersListWidget::Mode;
@@ -792,6 +810,37 @@ rpl::producer<> TabbedSelector::photoRequests() const {
 		: rpl::never<>();
 }
 
+auto TabbedSelector::reactionRequests() const
+-> rpl::producer<Data::ReactionId> {
+	return (hasStickersTab() && !Delta::UsesCoreBackend(&session()))
+		? stickers()->reactionRequests()
+		: rpl::never<Data::ReactionId>();
+}
+
+rpl::producer<> TabbedSelector::audioRequests() const {
+	return (hasStickersTab() && !Delta::UsesCoreBackend(&session()))
+		? stickers()->audioRequests()
+		: rpl::never<>();
+}
+
+rpl::producer<> TabbedSelector::linkRequests() const {
+	return (hasStickersTab() && !Delta::UsesCoreBackend(&session()))
+		? stickers()->linkRequests()
+		: rpl::never<>();
+}
+
+rpl::producer<> TabbedSelector::locationRequests() const {
+	return (hasStickersTab() && !Delta::UsesCoreBackend(&session()))
+		? stickers()->locationRequests()
+		: rpl::never<>();
+}
+
+rpl::producer<> TabbedSelector::weatherRequests() const {
+	return (hasStickersTab() && !Delta::UsesCoreBackend(&session()))
+		? stickers()->weatherRequests()
+		: rpl::never<>();
+}
+
 auto TabbedSelector::choosingStickerUpdated() const
 -> rpl::producer<TabbedSelector::Action>{
 	return (hasStickersTab() && !Delta::UsesCoreBackend(&session()))
@@ -801,6 +850,9 @@ auto TabbedSelector::choosingStickerUpdated() const
 
 rpl::producer<> TabbedSelector::cancelled() const {
 	if (Delta::UsesCoreBackend(&session())) {
+		if (_mode == Mode::UnicodeEmojiOnly) {
+			return emoji()->escapes();
+		}
 		auto never = rpl::never<>();
 		return rpl::merge(
 			hasGifsTab()
@@ -812,10 +864,11 @@ rpl::producer<> TabbedSelector::cancelled() const {
 					getTab(indexByType(SelectorTab::Stickers))->widget())->cancelRequests()
 				: never);
 	}
-	if (!hasGifsTab()) {
-		return nullptr;
-	}
-	return gifs()->cancelRequests();
+	return (_mode == Mode::UnicodeEmojiOnly)
+		? emoji()->escapes()
+		: hasGifsTab()
+		? gifs()->cancelRequests()
+		: nullptr;
 }
 
 rpl::producer<> TabbedSelector::checkForHide() const {
@@ -866,7 +919,7 @@ void TabbedSelector::updateScrollGeometry(QSize oldSize) {
 	auto scrollWidth = width() - st::emojiPanRadius;
 	auto scrollHeight = height() - scrollTop() - scrollBottom();
 	auto inner = currentTab()->widget();
-	auto innerWidth = scrollWidth - st::emojiScroll.width;
+	auto innerWidth = scrollWidth - _st.scroll.width;
 	auto setScrollGeometry = [&] {
 		_scroll->setGeometryToLeft(
 			st::emojiPanRadius,
@@ -940,6 +993,12 @@ void TabbedSelector::paintEvent(QPaintEvent *e) {
 	}
 }
 
+void TabbedSelector::refreshRounding() {
+	const auto radius = _roundRadius ? _roundRadius : st::emojiPanRadius;
+	_panelRounding = Ui::PrepareCornerPixmaps(radius, _st.bg);
+	_categoriesRounding = Ui::PrepareCornerPixmaps(radius, _st.categoriesBg);
+}
+
 void TabbedSelector::paintSlideFrame(QPainter &p) {
 	if (_roundRadius > 0) {
 		paintBgRoundedPart(p);
@@ -1008,9 +1067,9 @@ void TabbedSelector::paintContent(QPainter &p) {
 	} else {
 		p.fillRect(
 			myrtlrect(
-				width() - st::emojiScroll.width,
+				width() - _st.scroll.width,
 				sidesTop,
-				st::emojiScroll.width,
+				_st.scroll.width,
 				sidesHeight),
 			_st.bg);
 		p.fillRect(
@@ -1217,6 +1276,16 @@ void TabbedSelector::setMarkedCustomIds(
 	}
 }
 
+void TabbedSelector::setMarkedCustomPainter(
+		Fn<void(QPainter&, QRect, DocumentId)> painter) {
+	for (const auto &tab : _tabs) {
+		if (tab.type() == SelectorTab::Emoji) {
+			const auto emoji = static_cast<EmojiListWidget*>(tab.widget());
+			emoji->setMarkedCustomPainter(painter);
+		}
+	}
+}
+
 void TabbedSelector::checkRestrictedPeer() {
 	if (_currentPeer) {
 		const auto error = (_currentTabType == SelectorTab::Stickers)
@@ -1320,6 +1389,7 @@ void TabbedSelector::handleScroll() {
 
 void TabbedSelector::setRoundRadius(int radius) {
 	_roundRadius = radius;
+	refreshRounding();
 	if (_tabsSlider) {
 		_tabsSlider->setRippleTopRoundRadius(_roundRadius);
 	}
@@ -1461,6 +1531,12 @@ void TabbedSelector::setSearchRightReserved(int value) {
 	emoji()->setSearchRightReserved(value);
 }
 
+void TabbedSelector::refreshSearchColors() {
+	if (hasEmojiTab()) {
+		emoji()->refreshSearchColors();
+	}
+}
+
 not_null<EmojiListWidget*> TabbedSelector::emoji() const {
 	Expects(hasEmojiTab());
 
@@ -1491,7 +1567,7 @@ not_null<StickersListWidget*> TabbedSelector::masks() const {
 
 void TabbedSelector::setWidgetToScrollArea() {
 	auto inner = _scroll->setOwnedWidget(currentTab()->takeWidget());
-	auto innerWidth = _scroll->width() - st::emojiScroll.width;
+	auto innerWidth = _scroll->width() - _st.scroll.width;
 	auto scrollHeight = _scroll->height();
 	inner->setMinimalHeight(innerWidth, scrollHeight);
 	inner->moveToLeft(0, 0);
@@ -1630,7 +1706,7 @@ void TabbedSelector::Inner::preventHideWithBox(
 }
 
 void TabbedSelector::Inner::paintEmptySearchResults(
-		Painter &p,
+		QPainter &p,
 		const style::icon &icon,
 		const QString &text,
 		bool skipIcon) const {
@@ -1648,7 +1724,8 @@ void TabbedSelector::Inner::paintEmptySearchResults(
 		height() - 2 * st::normalFont->height);
 	p.setFont(st::normalFont);
 	p.setPen(_st.tabs.labelFg);
-	p.drawTextLeft(
+	Ui::DrawTextLeft(
+		p,
 		(width() - textWidth) / 2,
 		textTop,
 		width(),

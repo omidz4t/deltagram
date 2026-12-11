@@ -11,9 +11,10 @@
 
 #include <QColorSpace>
 #include <QDateTime>
-#include <QDebug>
 #include <QImage>
+#include <QLoggingCategory>
 #include <QSet>
+#include <QTimeZone>
 
 #if defined(Q_OS_WINDOWS) && !defined(NOMINMAX)
 #define NOMINMAX
@@ -21,12 +22,40 @@
 
 #include <libraw/libraw.h>
 
+#ifndef RAW_DISABLE_BROKEN_STREAM_PROTECTION
+/* The LibRaw_QIODevice stream interrupt the reading  of the RAW file if a
+ * burst of read errors are detected.
+ * By defining RAW_IGNORE_BROKEN_STREAMS removes this protection, leaving
+ * LibRaw in complete control of error handling (which is mostly absent).
+ */
+#define RAW_DISABLE_BROKEN_STREAM_PROTECTION
+#endif
+
+/* *** RAW_MAX_IMAGE_WIDTH and RAW_MAX_IMAGE_HEIGHT ***
+ * The maximum size in pixel allowed by the plugin.
+ */
+#ifndef RAW_MAX_IMAGE_WIDTH
+#define RAW_MAX_IMAGE_WIDTH KIF_64K_IMAGE_PIXEL_LIMIT
+#endif
+#ifndef RAW_MAX_IMAGE_HEIGHT
+#define RAW_MAX_IMAGE_HEIGHT RAW_MAX_IMAGE_WIDTH
+#endif
+
 #ifdef QT_DEBUG
-// This should be used to exclude the local QIODevice wrapper of the LibRaw_abstract_datastream interface.
-// If the result changes then the problem is in the local wrapper and must be corrected.
-// WARNING: using the LibRaw's streams instead of the local wrapper from a Qt program falls in the LOCALE
-//          bug when the RAW file needs the scanf_one() function (e.g. *.MOS files). See also raw_scanf_one().
-//#define EXCLUDE_LibRaw_QIODevice // Uncomment this code if you think that the problem is LibRaw_QIODevice (default commented)
+/* This should be used to exclude the local QIODevice wrapper of the
+ * LibRaw_abstract_datastream interface. If the result changes then the problem
+ * is in the local wrapper and must be corrected.
+ * WARNING: using the LibRaw's streams instead of the local wrapper from a Qt
+ *          program falls in the LOCALE bug when the RAW file needs the
+ *          scanf_one() function (e.g. *.MOS files). See also raw_scanf_one().
+ */
+// #define EXCLUDE_LibRaw_QIODevice // Uncomment this code if you think that the problem is LibRaw_QIODevice (default commented)
+#endif
+
+#ifdef QT_DEBUG
+Q_LOGGING_CATEGORY(LOG_RAWPLUGIN, "kf.imageformats.plugins.raw", QtDebugMsg)
+#else
+Q_LOGGING_CATEGORY(LOG_RAWPLUGIN, "kf.imageformats.plugins.raw", QtWarningMsg)
 #endif
 
 namespace // Private.
@@ -39,24 +68,36 @@ using pi_unique_ptr = std::unique_ptr<libraw_processed_image_t, std::function<vo
 // Known formats supported by LibRaw (in alphabetical order and lower case)
 const auto supported_formats = QSet<QByteArray>{
     "3fr",
-    "arw", "arq",
-    "bay", "bmq",
-    "cr2", "cr3", "cap", "cine", "cs1", "crw",
-    "dcs", "dc2", "dcr", "dng", "drf", "dxo",
-    "eip", "erf",
+    "arw",
+    "crw", "cr2", "cr3",
+    "dcr", "dng",
+    "erf",
     "fff",
     "iiq",
-    "k25", "kc2", "kdc",
-    "mdc", "mef", "mfw", "mos", "mrw",
+    "k25", "kdc",
+    "mdc", "mef", "mos", "mrw",
     "nef", "nrw",
-    "obm", "orf", "ori",
-    "pef", "ptx", "pxn",
-    "qtk",
-    "r3d", "raf", "raw", "rdc", "rw2", "rwl", "rwz",
+    "orf",
+    "pef",
+    "raf", "raw", "rwl", "rw2",
     "sr2", "srf", "srw", "sti",
     "x3f"
 };
 // clang-format on
+
+/*!
+ * \brief rawImageSize
+ * \return The size in pixels of the RAW image.
+ */
+static QSize rawImageSize(LibRaw *rawProcessor, qint32 *bytesPerPixel = nullptr)
+{
+    int w = 0, h = 0, c = 0, b = 0;
+    rawProcessor->get_mem_image_format(&w, &h, &c, &b);
+    if (bytesPerPixel) {
+        *bytesPerPixel = std::max(1, b * c / 8);
+    }
+    return QSize(w, h);
+}
 
 inline int raw_scanf_one(const QByteArray &ba, const char *fmt, void *val)
 {
@@ -96,10 +137,46 @@ inline int raw_scanf_one(const QByteArray &ba, const char *fmt, void *val)
  */
 class LibRaw_QIODevice : public LibRaw_abstract_datastream
 {
+    inline void incError()
+    {
+        // Normally, when read errors occur, a plugin exits with an error.
+        // Here, given how LibRaw works, we need to be a little more flexible:
+        // for example, a seek might fail when the library tries to figure out
+        // what it's reading. We therefore use a dynamic error counting system
+        // where the error counts heavily, but subsequent successful
+        // operations can mitigate it.
+        // If the stream is obviously corrupt, the plugin exits.
+        m_errorCount += 3;
+    }
+    inline void decError()
+    {
+        m_errorCount = std::max(m_errorCount - 1, 0);
+    }
+    void checkErrors() {
+        // Internally, LibRaw often doesn't check the return values of various
+        // functions. It's not uncommon to find things like:
+        //
+        //  fseek(ifp, oAtom, SEEK_SET);
+        //  szAtom = get4();
+        //
+        // which can cause the read to go into an infinite loop on corrupted
+        // files. I've set the error count to high to avoid these issues.
+        if (m_errorCount > 10) {
+#ifndef RAW_DISABLE_BROKEN_STREAM_PROTECTION
+            // LibRaw stream classes can throw exceptions that are handled by
+            // libraw itself (e.g. see implementation of
+            // LibRaw_bigfile_datastream).
+            // Every LibRaw function that works on the stream used in this
+            // plugin is protected by a Try...Catch.
+            IOERROR(); // defined in libraw_datastream.h
+#endif
+        }
+    }
 public:
     explicit LibRaw_QIODevice(QIODevice *device)
+        : m_device(device)
+        , m_errorCount(0)
     {
-        m_device = device;
     }
     virtual ~LibRaw_QIODevice() override
     {
@@ -110,21 +187,24 @@ public:
     }
     virtual int read(void *ptr, size_t sz, size_t nmemb) override
     {
+        checkErrors();
+
         qint64 read = 0;
         if (sz == 0) {
             return 0;
         }
         auto data = reinterpret_cast<char*>(ptr);
         for (qint64 r = 0, size = sz * nmemb; read < size; read += r) {
-            if (m_device->atEnd()) {
-                break;
-            }
             r = m_device->read(data + read, size - read);
             if (r < 1) {
+                if (read == 0 || r < 0) {
+                    incError();
+                }
                 break;
             }
+            decError();
         }
-        return read / sz;
+        return int(read / sz);
     }
     virtual int eof() override
     {
@@ -132,17 +212,21 @@ public:
     }
     virtual int seek(INT64 o, int whence) override
     {
+        checkErrors();
+
         auto pos = o;
-        auto size = m_device->size();
+        auto siz = size();
         if (whence == SEEK_CUR) {
-            pos = m_device->pos() + o;
+            pos = tell() + o;
         }
         if (whence == SEEK_END) {
-            pos = size + o;
+            pos = siz + o;
         }
-        if (pos < 0 || m_device->isSequential()) {
+        if (pos < 0 || pos > siz || m_device->isSequential()) {
+            incError();
             return -1;
         }
+        decError();
         return m_device->seek(pos) ? 0 : -1;
     }
     virtual INT64 tell() override
@@ -155,17 +239,24 @@ public:
     }
     virtual char *gets(char *s, int sz) override
     {
+        checkErrors();
+
         if (m_device->readLine(s, sz) > 0) {
+            decError();
             return s;
         }
+        incError();
         return nullptr;
     }
     virtual int scanf_one(const char *fmt, void *val) override
     {
+        checkErrors();
+
         QByteArray ba;
         for (int xcnt = 0; xcnt < 24 && !m_device->atEnd(); ++xcnt) {
             char c;
             if (!m_device->getChar(&c)) {
+                incError();
                 return EOF;
             }
             if (ba.isEmpty() && (c == ' ' || c == '\t')) {
@@ -176,14 +267,19 @@ public:
             }
             ba.append(c);
         }
+        decError();
         return raw_scanf_one(ba, fmt, val);
     }
     virtual int get_char() override
     {
+        checkErrors();
+
         unsigned char c;
         if (!m_device->getChar(reinterpret_cast<char *>(&c))) {
+            incError();
             return EOF;
         }
+        decError();
         return int(c);
     }
 #if (LIBRAW_VERSION < LIBRAW_MAKE_VERSION(0, 21, 0)) || defined(LIBRAW_OLD_VIDEO_SUPPORT)
@@ -195,6 +291,8 @@ public:
 
 private:
     QIODevice *m_device;
+
+    qint32 m_errorCount;
 };
 
 bool addTag(const QString &tag, QStringList &lines)
@@ -222,7 +320,7 @@ QString createTag(char *asciiz, const char *tag)
 
 QString createTimeTag(time_t time, const char *tag)
 {
-    auto value = QDateTime::fromSecsSinceEpoch(time, Qt::UTC);
+    auto value = QDateTime::fromSecsSinceEpoch(time, QTimeZone::utc());
     if (value.isValid() && time > 0) {
         return createTag(value.toString(Qt::ISODate), tag);
     }
@@ -285,9 +383,9 @@ QString createTag(libraw_gps_info_t gps, const char *tag)
         if (gps.latref != '\0') {
             auto lc = QLocale::c();
             auto value = QStringLiteral("%1,%2%3")
-                             .arg(lc.toString(gps.latitude[0], 'f', 0))
-                             .arg(lc.toString(gps.latitude[1] + gps.latitude[2] / 60, 'f', 4))
-                             .arg(QChar::fromLatin1(gps.latref));
+                             .arg(lc.toString(gps.latitude[0], 'f', 0),
+                                  lc.toString(gps.latitude[1] + gps.latitude[2] / 60, 'f', 4),
+                                  QChar::fromLatin1(gps.latref));
             return createTag(value, tag);
         }
     }
@@ -295,9 +393,9 @@ QString createTag(libraw_gps_info_t gps, const char *tag)
         if (gps.longref != '\0') {
             auto lc = QLocale::c();
             auto value = QStringLiteral("%1,%2%3")
-                             .arg(lc.toString(gps.longitude[0], 'f', 0))
-                             .arg(lc.toString(gps.longitude[1] + gps.longitude[2] / 60, 'f', 4))
-                             .arg(QChar::fromLatin1(gps.longref));
+                             .arg(lc.toString(gps.longitude[0], 'f', 0),
+                                  lc.toString(gps.longitude[1] + gps.longitude[2] / 60, 'f', 4),
+                                  QChar::fromLatin1(gps.longref));
             return createTag(value, tag);
         }
     }
@@ -417,7 +515,7 @@ inline void rgbToRgbX(uchar *target, const uchar *source, qint32 targetSize, qin
 #define C_NR(a) (((a) & 0x3) << 17)
 #define C_FC(a) (((a) & 0x1) << 19)
 #define C_SR(a) (((a) & 0x1) << 20)
-#define C_PRESET(a) ((a) & 0xF)
+#define C_FLAGS(a) (((a) & 0x1) << 31) // flags mode
 
 #define T_IQ(a) (((a) >> 4) & 0xF)
 #define T_OC(a) (((a) >> 8) & 0xF)
@@ -429,10 +527,10 @@ inline void rgbToRgbX(uchar *target, const uchar *source, qint32 targetSize, qin
 #define T_NR(a) (((a) >> 17) & 0x3)
 #define T_FC(a) (((a) >> 19) & 0x1)
 #define T_SR(a) (((a) >> 20) & 0x1)
-#define T_PRESET(a) ((a) & 0xF)
+#define T_FLAGS(a) (((a) >> 31) & 0x1)
 // clang-format on
 
-#define DEFAULT_QUALITY (C_IQ(3) | C_OC(1) | C_CW(1) | C_AW(1) | C_BT(1) | C_HS(0))
+#define DEFAULT_IMAGE_QUALITY (C_IQ(3) | C_OC(1) | C_CW(1) | C_AW(1) | C_BT(1) | C_HS(0) | C_FLAGS(1))
 
 void setParams(QImageIOHandler *handler, LibRaw *rawProcessor)
 {
@@ -460,47 +558,45 @@ void setParams(QImageIOHandler *handler, LibRaw *rawProcessor)
     if (handler->supportsOption(QImageIOHandler::Quality)) {
         quality = handler->option(QImageIOHandler::Quality).toInt();
     }
-    if (quality < 0) {
-        quality = DEFAULT_QUALITY;
+    if (quality > -1) {
+        switch (quality / 10) {
+        case 0:
+            quality = C_IQ(0) | C_OC(1) | C_CW(1) | C_AW(1) | C_BT(0) | C_HS(1);
+            break;
+        case 1:
+            quality = C_IQ(0) | C_OC(1) | C_CW(1) | C_AW(1) | C_BT(0) | C_HS(0);
+            break;
+        case 2:
+            quality = C_IQ(3) | C_OC(1) | C_CW(1) | C_AW(1) | C_BT(0) | C_HS(0);
+            break;
+        case 3:
+            quality = C_IQ(3) | C_OC(1) | C_CW(1) | C_AW(1) | C_BT(1) | C_HS(0);
+            break;
+        case 4:
+            quality = C_IQ(3) | C_OC(2) | C_CW(1) | C_AW(1) | C_BT(1) | C_HS(0);
+            break;
+        case 5:
+            quality = C_IQ(3) | C_OC(4) | C_CW(1) | C_AW(1) | C_BT(1) | C_HS(0);
+            break;
+        case 6:
+            quality = C_IQ(11) | C_OC(1) | C_CW(1) | C_AW(1) | C_BT(0) | C_HS(0);
+            break;
+        case 7:
+            quality = C_IQ(11) | C_OC(1) | C_CW(1) | C_AW(1) | C_BT(1) | C_HS(0);
+            break;
+        case 8:
+            quality = C_IQ(11) | C_OC(2) | C_CW(1) | C_AW(1) | C_BT(1) | C_HS(0);
+            break;
+        default:
+            quality = C_IQ(11) | C_OC(4) | C_CW(1) | C_AW(1) | C_BT(1) | C_HS(0);
+            break;
+        }
+        quality |= C_FLAGS(1);
     }
-
-    switch (T_PRESET(quality)) {
-    case 0:
-        break;
-    case 1:
-        quality = C_IQ(0) | C_OC(1) | C_CW(1) | C_AW(1) | C_BT(0) | C_HS(1);
-        break;
-    case 2:
-        quality = C_IQ(0) | C_OC(1) | C_CW(1) | C_AW(1) | C_BT(0) | C_HS(0);
-        break;
-    case 3:
-        quality = C_IQ(3) | C_OC(1) | C_CW(1) | C_AW(1) | C_BT(0) | C_HS(0);
-        break;
-    case 4:
-        quality = C_IQ(3) | C_OC(1) | C_CW(1) | C_AW(1) | C_BT(1) | C_HS(0);
-        break;
-    case 5:
-        quality = C_IQ(3) | C_OC(2) | C_CW(1) | C_AW(1) | C_BT(1) | C_HS(0);
-        break;
-    case 6:
-        quality = C_IQ(3) | C_OC(4) | C_CW(1) | C_AW(1) | C_BT(1) | C_HS(0);
-        break;
-    case 7:
-        quality = C_IQ(11) | C_OC(1) | C_CW(1) | C_AW(1) | C_BT(0) | C_HS(0);
-        break;
-    case 8:
-        quality = C_IQ(11) | C_OC(1) | C_CW(1) | C_AW(1) | C_BT(1) | C_HS(0);
-        break;
-    case 9:
-        quality = C_IQ(11) | C_OC(2) | C_CW(1) | C_AW(1) | C_BT(1) | C_HS(0);
-        break;
-    case 10:
-        quality = C_IQ(11) | C_OC(4) | C_CW(1) | C_AW(1) | C_BT(1) | C_HS(0);
-        break;
-    default:
-        quality = DEFAULT_QUALITY;
-        break;
+    if (quality == -1) {
+        quality = DEFAULT_IMAGE_QUALITY;
     }
+    Q_ASSERT(T_FLAGS(quality));
 
     auto &&params = rawProcessor->imgdata.params;
 
@@ -516,7 +612,7 @@ void setParams(QImageIOHandler *handler, LibRaw *rawProcessor)
      * \brief use_auto_wb
      * Average the whole image for white balance (0 - off, 1 - on)
      *
-     * This is usefull if no camera white balance is available.
+     * This is useful if no camera white balance is available.
      */
     params.use_auto_wb = T_AW(quality);
 
@@ -582,6 +678,66 @@ void setParams(QImageIOHandler *handler, LibRaw *rawProcessor)
     params.use_fuji_rotate = T_SR(quality) ? 0 : 1;
 }
 
+bool LoadTHUMB(QImageIOHandler *handler, QImage &img)
+{
+    std::unique_ptr<LibRaw> rawProcessor(new LibRaw);
+
+    // *** Open the stream
+    auto device = handler->device();
+#ifndef EXCLUDE_LibRaw_QIODevice
+    LibRaw_QIODevice stream(device);
+    if (rawProcessor->open_datastream(&stream) != LIBRAW_SUCCESS) {
+        return false;
+    }
+#else
+    auto all = deviceRead(device(), kMaxQVectorSize);
+    if (rawProcessor->open_buffer(all.data(), all.size()) != LIBRAW_SUCCESS) {
+        return false;
+    }
+#endif
+
+#if (LIBRAW_VERSION < LIBRAW_MAKE_VERSION(0, 21, 0))
+    // *** Unpacking selected thumbnail
+    if (rawProcessor->unpack_thumb() != LIBRAW_SUCCESS) {
+        return false;
+    }
+#else
+    // *** Search for the bigger thumbnail
+    auto &&tlist = rawProcessor->imgdata.thumbs_list;
+    auto idx = 0;
+    for (auto n = 1; n < std::min(tlist.thumbcount, LIBRAW_THUMBNAIL_MAXCOUNT); ++n) {
+        if (tlist.thumblist[n].twidth > tlist.thumblist[idx].twidth)
+            idx = n;
+    }
+
+    // *** Unpacking selected thumbnail
+    if (rawProcessor->unpack_thumb_ex(idx) != LIBRAW_SUCCESS) {
+        return false;
+    }
+#endif
+
+    // *** Convert to QImage
+    pi_unique_ptr processedImage(rawProcessor->dcraw_make_mem_thumb(), LibRaw::dcraw_clear_mem);
+    if (processedImage == nullptr) {
+        return false;
+    }
+    auto ba = QByteArray(reinterpret_cast<const char *>(processedImage->data), qsizetype(processedImage->data_size));
+    if (ba.isEmpty()) {
+        return false;
+    }
+    if (processedImage->type == LIBRAW_IMAGE_BITMAP) {
+        // clang-format off
+        auto header = QString::fromUtf8("P%1\n%2 %3\n%4\n") // taken from KDcraw
+                          .arg(processedImage->colors == 3 ? QLatin1String("6") : QLatin1String("5"))
+                          .arg(processedImage->width)
+                          .arg(processedImage->height)
+                          .arg((1 << processedImage->bits)-1);
+        // clang-format on
+        ba.prepend(header.toLatin1());
+    }
+    return img.loadFromData(ba);
+}
+
 bool LoadRAW(QImageIOHandler *handler, QImage &img)
 {
     std::unique_ptr<LibRaw> rawProcessor(new LibRaw);
@@ -597,11 +753,23 @@ bool LoadRAW(QImageIOHandler *handler, QImage &img)
         return false;
     }
 #else
-    auto ba = device->readAll();
+    auto ba = deviceRead(device(), kMaxQVectorSize);
     if (rawProcessor->open_buffer(ba.data(), ba.size()) != LIBRAW_SUCCESS) {
         return false;
     }
 #endif
+
+    // *** Limiting the maximum image size on a reasonable size
+    qint32 bytesPerPixel = 0;
+    auto size = rawImageSize(rawProcessor.get(), &bytesPerPixel);
+    if (size.width() >= RAW_MAX_IMAGE_WIDTH || size.height() >= RAW_MAX_IMAGE_HEIGHT) {
+        qCWarning(LOG_RAWPLUGIN) << "The maximum image size is limited to" << (RAW_MAX_IMAGE_WIDTH - 1) << "x" << (RAW_MAX_IMAGE_HEIGHT - 1) << "px";
+        return false;
+    }
+    if (!checkImageSize(size, bytesPerPixel)) {
+        qCWarning(LOG_RAWPLUGIN) << "Rejecting image as it exceeds the current allocation limit.";
+        return false;
+    }
 
     // *** Unpacking selected image
     if (rawProcessor->unpack() != LIBRAW_SUCCESS) {
@@ -680,6 +848,9 @@ bool LoadRAW(QImageIOHandler *handler, QImage &img)
         if (params.output_color == 7) {
             img.setColorSpace(QColorSpace(QColorSpace::DisplayP3));
         }
+        if (params.output_color == 8) {
+            img.setColorSpace(QColorSpace(QColorSpace::Bt2020));
+        }
     }
 
     // *** Set the metadata
@@ -691,29 +862,29 @@ bool LoadRAW(QImageIOHandler *handler, QImage &img)
             xmpPacket = QString::fromUtf8(xmpdata, xmplen);
     }
     // Add info from LibRAW structs (e.g. GPS position, info about lens, info about shot and flash, etc...)
-    img.setText(QStringLiteral("XML:com.adobe.xmp"), updateXmpPacket(xmpPacket, rawProcessor.get()));
+    img.setText(QStringLiteral(META_KEY_XMP_ADOBE), updateXmpPacket(xmpPacket, rawProcessor.get()));
 
     auto model = QString::fromUtf8(iparams.normalized_model);
     if (!model.isEmpty()) {
-        img.setText(QStringLiteral("Model"), model);
+        img.setText(QStringLiteral(META_KEY_MODEL), model);
     }
     auto manufacturer = QString::fromUtf8(iparams.normalized_make);
     if (!manufacturer.isEmpty()) {
-        img.setText(QStringLiteral("Manufacturer"), manufacturer);
+        img.setText(QStringLiteral(META_KEY_MANUFACTURER), manufacturer);
     }
     auto software = QString::fromUtf8(iparams.software);
     if (!software.isEmpty()) {
-        img.setText(QStringLiteral("Software"), software);
+        img.setText(QStringLiteral(META_KEY_SOFTWARE), software);
     }
 
     auto &&iother = rawProcessor->imgdata.other;
     auto description = QString::fromUtf8(iother.desc);
     if (!description.isEmpty()) {
-        img.setText(QStringLiteral("Description"), description);
+        img.setText(QStringLiteral(META_KEY_DESCRIPTION), description);
     }
     auto artist = QString::fromUtf8(iother.artist);
     if (!artist.isEmpty()) {
-        img.setText(QStringLiteral("Author"), artist);
+        img.setText(QStringLiteral(META_KEY_AUTHOR), artist);
     }
 
     return true;
@@ -757,9 +928,22 @@ bool RAWHandler::read(QImage *image)
     }
 
     QImage img;
-    if (!LoadRAW(this, img)) {
+    auto ok = false;
+    if (m_quality == 0) {
+        ok = LoadTHUMB(this, img);
+        if (!ok && !dev->isSequential())
+            dev->seek(m_startPos);
+    }
+    if (!ok) {
+        ok = LoadRAW(this, img);
+    }
+    if (!ok) {
         return false;
     }
+
+#ifdef KIF_EXPOSE_LIBVER
+    img.setText(QStringLiteral(META_KEY_LIBRARY), QStringLiteral("LibRAW %1").arg(libraw_version()));
+#endif
 
     *image = img;
     return true;
@@ -807,10 +991,7 @@ QVariant RAWHandler::option(ImageOption option) const
         rawProcessor->imgdata.rawparams.shot_select = currentImageNumber();
 #endif
         if (rawProcessor->open_datastream(&stream) == LIBRAW_SUCCESS) {
-            auto w = libraw_get_iwidth(&rawProcessor->imgdata);
-            auto h = libraw_get_iheight(&rawProcessor->imgdata);
-            // flip & 4: taken from LibRaw code
-            v = (rawProcessor->imgdata.sizes.flip & 4) ? QSize(h, w) : QSize(w, h);
+            v = rawImageSize(rawProcessor.get());
         }
         d->rollbackTransaction();
     }
@@ -871,7 +1052,7 @@ int RAWHandler::currentImageNumber() const
 bool RAWHandler::canRead(QIODevice *device)
 {
     if (!device) {
-        qWarning("RAWHandler::canRead() called with no device");
+        qCWarning(LOG_RAWPLUGIN) << "RAWHandler::canRead() called with no device";
         return false;
     }
     if (device->isSequential()) {
@@ -886,7 +1067,7 @@ bool RAWHandler::canRead(QIODevice *device)
     LibRaw_QIODevice stream(device);
     auto ok = rawProcessor->open_datastream(&stream) == LIBRAW_SUCCESS;
 #else
-    auto ba = device->readAll();
+    auto ba = deviceRead(device(), kMaxQVectorSize);
     auto ok = rawProcessor->open_buffer(ba.data(), ba.size()) == LIBRAW_SUCCESS;
 #endif
 

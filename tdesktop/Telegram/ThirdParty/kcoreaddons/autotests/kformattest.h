@@ -22,10 +22,16 @@ private Q_SLOTS:
 
     void formatByteSize();
     void formatDuration();
+    void formatAbbreviatedDuration();
     void formatDecimalDuration();
     void formatSpelloutDuration();
     void formatRelativeDate();
+    void formatRelativeDateTimeInOtherTimeZone_data();
+    void formatRelativeDateTimeInOtherTimeZone();
+    void formatTime();
+    void formatDateTime();
     void formatValue();
+    void formatDistance();
 };
 
 #endif // KFORMATTEST_H

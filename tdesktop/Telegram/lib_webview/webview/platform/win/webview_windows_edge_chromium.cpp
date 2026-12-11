@@ -13,6 +13,7 @@
 #include "base/basic_types.h"
 #include "base/event_filter.h"
 #include "base/flat_map.h"
+#include "base/flat_set.h"
 #include "base/invoke_queued.h"
 #include "base/options.h"
 #include "base/timer.h"
@@ -31,7 +32,7 @@
 #include <QtGui/QWindow>
 #include <QtWidgets/QWidget>
 
-#include <crl/common/crl_common_on_main_guarded.h>
+#include <crl/crl_on_main.h>
 #include <rpl/variable.h>
 
 #include <string>
@@ -44,6 +45,7 @@ namespace Webview::EdgeChromium {
 namespace {
 
 constexpr auto kKeepActiveInterval = crl::time(1000);
+constexpr auto kSavedPermissionsTimeout = crl::time(1000);
 
 constexpr auto kDataUrlPrefix
 	= std::string_view("http://desktop-app-resource/");
@@ -165,6 +167,49 @@ void KeepProcessesActive(
 	}
 }
 
+[[nodiscard]] bool CreateEngineFolder(const std::wstring &path) {
+	const auto engine = path + L"\\EBWebView";
+	if (!CreateDirectoryW(engine.c_str(), nullptr)
+		&& GetLastError() != ERROR_ALREADY_EXISTS) {
+		return false;
+	}
+	const auto attributes = GetFileAttributesW(engine.c_str());
+	return (attributes != INVALID_FILE_ATTRIBUTES)
+		&& (attributes & FILE_ATTRIBUTE_DIRECTORY)
+		&& !(attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
+[[nodiscard]] winrt::file_handle PinDirectory(const std::wstring &path) {
+	auto result = winrt::file_handle(CreateFileW(
+		path.c_str(),
+		FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+		FILE_SHARE_READ | FILE_SHARE_WRITE,
+		nullptr,
+		OPEN_EXISTING,
+		FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+		nullptr));
+	auto info = FILE_BASIC_INFO();
+	if (!result
+		|| !GetFileInformationByHandleEx(
+			result.get(),
+			FileBasicInfo,
+			&info,
+			sizeof(info))
+		|| !(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+		|| (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+		return {};
+	}
+	return result;
+}
+
+struct PendingPermission {
+	winrt::com_ptr<ICoreWebView2PermissionRequestedEventArgs3> args;
+	winrt::com_ptr<ICoreWebView2Deferral> deferral;
+	std::string origin;
+	COREWEBVIEW2_PERMISSION_KIND kind
+		= COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+};
+
 class Handler
 	: public winrt::implements<
 		Handler,
@@ -192,6 +237,7 @@ public:
 	Handler(
 		Config config,
 		HWND handle,
+		winrt::file_handle userDataPin,
 		std::function<void(not_null<Handler*>)> saveThis,
 		std::function<void()> readyHandler);
 	~Handler();
@@ -290,20 +336,40 @@ public:
 
 private:
 	void updateHistoryStates();
+	void fireReady();
+	[[nodiscard]] bool resetSavedPermissions();
+	void savedPermissionsListed(
+		const winrt::com_ptr<ICoreWebView2Profile4> &profile,
+		HRESULT result,
+		ICoreWebView2PermissionSettingCollectionView *list);
+	void savedPermissionReset();
+	void denyPermission(ICoreWebView2PermissionRequestedEventArgs *args);
+	void requestPermission(
+		ICoreWebView2PermissionRequestedEventArgs *args,
+		COREWEBVIEW2_PERMISSION_KIND kind);
+	void processPermissionRequests();
 
+	// Keeps the folder unclaimable until every runtime object below is gone.
+	winrt::file_handle _userDataPin;
 	HWND _window = nullptr;
 	winrt::com_ptr<ICoreWebView2Environment> _environment;
 	winrt::com_ptr<ICoreWebView2Controller> _controller;
 	winrt::com_ptr<ICoreWebView2> _webview;
 	std::function<void(Webview::Message)> _messageHandler;
-	std::function<bool(std::string, bool)> _navigationStartHandler;
+	std::function<bool(std::string, bool)> _navigationPolicyHandler;
+	std::function<void()> _navigationStartHandler;
 	std::function<void(bool)> _navigationDoneHandler;
 	std::function<DialogResult(DialogArgs)> _dialogHandler;
+	PermissionHandler _permissionHandler;
 	std::function<DataResult(DataRequest)> _dataRequestHandler;
 	std::function<void()> _readyHandler;
 	base::flat_map<
 		winrt::com_ptr<ICoreWebView2WebResourceRequestedEventArgs>,
 		winrt::com_ptr<ICoreWebView2Deferral>> _pending;
+	std::vector<PendingPermission> _permissionRequests;
+	base::flat_set<std::pair<
+		std::string,
+		COREWEBVIEW2_PERMISSION_KIND>> _allowedPermissions;
 
 	rpl::variable<NavigationHistoryState> _navigationHistoryState;
 	rpl::variable<int> _zoomValue;
@@ -312,24 +378,33 @@ private:
 	std::string _restrictedOrigin;
 	bool _debug = false;
 	bool _destroying = false;
+	bool _permissionAsking = false;
+
+	base::Timer _savedPermissionsTimer;
+	int _savedPermissionsPending = 0;
 
 };
 
 Handler::Handler(
 	Config config,
 	HWND handle,
+	winrt::file_handle userDataPin,
 	std::function<void(not_null<Handler*>)> saveThis,
 	std::function<void()> readyHandler)
-: _window(handle)
+: _userDataPin(std::move(userDataPin))
+, _window(handle)
 , _messageHandler(std::move(config.messageHandler))
+, _navigationPolicyHandler(std::move(config.navigationPolicyHandler))
 , _navigationStartHandler(std::move(config.navigationStartHandler))
 , _navigationDoneHandler(std::move(config.navigationDoneHandler))
 , _dialogHandler(std::move(config.dialogHandler))
+, _permissionHandler(std::move(config.permissionHandler))
 , _dataRequestHandler(std::move(config.dataRequestHandler))
 , _readyHandler(std::move(readyHandler))
 , _opaqueBg(config.opaqueBg)
 , _restrictedOrigin(std::move(config.restrictedOrigin))
-, _debug(config.debug) {
+, _debug(config.debug)
+, _savedPermissionsTimer([=] { fireReady(); }) {
 	saveThis(this);
 	setOpaqueBg(_opaqueBg);
 }
@@ -353,6 +428,9 @@ void Handler::setOpaqueBg(QColor opaqueBg) {
 HRESULT STDMETHODCALLTYPE Handler::Invoke(
 		HRESULT res,
 		ICoreWebView2Environment *env) {
+	if (_destroying) {
+		return S_OK;
+	}
 	_environment.copy_from(env);
 	if (!_environment) {
 		return E_FAIL;
@@ -383,14 +461,20 @@ HRESULT STDMETHODCALLTYPE Handler::Invoke(
 HRESULT STDMETHODCALLTYPE Handler::Invoke(
 		HRESULT res,
 		ICoreWebView2Controller *controller) {
-	if (!_readyHandler) {
+	if (_destroying) {
+		if (controller) {
+			controller->Close();
+		}
+		return S_OK;
+	} else if (!_readyHandler) {
 		return S_OK;
 	}
 	_controller.copy_from(controller);
+	auto waiting = false;
 	const auto guard = gsl::finally([&] {
-		const auto onstack = _readyHandler;
-		_readyHandler = nullptr;
-		onstack();
+		if (!waiting) {
+			fireReady();
+		}
 	});
 	if (!_controller) {
 		_window = nullptr;
@@ -403,7 +487,11 @@ HRESULT STDMETHODCALLTYPE Handler::Invoke(
 	}
 	auto token = ::EventRegistrationToken();
 	_webview->add_WebMessageReceived(this, &token);
-	_webview->add_PermissionRequested(this, &token);
+	if (_webview->add_PermissionRequested(this, &token) != S_OK) {
+		_controller->Close();
+		_window = nullptr;
+		return E_FAIL;
+	}
 	_webview->add_NavigationStarting(this, &token);
 	_webview->add_NavigationCompleted(this, &token);
 	_webview->add_ContentLoading(this, &token);
@@ -484,7 +572,100 @@ HRESULT STDMETHODCALLTYPE Handler::Invoke(
 
 	setOpaqueBg(_opaqueBg);
 
+	// WHY: answers to WebView2's own prompts stay saved in the profile.
+	waiting = _restrictedOrigin.empty() && resetSavedPermissions();
 	return S_OK;
+}
+
+void Handler::fireReady() {
+	_savedPermissionsTimer.cancel();
+	if (_destroying) {
+		return;
+	} else if (const auto onstack = base::take(_readyHandler)) {
+		onstack();
+	}
+}
+
+bool Handler::resetSavedPermissions() {
+	const auto modern = _webview.try_as<ICoreWebView2_13>();
+	auto profile = winrt::com_ptr<ICoreWebView2Profile>();
+	if (!modern || modern->get_Profile(profile.put()) != S_OK || !profile) {
+		return false;
+	}
+	const auto saved = profile.try_as<ICoreWebView2Profile4>();
+	if (!saved) {
+		return false;
+	}
+	const auto weak = base::make_weak(this);
+	_savedPermissionsTimer.callOnce(kSavedPermissionsTimeout);
+	const auto started = saved->GetNonDefaultPermissionSettings(
+		Microsoft::WRL::Callback<
+			ICoreWebView2GetNonDefaultPermissionSettingsCompletedHandler>(
+			[weak, saved](
+					HRESULT result,
+					ICoreWebView2PermissionSettingCollectionView *list
+					) -> HRESULT {
+				if (const auto that = weak.get()) {
+					that->savedPermissionsListed(saved, result, list);
+				}
+				return S_OK;
+			}).Get());
+	if (started != S_OK) {
+		_savedPermissionsTimer.cancel();
+		return false;
+	}
+	return true;
+}
+
+void Handler::savedPermissionsListed(
+		const winrt::com_ptr<ICoreWebView2Profile4> &profile,
+		HRESULT result,
+		ICoreWebView2PermissionSettingCollectionView *list) {
+	if (_destroying) {
+		return;
+	}
+	// Held until every entry is asked for: a completion may come at once.
+	++_savedPermissionsPending;
+	auto count = UINT32();
+	if (result == S_OK && list && list->get_Count(&count) == S_OK) {
+		const auto weak = base::make_weak(this);
+		for (auto i = UINT32(); i != count; ++i) {
+			auto setting = winrt::com_ptr<ICoreWebView2PermissionSetting>();
+			auto kind = COREWEBVIEW2_PERMISSION_KIND{};
+			auto origin = base::CoTaskMemString();
+			if (list->GetValueAtIndex(i, setting.put()) != S_OK
+				|| !setting
+				|| setting->get_PermissionKind(&kind) != S_OK
+				|| kind == COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY
+				|| setting->get_PermissionOrigin(origin.put()) != S_OK
+				|| !origin) {
+				continue;
+			}
+			++_savedPermissionsPending;
+			const auto started = profile->SetPermissionState(
+				kind,
+				origin.data(),
+				COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+				Microsoft::WRL::Callback<
+					ICoreWebView2SetPermissionStateCompletedHandler>(
+					[weak](HRESULT) -> HRESULT {
+						if (const auto that = weak.get()) {
+							that->savedPermissionReset();
+						}
+						return S_OK;
+					}).Get());
+			if (started != S_OK) {
+				--_savedPermissionsPending;
+			}
+		}
+	}
+	savedPermissionReset();
+}
+
+void Handler::savedPermissionReset() {
+	if (_savedPermissionsPending > 0 && !--_savedPermissionsPending) {
+		fireReady();
+	}
 }
 
 HRESULT STDMETHODCALLTYPE Handler::Invoke(
@@ -530,15 +711,24 @@ HRESULT STDMETHODCALLTYPE Handler::Invoke(
 	const auto result = args->get_PermissionKind(&kind);
 	if (result == S_OK) {
 		if (!_restrictedOrigin.empty()) {
-			args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+			denyPermission(args);
 		} else if (kind == COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ) {
 			// Never let the page read the clipboard on its own, not even
 			// after asking the user: navigator.clipboard.read/readText()
 			// would give any embedded content silent access to whatever
 			// the user copied. The embedder is expected to expose its own
 			// method for that, gated on a real user interaction.
-			args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+			denyPermission(args);
+		} else if (kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+			|| kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA
+			|| kind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION) {
+			requestPermission(args, kind);
+		} else if (kind != COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY) {
+			// WHY: the default state has WebView2 ask and remember itself.
+			denyPermission(args);
 		}
+	} else {
+		denyPermission(args);
 	}
 	return S_OK;
 }
@@ -549,15 +739,18 @@ HRESULT STDMETHODCALLTYPE Handler::Invoke(
 	auto uri = base::CoTaskMemString();
 	const auto result = args->get_Uri(uri.put());
 
-	if (result == S_OK && uri && _navigationStartHandler) {
+	if (result == S_OK && uri && _navigationPolicyHandler) {
 		const auto weak = base::make_weak(this);
-		const auto allowed = _navigationStartHandler(FromWide(uri), false);
+		const auto allowed = _navigationPolicyHandler(FromWide(uri), false);
 		if (!weak || _destroying) {
 			return S_OK;
 		} else if (!allowed) {
 			args->put_Cancel(TRUE);
 			return S_OK;
 		}
+	}
+	if (_navigationStartHandler) {
+		_navigationStartHandler();
 	}
 	updateHistoryStates();
 	return S_OK;
@@ -608,7 +801,7 @@ HRESULT STDMETHODCALLTYPE Handler::Invoke(
 
 	if (result == S_OK && uri && isUserInitiated && _restrictedOrigin.empty()) {
 		const auto url = FromWide(uri);
-		if (_navigationStartHandler && _navigationStartHandler(url, true)) {
+		if (_navigationPolicyHandler && _navigationPolicyHandler(url, true)) {
 			QDesktopServices::openUrl(QString::fromStdString(url));
 		}
 	}
@@ -880,6 +1073,111 @@ void Handler::updateHistoryStates() {
 	};
 }
 
+void Handler::denyPermission(
+		ICoreWebView2PermissionRequestedEventArgs *args) {
+	auto owned = winrt::com_ptr<ICoreWebView2PermissionRequestedEventArgs>();
+	owned.copy_from(args);
+	const auto transient
+		= owned.try_as<ICoreWebView2PermissionRequestedEventArgs3>();
+	if (transient) {
+		transient->put_SavesInProfile(FALSE);
+	}
+	args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+}
+
+void Handler::requestPermission(
+		ICoreWebView2PermissionRequestedEventArgs *args,
+		COREWEBVIEW2_PERMISSION_KIND kind) {
+	if (_destroying) {
+		return;
+	}
+	auto owned = winrt::com_ptr<ICoreWebView2PermissionRequestedEventArgs>();
+	owned.copy_from(args);
+	const auto transient
+		= owned.try_as<ICoreWebView2PermissionRequestedEventArgs3>();
+	// WHY: the profile is shared with other web views and outlives this
+	// one, so nothing may be saved there; DENY holds until the user allows.
+	if (!transient
+		|| transient->put_SavesInProfile(FALSE) != S_OK
+		|| transient->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY) != S_OK) {
+		return;
+	}
+	auto uri = base::CoTaskMemString();
+	if (!_permissionHandler
+		|| transient->get_Uri(uri.put()) != S_OK
+		|| !uri) {
+		return;
+	}
+	const auto url = QUrl(
+		QString::fromStdString(FromWide(uri)),
+		QUrl::StrictMode);
+	const auto scheme = url.scheme();
+	const auto secure = (scheme == u"https"_q);
+	if (!url.isValid()
+		|| (!secure && scheme != u"http"_q)
+		|| url.host().isEmpty()) {
+		return;
+	}
+	const auto origin = scheme.toStdString()
+		+ "://"
+		+ url.host().toStdString()
+		+ ':'
+		+ std::to_string(url.port(secure ? 443 : 80));
+	if (_allowedPermissions.contains(std::pair(origin, kind))) {
+		transient->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+		return;
+	}
+	auto deferral = winrt::com_ptr<ICoreWebView2Deferral>();
+	if (transient->GetDeferral(deferral.put()) != S_OK || !deferral) {
+		return;
+	}
+	_permissionRequests.push_back({
+		.args = transient,
+		.deferral = std::move(deferral),
+		.origin = origin,
+		.kind = kind,
+	});
+	crl::on_main(this, [=] {
+		processPermissionRequests();
+	});
+}
+
+void Handler::processPermissionRequests() {
+	if (_destroying || _permissionAsking || _permissionRequests.empty()) {
+		return;
+	}
+	auto request = std::move(_permissionRequests.front());
+	_permissionRequests.erase(_permissionRequests.begin());
+	const auto key = std::pair(request.origin, request.kind);
+	const auto type = (request.kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA)
+		? PermissionType::Camera
+		: (request.kind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION)
+		? PermissionType::Geolocation
+		: PermissionType::Microphone;
+	const auto done = crl::guard(this, [=](bool allowed) {
+		if (_destroying) {
+			return;
+		} else if (allowed) {
+			_allowedPermissions.emplace(key);
+		}
+		_permissionAsking = false;
+		request.args->put_State(allowed
+			? COREWEBVIEW2_PERMISSION_STATE_ALLOW
+			: COREWEBVIEW2_PERMISSION_STATE_DENY);
+		// The answering popup is still finishing while this callback runs.
+		crl::on_main(this, [=] {
+			processPermissionRequests();
+		});
+		request.deferral->Complete();
+	});
+	_permissionAsking = true;
+	if (_allowedPermissions.contains(key)) {
+		done(true);
+	} else {
+		_permissionHandler(type, done);
+	}
+}
+
 class Instance final : public Interface, public base::has_weak_ptr {
 public:
 	explicit Instance(Config &&config);
@@ -967,7 +1265,6 @@ Instance::Instance(Config &&config)
 				_window,
 				config.parent,
 				Qt::FramelessWindowHint));
-		_widget->show();
 	}
 	CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
@@ -1000,16 +1297,28 @@ void Instance::start(Config &&config) {
 		Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>().Detach(),
 		winrt::take_ownership_from_abi);
 	// Avoid Windows account lockouts: crbug.com/541310282.
+	// File choosers in panels under 400x300: WebView2Feedback issue 5797.
 	options->put_AdditionalBrowserArguments(config.restrictedOrigin.empty()
-		? L"--disable-features=ElasticOverscroll,AutofillAiWalletPrivatePasses"
+		? L"--disable-features=ElasticOverscroll,AutofillAiWalletPrivatePasses,"
+			L"FileChooserMinWindowSize"
 		: L"--disable-features=ElasticOverscroll,AutofillAiWalletPrivatePasses,"
-			L"msSmartScreenProtection "
+			L"FileChooserMinWindowSize,msSmartScreenProtection "
 			L"--force-webrtc-ip-handling-policy=disable_non_proxied_udp "
 			L"--mute-audio");
 	if (_hidden && !config.restrictedOrigin.empty()) {
 		_keepActiveTimer.callEach(kKeepActiveInterval);
 	}
 
+	const auto wpath = ToWide(config.userDataPath);
+	auto pin = winrt::file_handle();
+	if (!config.restrictedOrigin.empty() && !wpath.empty()) {
+		if (CreateEngineFolder(wpath)) {
+			pin = PinDirectory(wpath);
+		}
+		if (!pin) {
+			return;
+		}
+	}
 	auto handler = (Handler*)nullptr;
 	const auto ready = [=] {
 		_readyFlag = true;
@@ -1020,9 +1329,9 @@ void Instance::start(Config &&config) {
 	auto owned = winrt::make<Handler>(
 		config,
 		_handle,
+		std::move(pin),
 		[&](not_null<Handler*> that) { handler = that; },
 		crl::guard(this, ready));
-	const auto wpath = ToWide(config.userDataPath);
 	const auto result = CreateCoreWebView2EnvironmentWithOptions(
 		nullptr,
 		wpath.empty() ? nullptr : wpath.c_str(),

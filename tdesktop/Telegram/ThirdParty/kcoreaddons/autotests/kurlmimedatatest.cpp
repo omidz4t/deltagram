@@ -9,6 +9,10 @@
 #include <QMimeData>
 #include <QTest>
 #include <kurlmimedata.h>
+#include <kurlmimedata_p.h>
+#include <memory>
+
+using namespace Qt::StringLiterals;
 
 QTEST_MAIN(KUrlMimeDataTest)
 
@@ -20,7 +24,7 @@ void KUrlMimeDataTest::testURLList()
     QList<QUrl> urls;
     urls.append(QUrl(QLatin1String("https://www.kde.org")));
     urls.append(QUrl(QLatin1String("http://wstephenson:secret@example.com/path")));
-    urls.append(QUrl(QLatin1String("file:///home/user/konqtests/Mat%C3%A9riel")));
+    urls.append(QUrl(QLatin1String("file:///home/dfaure/konqtests/Mat%C3%A9riel")));
     QMap<QString, QString> metaData;
     metaData[QLatin1String("key")] = QLatin1String("value");
     metaData[QLatin1String("key2")] = QLatin1String("value2");
@@ -74,7 +78,7 @@ void KUrlMimeDataTest::testFromQUrl()
 {
     QList<QUrl> qurls;
     qurls.append(QUrl(QLatin1String("https://www.kde.org")));
-    qurls.append(QUrl(QLatin1String("file:///home/user/konqtests/Mat%C3%A9riel")));
+    qurls.append(QUrl(QLatin1String("file:///home/dfaure/konqtests/Mat%C3%A9riel")));
     QMimeData *mimeData = new QMimeData();
     KUrlMimeData::setUrls(QList<QUrl>(), qurls, mimeData);
     QVERIFY(mimeData->hasUrls());
@@ -111,8 +115,8 @@ void KUrlMimeDataTest::testMostLocalUrlList()
     urls.append(QUrl(QLatin1String("desktop:/foo")));
     urls.append(QUrl(QLatin1String("desktop:/bar")));
     QList<QUrl> localUrls;
-    localUrls.append(QUrl(QLatin1String("file:/home/user/Desktop/foo")));
-    localUrls.append(QUrl(QLatin1String("file:/home/user/Desktop/bar")));
+    localUrls.append(QUrl(QLatin1String("file:/home/dfaure/Desktop/foo")));
+    localUrls.append(QUrl(QLatin1String("file:/home/dfaure/Desktop/bar")));
 
     if (withKdeUrls && withLocalUrls) {
         KUrlMimeData::setUrls(urls, localUrls, mimeData);
@@ -157,6 +161,45 @@ void KUrlMimeDataTest::testMostLocalUrlList()
     }
 
     delete mimeData;
+}
+
+#if HAVE_QTDBUS
+
+void KUrlMimeDataTest::testSameProcessCopyPaste()
+{
+    if (!KUrlMimeData::isDocumentsPortalAvailable()) {
+        QSKIP("Documents portal not available");
+    }
+
+    std::unique_ptr<QMimeData> mimeData(new QMimeData());
+    QList<QUrl> urls{QUrl(QStringLiteral("desktop:/foo")), QUrl(QStringLiteral("desktop:/bar"))};
+
+    KUrlMimeData::setUrls(urls, {}, mimeData.get());
+    mimeData->setData(QStringLiteral("application/vnd.portal.filetransfer"), QFile::encodeName(QStringLiteral("bad-transfer-id")));
+
+    // Should fail because the transfer id is invalid
+    QList<QUrl> decodedURLs = KUrlMimeData::urlsFromMimeData(mimeData.get());
+    QVERIFY(decodedURLs.isEmpty());
+
+    // Should succeed because we put in the source id, so the portal is skipped
+    KUrlMimeData::setSourceId(mimeData.get());
+    decodedURLs = KUrlMimeData::urlsFromMimeData(mimeData.get());
+    QVERIFY(!decodedURLs.isEmpty());
+    QCOMPARE(decodedURLs, urls);
+
+    // Should fail because we put in a bad source id, so the portal is not skipped
+    mimeData->setData(QStringLiteral("application/x-kde-source-id"), QStringLiteral("bad-source-id").toUtf8());
+    decodedURLs = KUrlMimeData::urlsFromMimeData(mimeData.get());
+    QVERIFY(decodedURLs.isEmpty());
+}
+
+#endif // HAVE_QTDBUS
+
+void KUrlMimeDataTest::initTestCase()
+{
+#if HAVE_QTDBUS
+    qputenv("KCOREADDONS_FORCE_DOCUMENTS_PORTAL", "1"_ba);
+#endif
 }
 
 #include "moc_kurlmimedatatest.cpp"

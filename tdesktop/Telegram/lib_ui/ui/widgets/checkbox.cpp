@@ -693,7 +693,7 @@ void Checkbox::updateNaturalWidth() {
 }
 
 void Checkbox::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	auto check = checkRect();
 	auto active = _check->currentAnimationValue();
@@ -707,7 +707,12 @@ void Checkbox::paintEvent(QPaintEvent *e) {
 	auto realCheckRect = myrtlrect(check);
 	if (realCheckRect.intersects(e->rect())) {
 		if (isDisabled()) {
-			p.drawPixmapLeft(check.left(), check.top(), width(), _checkCache);
+			Ui::DrawPixmapLeft(
+				p,
+				check.left(),
+				check.top(),
+				width(),
+				_checkCache);
 		} else {
 			_check->paint(p, check.left(), check.top(), width());
 		}
@@ -870,7 +875,7 @@ QPixmap Checkbox::grabCheckCache() const {
 	image.fill(Qt::transparent);
 	image.setDevicePixelRatio(style::DevicePixelRatio());
 	{
-		Painter p(&image);
+		auto p = QPainter(&image);
 		_check->paint(p, 0, 0, checkSize.width());
 	}
 	return PixmapFromImage(std::move(image));

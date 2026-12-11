@@ -10,11 +10,19 @@
 #include <QtGlobal>
 
 #include <QColorSpace>
+#include <QLoggingCategory>
 
 #include "avif_p.h"
+#include "microexif_p.h"
 #include "util_p.h"
 
 #include <cfloat>
+
+#ifdef QT_DEBUG
+Q_LOGGING_CATEGORY(LOG_AVIFPLUGIN, "kf.imageformats.plugins.avif", QtDebugMsg)
+#else
+Q_LOGGING_CATEGORY(LOG_AVIFPLUGIN, "kf.imageformats.plugins.avif", QtWarningMsg)
+#endif
 
 /*
 Quality range - compression/subsampling
@@ -39,6 +47,16 @@ Quality range - compression/subsampling
 
 #ifndef KIMG_AVIF_QUALITY_LOW
 #define KIMG_AVIF_QUALITY_LOW 51
+#endif
+
+/* *** AVIF_MAX_IMAGE_WIDTH and AVIF_MAX_IMAGE_HEIGHT ***
+ * The maximum size in pixel allowed by the plugin.
+ */
+#ifndef AVIF_MAX_IMAGE_WIDTH
+#define AVIF_MAX_IMAGE_WIDTH KIF_64K_IMAGE_PIXEL_LIMIT
+#endif
+#ifndef AVIF_MAX_IMAGE_HEIGHT
+#define AVIF_MAX_IMAGE_HEIGHT AVIF_MAX_IMAGE_WIDTH
 #endif
 
 QAVIFHandler::QAVIFHandler()
@@ -133,13 +151,48 @@ bool QAVIFHandler::ensureOpened() const
     return false;
 }
 
+bool QAVIFHandler::initDecoder(bool ignore_exif)
+{
+    if (m_decoder) {
+        avifDecoderDestroy(m_decoder);
+        m_decoder = nullptr;
+    }
+
+    m_decoder = avifDecoderCreate();
+    if (!m_decoder) {
+        qCWarning(LOG_AVIFPLUGIN, "ERROR: avifDecoderCreate failed");
+        m_parseState = ParseAvifError;
+        return false;
+    }
+
+    m_decoder->ignoreExif = ignore_exif ? AVIF_TRUE : AVIF_FALSE;
+
+    m_decoder->maxThreads = qBound(1, QThread::idealThreadCount(), 64);
+
+    m_decoder->strictFlags = AVIF_STRICT_DISABLED;
+
+    m_decoder->imageDimensionLimit = std::max(AVIF_MAX_IMAGE_WIDTH, AVIF_MAX_IMAGE_HEIGHT) - 1;
+
+    avifResult decodeResult = avifDecoderSetIOMemory(m_decoder, m_rawAvifData.data, m_rawAvifData.size);
+    if (decodeResult != AVIF_RESULT_OK) {
+        qCWarning(LOG_AVIFPLUGIN, "ERROR: avifDecoderSetIOMemory failed: %s", avifResultToString(decodeResult));
+
+        avifDecoderDestroy(m_decoder);
+        m_decoder = nullptr;
+        m_parseState = ParseAvifError;
+        return false;
+    }
+
+    return true;
+}
+
 bool QAVIFHandler::ensureDecoder()
 {
     if (m_decoder) {
         return true;
     }
 
-    m_rawData = device()->readAll();
+    m_rawData = deviceRead(device(), kMaxQVectorSize);
 
     m_rawAvifData.data = reinterpret_cast<const uint8_t *>(m_rawData.constData());
     m_rawAvifData.size = m_rawData.size();
@@ -149,62 +202,55 @@ bool QAVIFHandler::ensureDecoder()
         return false;
     }
 
-    m_decoder = avifDecoderCreate();
-
-    m_decoder->ignoreExif = AVIF_TRUE;
-    m_decoder->ignoreXMP = AVIF_TRUE;
-
-#if AVIF_VERSION >= 80400
-    m_decoder->maxThreads = qBound(1, QThread::idealThreadCount(), 64);
-#endif
-
-#if AVIF_VERSION >= 90100
-    m_decoder->strictFlags = AVIF_STRICT_DISABLED;
-#endif
-
-#if AVIF_VERSION >= 110000
-    m_decoder->imageDimensionLimit = 65535;
-#endif
-
-    avifResult decodeResult;
-
-    decodeResult = avifDecoderSetIOMemory(m_decoder, m_rawAvifData.data, m_rawAvifData.size);
-    if (decodeResult != AVIF_RESULT_OK) {
-        qWarning("ERROR: avifDecoderSetIOMemory failed: %s", avifResultToString(decodeResult));
-
-        avifDecoderDestroy(m_decoder);
-        m_decoder = nullptr;
-        m_parseState = ParseAvifError;
+    if (!initDecoder(false)) {
         return false;
     }
 
+    avifResult decodeResult;
+
     decodeResult = avifDecoderParse(m_decoder);
     if (decodeResult != AVIF_RESULT_OK) {
-        qWarning("ERROR: Failed to parse input: %s", avifResultToString(decodeResult));
+        if (decodeResult == AVIF_RESULT_INVALID_EXIF_PAYLOAD) {
+            qCWarning(LOG_AVIFPLUGIN, "AVIF image has invalid EXIF metadata!");
+            // trying to parse input again while ignoring EXIF
+            if (!initDecoder(true)) {
+                return false;
+            }
+            decodeResult = avifDecoderParse(m_decoder);
+            if (decodeResult != AVIF_RESULT_OK) {
+                qCWarning(LOG_AVIFPLUGIN, "ERROR: 2nd avifDecoderParse failed: %s", avifResultToString(decodeResult));
+                avifDecoderDestroy(m_decoder);
+                m_decoder = nullptr;
+                m_parseState = ParseAvifError;
+                return false;
+            }
+        } else { // first attempt to parse failed
+            qCWarning(LOG_AVIFPLUGIN, "ERROR: Failed to parse input: %s", avifResultToString(decodeResult));
 
-        avifDecoderDestroy(m_decoder);
-        m_decoder = nullptr;
-        m_parseState = ParseAvifError;
-        return false;
+            avifDecoderDestroy(m_decoder);
+            m_decoder = nullptr;
+            m_parseState = ParseAvifError;
+            return false;
+        }
     }
 
     m_container_width = m_decoder->image->width;
     m_container_height = m_decoder->image->height;
 
-    if ((m_container_width > 65535) || (m_container_height > 65535)) {
-        qWarning("AVIF image (%dx%d) is too large!", m_container_width, m_container_height);
+    if ((m_container_width >= AVIF_MAX_IMAGE_WIDTH) || (m_container_height >= AVIF_MAX_IMAGE_HEIGHT)) {
+        qCWarning(LOG_AVIFPLUGIN, "AVIF image (%dx%d) is too large!", m_container_width, m_container_height);
         m_parseState = ParseAvifError;
         return false;
     }
 
     if ((m_container_width == 0) || (m_container_height == 0)) {
-        qWarning("Empty image, nothing to decode");
+        qCWarning(LOG_AVIFPLUGIN, "Empty image, nothing to decode");
         m_parseState = ParseAvifError;
         return false;
     }
 
     if (m_container_width > ((16384 * 16384) / m_container_height)) {
-        qWarning("AVIF image (%dx%d) has more than 256 megapixels!", m_container_width, m_container_height);
+        qCWarning(LOG_AVIFPLUGIN, "AVIF image (%dx%d) has more than 256 megapixels!", m_container_width, m_container_height);
         m_parseState = ParseAvifError;
         return false;
     }
@@ -249,16 +295,26 @@ bool QAVIFHandler::decode_one_frame()
     }
 
     bool loadalpha;
+    bool loadgray = false;
 
     if (m_decoder->image->alphaPlane) {
         loadalpha = true;
     } else {
         loadalpha = false;
+        if (m_decoder->image->yuvFormat == AVIF_PIXEL_FORMAT_YUV400) {
+            loadgray = true;
+        }
+    }
+
+    uint32_t resultdepth = m_decoder->image->depth;
+    if (m_decoder->image->matrixCoefficients == 16 && m_decoder->image->yuvFormat == AVIF_PIXEL_FORMAT_YUV444 && resultdepth == 10) {
+        // 10-bit YCgCo-Re AVIF must be decoded to 8bit
+        resultdepth = 8;
     }
 
     QImage::Format resultformat;
 
-    if (m_decoder->image->depth > 8) {
+    if (resultdepth > 8) {
         if (loadalpha) {
             resultformat = QImage::Format_RGBA64;
         } else {
@@ -274,7 +330,7 @@ bool QAVIFHandler::decode_one_frame()
 
     QImage result = imageAlloc(m_decoder->image->width, m_decoder->image->height, resultformat);
     if (result.isNull()) {
-        qWarning("Memory cannot be allocated");
+        qCWarning(LOG_AVIFPLUGIN, "Memory cannot be allocated");
         return false;
     }
 
@@ -283,7 +339,36 @@ bool QAVIFHandler::decode_one_frame()
         const QByteArray icc_data(reinterpret_cast<const char *>(m_decoder->image->icc.data), m_decoder->image->icc.size);
         colorspace = QColorSpace::fromIccProfile(icc_data);
         if (!colorspace.isValid()) {
-            qWarning("AVIF image has Qt-unsupported or invalid ICC profile!");
+            qCWarning(LOG_AVIFPLUGIN, "AVIF image has Qt-unsupported or invalid ICC profile!");
+        } else {
+            if (colorspace.colorModel() == QColorSpace::ColorModel::Cmyk) {
+                qCWarning(LOG_AVIFPLUGIN, "CMYK ICC profile is not extected for AVIF, discarding the ICCprofile!");
+                colorspace = QColorSpace();
+            } else if (colorspace.colorModel() == QColorSpace::ColorModel::Rgb && loadgray) {
+                // Input is GRAY but ICC is RGB, we will return RGB image
+                loadgray = false;
+            } else if (colorspace.colorModel() == QColorSpace::ColorModel::Gray && !loadgray) {
+                // ICC is GRAY but we must return RGB (image has alpha channel for example)
+                // we create similar RGB profile (same whitepoint and TRC)
+                QPointF gray_whitePoint = colorspace.whitePoint();
+                if (gray_whitePoint.isNull()) {
+                    gray_whitePoint = QPointF(0.3127f, 0.329f);
+                }
+
+                const QPointF redP(0.64f, 0.33f);
+                const QPointF greenP(0.3f, 0.6f);
+                const QPointF blueP(0.15f, 0.06f);
+
+                QColorSpace::TransferFunction trc_new = colorspace.transferFunction();
+                float gamma_new = colorspace.gamma();
+                if (trc_new == QColorSpace::TransferFunction::Custom) {
+                    trc_new = QColorSpace::TransferFunction::SRgb;
+                }
+                colorspace = QColorSpace(gray_whitePoint, redP, greenP, blueP, trc_new, gamma_new);
+                if (!colorspace.isValid()) {
+                    qCWarning(LOG_AVIFPLUGIN, "AVIF plugin created invalid QColorSpace!");
+                }
+            }
         }
     } else {
         float prim[8] = {0.64f, 0.33f, 0.3f, 0.6f, 0.15f, 0.06f, 0.3127f, 0.329f};
@@ -319,51 +404,61 @@ bool QAVIFHandler::decode_one_frame()
         case 13:
             q_trc = QColorSpace::TransferFunction::SRgb;
             break;
+        case 16: /* AVIF_TRANSFER_CHARACTERISTICS_PQ */
+            q_trc = QColorSpace::TransferFunction::St2084;
+            break;
+        case 18: /* AVIF_TRANSFER_CHARACTERISTICS_HLG */
+            q_trc = QColorSpace::TransferFunction::Hlg;
+            break;
         default:
-            qWarning("CICP colorPrimaries: %d, transferCharacteristics: %d\nThe colorspace is unsupported by this plug-in yet.",
-                     m_decoder->image->colorPrimaries,
-                     m_decoder->image->transferCharacteristics);
+            qCWarning(LOG_AVIFPLUGIN,
+                      "CICP colorPrimaries: %d, transferCharacteristics: %d\nThe colorspace is unsupported by this plug-in yet.",
+                      m_decoder->image->colorPrimaries,
+                      m_decoder->image->transferCharacteristics);
             q_trc = QColorSpace::TransferFunction::SRgb;
             break;
         }
 
         if (q_trc != QColorSpace::TransferFunction::Custom) { // we create new colorspace using Qt
-            switch (m_decoder->image->colorPrimaries) {
-            /* AVIF_COLOR_PRIMARIES_BT709 */
-            case 0:
-            case 1:
-            case 2: /* AVIF_COLOR_PRIMARIES_UNSPECIFIED */
-                colorspace = QColorSpace(QColorSpace::Primaries::SRgb, q_trc, q_trc_gamma);
-                break;
-            /* AVIF_COLOR_PRIMARIES_SMPTE432 */
-            case 12:
-                colorspace = QColorSpace(QColorSpace::Primaries::DciP3D65, q_trc, q_trc_gamma);
-                break;
-            default:
-                colorspace = QColorSpace(whitePoint, redPoint, greenPoint, bluePoint, q_trc, q_trc_gamma);
-                break;
+            if (loadgray) {
+                colorspace = QColorSpace(whitePoint, q_trc, q_trc_gamma);
+            } else {
+                switch (m_decoder->image->colorPrimaries) {
+                /* AVIF_COLOR_PRIMARIES_BT709 */
+                case 0:
+                case 1:
+                case 2: /* AVIF_COLOR_PRIMARIES_UNSPECIFIED */
+                    colorspace = QColorSpace(QColorSpace::Primaries::SRgb, q_trc, q_trc_gamma);
+                    break;
+                case 9:
+                    colorspace = QColorSpace(QColorSpace::Primaries::Bt2020, q_trc, q_trc_gamma);
+                    break;
+                /* AVIF_COLOR_PRIMARIES_SMPTE432 */
+                case 12:
+                    colorspace = QColorSpace(QColorSpace::Primaries::DciP3D65, q_trc, q_trc_gamma);
+                    break;
+                default:
+                    colorspace = QColorSpace(whitePoint, redPoint, greenPoint, bluePoint, q_trc, q_trc_gamma);
+                    break;
+                }
             }
         }
 
         if (!colorspace.isValid()) {
-            qWarning("AVIF plugin created invalid QColorSpace from NCLX/CICP!");
+            qCWarning(LOG_AVIFPLUGIN, "AVIF plugin created invalid QColorSpace from NCLX/CICP!");
         }
     }
-
-    result.setColorSpace(colorspace);
 
     avifRGBImage rgb;
     avifRGBImageSetDefaults(&rgb, m_decoder->image);
 
-#if AVIF_VERSION >= 1000000
     rgb.maxThreads = m_decoder->maxThreads;
-#endif
 
-    if (m_decoder->image->depth > 8) {
+    if (resultdepth > 8) {
         rgb.depth = 16;
         rgb.format = AVIF_RGB_FORMAT_RGBA;
 
-        if (!loadalpha && (m_decoder->image->yuvFormat == AVIF_PIXEL_FORMAT_YUV400)) {
+        if (loadgray) {
             resultformat = QImage::Format_Grayscale16;
         }
     } else {
@@ -374,14 +469,12 @@ bool QAVIFHandler::decode_one_frame()
         rgb.format = AVIF_RGB_FORMAT_ARGB;
 #endif
 
-#if AVIF_VERSION >= 80400
         if (m_decoder->imageCount > 1) {
             /* accelerate animated AVIF */
             rgb.chromaUpsampling = AVIF_CHROMA_UPSAMPLING_FASTEST;
         }
-#endif
 
-        if (!loadalpha && (m_decoder->image->yuvFormat == AVIF_PIXEL_FORMAT_YUV400)) {
+        if (loadgray) {
             resultformat = QImage::Format_Grayscale8;
         }
     }
@@ -391,7 +484,7 @@ bool QAVIFHandler::decode_one_frame()
 
     avifResult res = avifImageYUVToRGB(m_decoder->image, &rgb);
     if (res != AVIF_RESULT_OK) {
-        qWarning("ERROR in avifImageYUVToRGB: %s", avifResultToString(res));
+        qCWarning(LOG_AVIFPLUGIN, "ERROR in avifImageYUVToRGB: %s", avifResultToString(res));
         return false;
     }
 
@@ -430,7 +523,7 @@ bool QAVIFHandler::decode_one_frame()
         }
 
         else { // Zero values, we need to avoid 0 divide.
-            qWarning("ERROR: Wrong values in avifCleanApertureBox");
+            qCWarning(LOG_AVIFPLUGIN, "ERROR: Wrong values in avifCleanApertureBox");
         }
     }
 
@@ -453,16 +546,12 @@ bool QAVIFHandler::decode_one_frame()
     }
 
     if (m_decoder->image->transformFlags & AVIF_TRANSFORM_IMIR) {
-#if AVIF_VERSION > 90100 && AVIF_VERSION < 1000000
-        switch (m_decoder->image->imir.mode) {
-#else
         switch (m_decoder->image->imir.axis) {
-#endif
         case 0: // top-to-bottom
-            result = result.mirrored(false, true);
+            result = result.flipped(Qt::Vertical);
             break;
         case 1: // left-to-right
-            result = result.mirrored(true, false);
+            result = result.flipped(Qt::Horizontal);
             break;
         }
     }
@@ -473,10 +562,41 @@ bool QAVIFHandler::decode_one_frame()
         m_current_image = result.convertToFormat(resultformat);
     }
 
+    m_current_image.setColorSpace(colorspace);
+
+    if (m_decoder->image->exif.size) {
+        auto exif = MicroExif::fromRawData(reinterpret_cast<const char *>(m_decoder->image->exif.data), m_decoder->image->exif.size);
+        exif.updateImageResolution(m_current_image);
+        exif.updateImageMetadata(m_current_image);
+    }
+
+    if (m_decoder->image->xmp.size) {
+        auto ba = QByteArray::fromRawData(reinterpret_cast<const char *>(m_decoder->image->xmp.data), m_decoder->image->xmp.size);
+        m_current_image.setText(QStringLiteral(META_KEY_XMP_ADOBE), QString::fromUtf8(ba));
+    }
+
     m_estimated_dimensions = m_current_image.size();
 
     m_must_jump_to_next_image = false;
     return true;
+}
+
+static void setMetadata(avifImage *avif, const QImage &image)
+{
+    auto xmp = image.text(QStringLiteral(META_KEY_XMP_ADOBE)).toUtf8();
+    if (!xmp.isEmpty()) {
+        auto res = avifImageSetMetadataXMP(avif, reinterpret_cast<const uint8_t *>(xmp.constData()), xmp.size());
+        if (res != AVIF_RESULT_OK) {
+            qCWarning(LOG_AVIFPLUGIN, "ERROR in avifImageSetMetadataXMP: %s", avifResultToString(res));
+        }
+    }
+    auto exif = MicroExif::fromImage(image).toByteArray();
+    if (!exif.isEmpty()) {
+        auto res = avifImageSetMetadataExif(avif, reinterpret_cast<const uint8_t *>(exif.constData()), exif.size());
+        if (res != AVIF_RESULT_OK) {
+            qCWarning(LOG_AVIFPLUGIN, "ERROR in avifImageSetMetadataExif: %s", avifResultToString(res));
+        }
+    }
 }
 
 bool QAVIFHandler::read(QImage *image)
@@ -488,6 +608,10 @@ bool QAVIFHandler::read(QImage *image)
     if (m_must_jump_to_next_image) {
         jumpToNextImage();
     }
+
+#ifdef KIF_EXPOSE_LIBVER
+    m_current_image.setText(QStringLiteral(META_KEY_LIBRARY), QStringLiteral("LibAVIF %1").arg(avifVersion()));
+#endif
 
     *image = m_current_image;
     if (imageCount() >= 2) {
@@ -506,32 +630,35 @@ bool QAVIFHandler::read(QImage *image)
 bool QAVIFHandler::write(const QImage &image)
 {
     if (image.format() == QImage::Format_Invalid) {
-        qWarning("No image data to save!");
+        qCWarning(LOG_AVIFPLUGIN, "No image data to save!");
         return false;
     }
 
     if ((image.width() > 0) && (image.height() > 0)) {
-        if ((image.width() > 65535) || (image.height() > 65535)) {
-            qWarning("Image (%dx%d) is too large to save!", image.width(), image.height());
+        if ((image.width() >= AVIF_MAX_IMAGE_WIDTH) || (image.height() >= AVIF_MAX_IMAGE_HEIGHT)) {
+            qCWarning(LOG_AVIFPLUGIN, "Image (%dx%d) is too large to save!", image.width(), image.height());
             return false;
         }
 
         if (image.width() > ((16384 * 16384) / image.height())) {
-            qWarning("Image (%dx%d) will not be saved because it has more than 256 megapixels!", image.width(), image.height());
+            qCWarning(LOG_AVIFPLUGIN, "Image (%dx%d) will not be saved because it has more than 256 megapixels!", image.width(), image.height());
             return false;
         }
 
         if ((image.width() > 32768) || (image.height() > 32768)) {
-            qWarning("Image (%dx%d) has a dimension above 32768 pixels, saved AVIF may not work in other software!", image.width(), image.height());
+            qCWarning(LOG_AVIFPLUGIN,
+                      "Image (%dx%d) has a dimension above 32768 pixels, saved AVIF may not work in other software!",
+                      image.width(),
+                      image.height());
         }
     } else {
-        qWarning("Image has zero dimension!");
+        qCWarning(LOG_AVIFPLUGIN, "Image has zero dimension!");
         return false;
     }
 
     const char *encoder_name = avifCodecName(AVIF_CODEC_CHOICE_AUTO, AVIF_CODEC_FLAG_CAN_ENCODE);
     if (!encoder_name) {
-        qWarning("Cannot save AVIF images because libavif was built without AV1 encoders!");
+        qCWarning(LOG_AVIFPLUGIN, "Cannot save AVIF images because libavif was built without AV1 encoders!");
         return false;
     }
 
@@ -540,7 +667,9 @@ bool QAVIFHandler::write(const QImage &image)
         if (avifCodecName(AVIF_CODEC_CHOICE_AOM, AVIF_CODEC_FLAG_CAN_ENCODE)) {
             lossless = true;
         } else {
-            qWarning("You are using %s encoder. It is recommended to enable libAOM encoder in libavif to use lossless compression.", encoder_name);
+            qCWarning(LOG_AVIFPLUGIN,
+                      "You are using %s encoder. It is recommended to enable libAOM encoder in libavif to use lossless compression.",
+                      encoder_name);
         }
     }
 
@@ -550,11 +679,6 @@ bool QAVIFHandler::write(const QImage &image)
         m_quality = KIMG_AVIF_DEFAULT_QUALITY;
     }
 
-#if AVIF_VERSION < 1000000
-    int maxQuantizer = AVIF_QUANTIZER_WORST_QUALITY * (100 - qBound(0, m_quality, 100)) / 100;
-    int minQuantizer = 0;
-    int maxQuantizerAlpha = 0;
-#endif
     avifResult res;
 
     bool save_grayscale; // true - monochrome, false - colors
@@ -600,16 +724,6 @@ bool QAVIFHandler::write(const QImage &image)
         break;
     }
 
-#if AVIF_VERSION < 1000000
-    // deprecated quality settings
-    if (maxQuantizer > 20) {
-        minQuantizer = maxQuantizer - 20;
-        if (maxQuantizer > 40) { // we decrease quality of alpha channel here
-            maxQuantizerAlpha = maxQuantizer - 40;
-        }
-    }
-#endif
-
     if (save_grayscale && !image.hasAlphaChannel()) { // we are going to save grayscale image without alpha channel
         if (save_depth > 8) {
             tmpformat = QImage::Format_Grayscale16;
@@ -618,33 +732,91 @@ bool QAVIFHandler::write(const QImage &image)
         }
         QImage tmpgrayimage = image.convertToFormat(tmpformat);
 
-        avif = avifImageCreate(tmpgrayimage.width(), tmpgrayimage.height(), save_depth, AVIF_PIXEL_FORMAT_YUV400);
-#if AVIF_VERSION >= 110000
-        res = avifImageAllocatePlanes(avif, AVIF_PLANES_YUV);
-        if (res != AVIF_RESULT_OK) {
-            qWarning("ERROR in avifImageAllocatePlanes: %s", avifResultToString(res));
-            return false;
-        }
-#else
-        avifImageAllocatePlanes(avif, AVIF_PLANES_YUV);
-#endif
+        avifMatrixCoefficients gray_matrix_to_save = (avifMatrixCoefficients)2; // unspecified;
+        avifColorPrimaries gray_primaries_to_save = (avifColorPrimaries)2;
+        avifTransferCharacteristics gray_transfer_to_save = (avifTransferCharacteristics)2;
+        QByteArray iccprofile_gray;
 
         if (tmpgrayimage.colorSpace().isValid()) {
-            avif->colorPrimaries = (avifColorPrimaries)1;
-            avif->matrixCoefficients = (avifMatrixCoefficients)1;
+            gray_primaries_to_save = (avifColorPrimaries)1;
+            gray_matrix_to_save = (avifMatrixCoefficients)1;
 
             switch (tmpgrayimage.colorSpace().transferFunction()) {
             case QColorSpace::TransferFunction::Linear:
                 /* AVIF_TRANSFER_CHARACTERISTICS_LINEAR */
-                avif->transferCharacteristics = (avifTransferCharacteristics)8;
+                gray_transfer_to_save = (avifTransferCharacteristics)8;
+                break;
+            case QColorSpace::TransferFunction::Gamma:
+                if (qAbs(tmpgrayimage.colorSpace().gamma() - 2.2f) < 0.1f) {
+                    /* AVIF_TRANSFER_CHARACTERISTICS_BT470M */
+                    gray_transfer_to_save = (avifTransferCharacteristics)4;
+                } else if (qAbs(tmpgrayimage.colorSpace().gamma() - 2.8f) < 0.1f) {
+                    /* AVIF_TRANSFER_CHARACTERISTICS_BT470BG */
+                    gray_transfer_to_save = (avifTransferCharacteristics)5;
+                }
                 break;
             case QColorSpace::TransferFunction::SRgb:
                 /* AVIF_TRANSFER_CHARACTERISTICS_SRGB */
-                avif->transferCharacteristics = (avifTransferCharacteristics)13;
+                gray_transfer_to_save = (avifTransferCharacteristics)13;
+                break;
+            case QColorSpace::TransferFunction::St2084:
+                gray_transfer_to_save = (avifTransferCharacteristics)16;
+                break;
+            case QColorSpace::TransferFunction::Hlg:
+                gray_transfer_to_save = (avifTransferCharacteristics)18;
                 break;
             default:
                 /* AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED */
                 break;
+            }
+
+            if (gray_transfer_to_save == 2) { // in case TransferFunction was not identified yet
+                if (tmpgrayimage.colorSpace().colorModel() == QColorSpace::ColorModel::Gray && lossless) {
+                    gray_primaries_to_save = (avifColorPrimaries)2;
+                    gray_matrix_to_save = (avifMatrixCoefficients)6;
+
+                    iccprofile_gray = tmpgrayimage.colorSpace().iccProfile();
+
+                    if (iccprofile_gray.isEmpty()) {
+                        qCWarning(LOG_AVIFPLUGIN, "Unable to save Gray ICC profile");
+                    }
+                } else { // convert to grayscale with SRgb
+                    tmpgrayimage.convertToColorSpace(QColorSpace(QPointF(0.3127f, 0.329f), QColorSpace::TransferFunction::SRgb), QImage::Format_Grayscale16);
+                    switch (tmpgrayimage.format()) {
+                    case QImage::Format_Grayscale8:
+                        save_depth = 8;
+                        break;
+                    case QImage::Format_Grayscale16:
+                        save_depth = 10;
+                        gray_transfer_to_save = (avifTransferCharacteristics)13;
+                        break;
+                    default:
+                        qCWarning(LOG_AVIFPLUGIN, "Error saving Gray image");
+                        return false;
+                        break;
+                    }
+                }
+            }
+        }
+
+        avif = avifImageCreate(tmpgrayimage.width(), tmpgrayimage.height(), save_depth, AVIF_PIXEL_FORMAT_YUV400);
+        avif->matrixCoefficients = gray_matrix_to_save;
+        avif->colorPrimaries = gray_primaries_to_save;
+        avif->transferCharacteristics = gray_transfer_to_save;
+
+        res = avifImageAllocatePlanes(avif, AVIF_PLANES_YUV);
+        if (res != AVIF_RESULT_OK) {
+            qCWarning(LOG_AVIFPLUGIN, "ERROR in avifImageAllocatePlanes: %s", avifResultToString(res));
+            return false;
+        }
+        // set EXIF and XMP metadata
+        setMetadata(avif, tmpgrayimage);
+
+        if (iccprofile_gray.size() > 0) {
+            res = avifImageSetProfileICC(avif, reinterpret_cast<const uint8_t *>(iccprofile_gray.constData()), iccprofile_gray.size());
+            if (res != AVIF_RESULT_OK) {
+                qCWarning(LOG_AVIFPLUGIN, "ERROR in avifImageSetProfileICC: %s", avifResultToString(res));
+                return false;
             }
         }
 
@@ -686,7 +858,20 @@ bool QAVIFHandler::write(const QImage &image)
             }
         }
 
-        QImage tmpcolorimage = image.convertToFormat(tmpformat);
+        QImage tmpcolorimage;
+        auto cs = image.colorSpace();
+        if (cs.isValid() && cs.colorModel() == QColorSpace::ColorModel::Cmyk && image.format() == QImage::Format_CMYK8888) {
+            tmpcolorimage = image.convertedToColorSpace(QColorSpace(QColorSpace::SRgb), tmpformat);
+        } else if (cs.isValid() && cs.colorModel() == QColorSpace::ColorModel::Gray) {
+            QColorSpace::TransferFunction trc_new = cs.transferFunction();
+            float gamma_new = cs.gamma();
+            if (trc_new == QColorSpace::TransferFunction::Custom) {
+                trc_new = QColorSpace::TransferFunction::SRgb;
+            }
+            tmpcolorimage = image.convertedToColorSpace(QColorSpace(QColorSpace::Primaries::SRgb, trc_new, gamma_new), tmpformat);
+        } else {
+            tmpcolorimage = image.convertToFormat(tmpformat);
+        }
 
         avifPixelFormat pixel_format = AVIF_PIXEL_FORMAT_YUV420;
         if (m_quality >= KIMG_AVIF_QUALITY_HIGH) {
@@ -717,6 +902,10 @@ bool QAVIFHandler::write(const QImage &image)
                 /* AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_NCL */
                 matrix_to_save = (avifMatrixCoefficients)12;
                 break;
+            case QColorSpace::Primaries::Bt2020:
+                primaries_to_save = (avifColorPrimaries)9;
+                matrix_to_save = (avifMatrixCoefficients)12;
+                break;
             default:
                 /* AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED */
                 primaries_to_save = (avifColorPrimaries)2;
@@ -745,6 +934,12 @@ bool QAVIFHandler::write(const QImage &image)
             case QColorSpace::TransferFunction::SRgb:
                 /* AVIF_TRANSFER_CHARACTERISTICS_SRGB */
                 transfer_to_save = (avifTransferCharacteristics)13;
+                break;
+            case QColorSpace::TransferFunction::St2084:
+                transfer_to_save = (avifTransferCharacteristics)16;
+                break;
+            case QColorSpace::TransferFunction::Hlg:
+                transfer_to_save = (avifTransferCharacteristics)18;
                 break;
             default:
                 /* AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED */
@@ -781,6 +976,12 @@ bool QAVIFHandler::write(const QImage &image)
                         case 5: // AVIF_TRANSFER_CHARACTERISTICS_BT470BG
                             tmpcolorimage.convertToColorSpace(QColorSpace(QColorSpace::Primaries::SRgb, 2.8f));
                             break;
+                        case 16:
+                            tmpcolorimage.convertToColorSpace(QColorSpace(QColorSpace::Primaries::SRgb, QColorSpace::TransferFunction::St2084));
+                            break;
+                        case 18:
+                            tmpcolorimage.convertToColorSpace(QColorSpace(QColorSpace::Primaries::SRgb, QColorSpace::TransferFunction::Hlg));
+                            break;
                         default: // AVIF_TRANSFER_CHARACTERISTICS_SRGB + any other
                             tmpcolorimage.convertToColorSpace(QColorSpace(QColorSpace::Primaries::SRgb, QColorSpace::TransferFunction::SRgb));
                             transfer_to_save = (avifTransferCharacteristics)13;
@@ -813,16 +1014,15 @@ bool QAVIFHandler::write(const QImage &image)
         avif->colorPrimaries = primaries_to_save;
         avif->transferCharacteristics = transfer_to_save;
 
+        // set EXIF and XMP metadata
+        setMetadata(avif, tmpcolorimage);
+
         if (iccprofile.size() > 0) {
-#if AVIF_VERSION >= 1000000
             res = avifImageSetProfileICC(avif, reinterpret_cast<const uint8_t *>(iccprofile.constData()), iccprofile.size());
             if (res != AVIF_RESULT_OK) {
-                qWarning("ERROR in avifImageSetProfileICC: %s", avifResultToString(res));
+                qCWarning(LOG_AVIFPLUGIN, "ERROR in avifImageSetProfileICC: %s", avifResultToString(res));
                 return false;
             }
-#else
-            avifImageSetProfileICC(avif, reinterpret_cast<const uint8_t *>(iccprofile.constData()), iccprofile.size());
-#endif
         }
 
         avifRGBImage rgb;
@@ -850,7 +1050,7 @@ bool QAVIFHandler::write(const QImage &image)
 
         res = avifImageRGBToYUV(avif, &rgb);
         if (res != AVIF_RESULT_OK) {
-            qWarning("ERROR in avifImageRGBToYUV: %s", avifResultToString(res));
+            qCWarning(LOG_AVIFPLUGIN, "ERROR in avifImageRGBToYUV: %s", avifResultToString(res));
             return false;
         }
     }
@@ -859,15 +1059,6 @@ bool QAVIFHandler::write(const QImage &image)
     avifEncoder *encoder = avifEncoderCreate();
     encoder->maxThreads = qBound(1, QThread::idealThreadCount(), 64);
 
-#if AVIF_VERSION < 1000000
-    encoder->minQuantizer = minQuantizer;
-    encoder->maxQuantizer = maxQuantizer;
-
-    if (image.hasAlphaChannel()) {
-        encoder->minQuantizerAlpha = AVIF_QUANTIZER_LOSSLESS;
-        encoder->maxQuantizerAlpha = maxQuantizerAlpha;
-    }
-#else
     encoder->quality = m_quality;
 
     if (image.hasAlphaChannel()) {
@@ -877,7 +1068,6 @@ bool QAVIFHandler::write(const QImage &image)
             encoder->qualityAlpha = 100 - (KIMG_AVIF_QUALITY_LOW - m_quality) / 2;
         }
     }
-#endif
 
     encoder->speed = 6;
 
@@ -892,11 +1082,11 @@ bool QAVIFHandler::write(const QImage &image)
         if (status > 0) {
             return true;
         } else if (status == -1) {
-            qWarning("Write error: %s", qUtf8Printable(device()->errorString()));
+            qCWarning(LOG_AVIFPLUGIN, "Write error: %s", qUtf8Printable(device()->errorString()));
             return false;
         }
     } else {
-        qWarning("ERROR: Failed to encode: %s", avifResultToString(res));
+        qCWarning(LOG_AVIFPLUGIN, "ERROR: Failed to encode: %s", avifResultToString(res));
     }
 
     return false;
@@ -987,38 +1177,33 @@ bool QAVIFHandler::jumpToNextImage()
         return false;
     }
 
-    avifResult decodeResult;
-
     if (m_decoder->imageIndex >= 0) {
         if (m_decoder->imageCount < 2) {
-            m_parseState = ParseAvifSuccess;
-            return true;
+            // single image, there is no next image
+            return false;
         }
 
-        if (m_decoder->imageIndex >= m_decoder->imageCount - 1) { // start from beginning
-            decodeResult = avifDecoderReset(m_decoder);
-            if (decodeResult != AVIF_RESULT_OK) {
-                qWarning("ERROR in avifDecoderReset: %s", avifResultToString(decodeResult));
-                m_parseState = ParseAvifError;
-                return false;
-            }
+        if (m_decoder->imageIndex >= m_decoder->imageCount - 1) {
+            // do not start from beginning when at the end already
+            return false;
         }
     }
 
-    decodeResult = avifDecoderNextImage(m_decoder);
+    avifResult decodeResult = avifDecoderNextImage(m_decoder);
 
     if (decodeResult != AVIF_RESULT_OK) {
-        qWarning("ERROR: Failed to decode Next image in sequence: %s", avifResultToString(decodeResult));
+        qCWarning(LOG_AVIFPLUGIN, "ERROR: Failed to decode Next image in sequence: %s", avifResultToString(decodeResult));
         m_parseState = ParseAvifError;
         return false;
     }
 
     if ((m_container_width != m_decoder->image->width) || (m_container_height != m_decoder->image->height)) {
-        qWarning("Decoded image sequence size (%dx%d) do not match first image size (%dx%d)!",
-                 m_decoder->image->width,
-                 m_decoder->image->height,
-                 m_container_width,
-                 m_container_height);
+        qCWarning(LOG_AVIFPLUGIN,
+                  "Decoded image sequence size (%dx%d) do not match first image size (%dx%d)!",
+                  m_decoder->image->width,
+                  m_decoder->image->height,
+                  m_container_width,
+                  m_container_height);
 
         m_parseState = ParseAvifError;
         return false;
@@ -1062,17 +1247,18 @@ bool QAVIFHandler::jumpToImage(int imageNumber)
     avifResult decodeResult = avifDecoderNthImage(m_decoder, imageNumber);
 
     if (decodeResult != AVIF_RESULT_OK) {
-        qWarning("ERROR: Failed to decode %d th Image in sequence: %s", imageNumber, avifResultToString(decodeResult));
+        qCWarning(LOG_AVIFPLUGIN, "ERROR: Failed to decode %d th Image in sequence: %s", imageNumber, avifResultToString(decodeResult));
         m_parseState = ParseAvifError;
         return false;
     }
 
     if ((m_container_width != m_decoder->image->width) || (m_container_height != m_decoder->image->height)) {
-        qWarning("Decoded image sequence size (%dx%d) do not match declared container size (%dx%d)!",
-                 m_decoder->image->width,
-                 m_decoder->image->height,
-                 m_container_width,
-                 m_container_height);
+        qCWarning(LOG_AVIFPLUGIN,
+                  "Decoded image sequence size (%dx%d) do not match declared container size (%dx%d)!",
+                  m_decoder->image->width,
+                  m_decoder->image->height,
+                  m_container_width,
+                  m_container_height);
 
         m_parseState = ParseAvifError;
         return false;
@@ -1114,11 +1300,9 @@ int QAVIFHandler::loopCount() const
         return 0;
     }
 
-#if AVIF_VERSION >= 1000000
     if (m_decoder->repetitionCount >= 0) {
         return m_decoder->repetitionCount;
     }
-#endif
     // Endless loop to work around https://github.com/AOMediaCodec/libavif/issues/347
     return -1;
 }

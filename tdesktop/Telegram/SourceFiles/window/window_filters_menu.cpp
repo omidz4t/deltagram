@@ -7,56 +7,73 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/window_filters_menu.h"
 
-#include "menu/menu_mark_as_read.h"
 #include "delta/account_backend.h"
 #include "delta/delta_bridge.h"
 #include "data/data_changes.h"
-#include <QImageReader>
-#include <QPainterPath>
-#include "mainwindow.h"
-#include "window/window_session_controller.h"
+#include "main/main_domain.h"
 #include "window/window_controller.h"
+#include "window/window_filters_favorite.h"
 #include "window/window_main_menu.h"
 #include "window/window_peer_menu.h"
-#include "window/window_filters_favorite.h"
-#include "main/main_session.h"
-#include "main/main_domain.h"
+#include "window/window_session_controller.h"
+#include "ui/image/image_prepare.h"
+#include "ui/painter.h"
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QStandardPaths>
+#include <QImageReader>
+#include <QPainterPath>
+
+#include "api/api_chat_filters.h"
+#include "apiwrap.h"
 #include "base/event_filter.h"
 #include "base/options.h"
-#include "core/application.h"
-#include "core/core_settings.h"
-#include "core/ui_integration.h"
-#include "data/data_session.h"
-#include "data/data_chat_filters.h"
-#include "data/data_user.h"
-#include "data/data_peer_values.h"
-#include "data/data_premium_limits.h"
-#include "data/data_unread_value.h"
-#include "dialogs/dialogs_loading_skeleton.h"
-#include "lang/lang_keys.h"
-#include "ui/filter_icons.h"
-#include "ui/unread_badge.h"
-#include "ui/wrap/vertical_layout.h"
-#include "ui/wrap/vertical_layout_reorder.h"
-#include "ui/wrap/slide_wrap.h"
-#include "ui/widgets/menu/menu_add_action_callback_factory.h"
-#include "ui/widgets/popup_menu.h"
-#include "ui/boxes/confirm_box.h"
-#include "ui/power_saving.h"
-#include "ui/screen_reader_mode.h"
-#include "ui/ui_utility.h"
 #include "boxes/filters/edit_filter_box.h"
 #include "boxes/choose_filter_box.h"
 #include "boxes/premium_limits_box.h"
+#include "core/application.h"
+#include "core/core_settings.h"
+#include "core/ui_integration.h"
+#include "data/data_chat_filters.h"
+#include "data/data_peer_values.h"
+#include "data/data_premium_limits.h"
+#include "data/data_session.h"
+#include "data/data_unread_value.h"
+#include "data/data_user.h"
+#include "dialogs/dialogs_loading_skeleton.h"
+#include "lang/lang_keys.h"
+#include "main/main_session.h"
+#include "mainwindow.h"
+#include "menu/menu_mark_as_read.h"
 #include "settings/sections/settings_folders.h"
 #include "storage/storage_media_prepare.h"
-#include "api/api_chat_filters.h"
-#include "apiwrap.h"
-#include "styles/style_widgets.h"
-#include "styles/style_window.h"
-#include "styles/style_menu_icons.h"
+#include "ui/boxes/confirm_box.h"
+#include "ui/layers/generic_box.h"
+#include "ui/unread_badge.h"
+#include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/menu/menu_add_action_callback_factory.h"
+#include "ui/widgets/popup_menu.h"
+#include "ui/wrap/slide_wrap.h"
+#include "ui/wrap/vertical_layout.h"
+#include "ui/wrap/vertical_layout_reorder.h"
+#include "ui/filter_icons.h"
+#include "ui/filter_title_icon.h"
+#include "ui/power_saving.h"
+#include "ui/screen_reader_mode.h"
+#include "ui/ui_utility.h"
+#include "window/window_controller.h"
+#include "window/window_filters_favorite.h"
+#include "window/window_main_menu.h"
+#include "window/window_peer_menu.h"
+#include "window/window_session_controller.h"
 
 #include <QtGui/QtEvents>
+
+#include "styles/style_layers.h"
+#include "styles/style_menu_icons.h"
+#include "styles/style_widgets.h"
+#include "styles/style_window.h"
 
 namespace Window {
 namespace {
@@ -78,71 +95,200 @@ base::options::toggle ProfilesSidebar({
 	},
 });
 
+constexpr auto kProfileAvatarSize = 46;
+constexpr auto kProfileItemHeight = 62;
+
+[[nodiscard]] QString ProfileOrderPath() {
+	const auto dir = cWorkingDir().isEmpty()
+		? QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
+		: (cWorkingDir() + u"tdata"_q);
+	return dir + u"/delta_profile_order.json"_q;
+}
+
+[[nodiscard]] std::vector<int> LoadProfileOrder() {
+	auto file = QFile(ProfileOrderPath());
+	if (!file.open(QIODevice::ReadOnly)) {
+		return {};
+	}
+	const auto doc = QJsonDocument::fromJson(file.readAll());
+	if (!doc.isArray()) {
+		return {};
+	}
+	auto result = std::vector<int>();
+	for (const auto &value : doc.array()) {
+		if (const auto id = value.toInt(); id > 0) {
+			result.push_back(id);
+		}
+	}
+	return result;
+}
+
+void SaveProfileOrder(const std::vector<int> &order) {
+	auto array = QJsonArray();
+	for (const auto id : order) {
+		array.append(id);
+	}
+	const auto path = ProfileOrderPath();
+	QDir().mkpath(QFileInfo(path).absolutePath());
+	auto file = QFile(path);
+	if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+		file.write(QJsonDocument(array).toJson(QJsonDocument::Compact));
+	}
+}
+
+[[nodiscard]] QImage PrepareProfileAvatarFromPath(const QString &path, int size) {
+	if (path.isEmpty() || size <= 0) {
+		return QImage();
+	}
+	const auto info = QFileInfo(path);
+	if (!info.exists()) {
+		return QImage();
+	}
+	const auto ratio = style::DevicePixelRatio();
+	const auto mtime = info.lastModified().toMSecsSinceEpoch();
+	struct Cached {
+		qint64 mtime = 0;
+		int size = 0;
+		int ratio = 0;
+		QImage image;
+	};
+	static QHash<QString, Cached> Cache;
+	if (const auto it = Cache.constFind(path);
+			it != Cache.cend()
+			&& it->mtime == mtime
+			&& it->size == size
+			&& it->ratio == ratio) {
+		return it->image;
+	}
+	auto reader = QImageReader(path);
+	reader.setAutoTransform(true);
+	const auto source = reader.read();
+	if (source.isNull()) {
+		return QImage();
+	}
+	const auto side = std::min(source.width(), source.height());
+	const auto cropped = source.copy(
+		(source.width() - side) / 2,
+		(source.height() - side) / 2,
+		side,
+		side);
+	const auto target = size * ratio;
+	auto scaled = cropped.scaled(
+		target,
+		target,
+		Qt::IgnoreAspectRatio,
+		Qt::SmoothTransformation);
+	scaled = Images::Circle(std::move(scaled));
+	scaled.setDevicePixelRatio(ratio);
+	Cache.insert(path, Cached{ mtime, size, ratio, scaled });
+	return scaled;
+}
+
 class ProfileShortcut final : public Ui::RippleButton {
 public:
-	ProfileShortcut(QWidget *parent, QString name, QImage image, QColor color, bool active, int accountId)
+	ProfileShortcut(QWidget *parent, QString name, QString label, QString imagePath, QColor color, bool active, int accountId)
 	: Ui::RippleButton(parent, st::windowFiltersButton.ripple)
+	, _accountId(accountId)
 	, _name(std::move(name))
-	, _image(std::move(image))
+	, _label(std::move(label).trimmed())
+	, _avatar(PrepareProfileAvatarFromPath(imagePath, kProfileAvatarSize))
 	, _color(color.isValid() ? color : QColor(90, 143, 199))
 	, _active(active)
 	, _unreadBadge(this) {
-		setAccessibleName(_name);
-		setToolTip(_name);
+		refreshTooltip();
 		setFocusPolicy(Qt::StrongFocus);
 		_unreadBadge.setAttribute(Qt::WA_TransparentForMouseEvents);
+		_unreadBadge.raise();
 		Delta::ProfileUnreadCountValue(accountId) | rpl::on_next([=](int count) {
 			_unreadCount = count;
-			_unreadBadge.setText(count ? Lang::FormatCountToShort(count).string : QString(), true);
-			_unreadBadge.setVisible(count > 0);
-			setAccessibleName(accessibilityName());
-			setToolTip(accessibilityName());
+			refreshBadge();
 		}, lifetime());
+		Delta::LoadProfileConfig(accountId, u"is_muted"_q, crl::guard(this, [=](QString val, QString) {
+			_muted = (val == u"1"_q);
+			refreshBadge();
+		}));
 		rpl::combine(sizeValue(), _unreadBadge.sizeValue()) | rpl::on_next([=] {
-			_unreadBadge.moveToRight(st::deltaProfileSidebarBadgeRight, st::deltaProfileSidebarBadgeTop);
+			_unreadBadge.moveToRight(6, 4);
 		}, lifetime());
 	}
-	int resizeGetHeight(int) override { return 76; }
+	[[nodiscard]] int accountId() const { return _accountId; }
+	[[nodiscard]] bool muted() const { return _muted; }
+	[[nodiscard]] QString label() const { return _label; }
+	void setMuted(bool muted) {
+		if (_muted != muted) {
+			_muted = muted;
+			refreshBadge();
+		}
+	}
+	void setLabel(QString label) {
+		_label = label.trimmed();
+		refreshTooltip();
+	}
+	void setContextMenuCallback(Fn<void(QPoint)> callback) {
+		_contextMenu = std::move(callback);
+	}
+	int resizeGetHeight(int) override { return kProfileItemHeight; }
 	QString accessibilityName() override {
-		return _unreadCount ? u"%1, %2 unread messages"_q.arg(_name).arg(_unreadCount) : _name;
+		const auto title = _label.isEmpty()
+			? _name
+			: u"%1 (%2)"_q.arg(_name, _label);
+		return _unreadCount ? u"%1, %2 unread messages"_q.arg(title).arg(_unreadCount) : title;
 	}
 private:
+	void refreshTooltip() {
+		const auto text = accessibilityName();
+		setAccessibleName(text);
+		setToolTip(text);
+	}
+	void refreshBadge() {
+		_unreadBadge.setText(
+			_unreadCount ? Lang::FormatCountToShort(_unreadCount).string : QString(),
+			!_muted);
+		_unreadBadge.setVisible(_unreadCount > 0);
+		_unreadBadge.raise();
+		refreshTooltip();
+	}
+	void contextMenuEvent(QContextMenuEvent *e) override {
+		if (_contextMenu) {
+			_contextMenu(e->globalPos());
+			e->accept();
+			return;
+		}
+		Ui::RippleButton::contextMenuEvent(e);
+	}
 	void paintEvent(QPaintEvent*) override {
 		auto p = QPainter(this);
-		p.setRenderHint(QPainter::Antialiasing);
-		p.setRenderHint(QPainter::SmoothPixmapTransform);
 		if (_active) {
 			p.fillRect(rect(), st::windowFiltersButton.textBgActive);
-			p.fillRect(0, 8, 3, height() - 16, _color);
 		}
 		paintRipple(p, 0, 0);
-		const auto avatar = QRect((width() - 36) / 2, 8, 36, 36);
-		p.setPen(Qt::NoPen);
-		p.setBrush(_color);
-		p.drawEllipse(avatar);
-		if (!_image.isNull()) {
-			p.save();
-			auto clip = QPainterPath();
-			clip.addEllipse(avatar);
-			p.setClipPath(clip);
-			const auto side = std::min(_image.width(), _image.height());
-			p.drawImage(avatar, _image, QRect((_image.width() - side) / 2,
-				(_image.height() - side) / 2, side, side));
-			p.restore();
+		auto hq = PainterHighQualityEnabler(p);
+		const auto avatar = QRect(
+			(width() - kProfileAvatarSize) / 2,
+			(height() - kProfileAvatarSize) / 2,
+			kProfileAvatarSize,
+			kProfileAvatarSize);
+		if (!_avatar.isNull()) {
+			p.drawImage(avatar.topLeft(), _avatar);
 		} else {
+			p.setPen(Qt::NoPen);
+			p.setBrush(_color);
+			p.drawEllipse(avatar);
 			p.setPen(Qt::white);
+			p.setFont(st::semiboldFont);
 			p.drawText(avatar, Qt::AlignCenter, _name.left(1).toUpper());
 		}
-		p.setPen(_active ? st::windowFiltersButton.textFgActive : st::windowFiltersButton.textFg);
-		p.drawText(QRect(4, 48, width() - 8, 22), Qt::AlignCenter,
-			p.fontMetrics().elidedText(_name, Qt::ElideRight, width() - 8));
 	}
+	int _accountId = 0;
 	QString _name;
-	QImage _image;
+	QString _label;
+	QImage _avatar;
 	QColor _color;
 	bool _active = false;
+	bool _muted = false;
 	int _unreadCount = 0;
 	Ui::UnreadBadge _unreadBadge;
+	Fn<void(QPoint)> _contextMenu;
 };
 
 // The folder tabs container, exposed as a list to screen readers.
@@ -467,28 +613,49 @@ void FiltersMenu::refreshProfiles() {
 		if (revision != _profilesRevision) {
 			return;
 		}
+		_profileReorder = nullptr;
 		delete _profileList;
 		_profileList = _container->add(object_ptr<Ui::VerticalLayout>(_container));
+		auto configuredAccounts = std::vector<QJsonObject>();
 		for (const auto &value : accounts) {
 			const auto account = value.toObject();
+			if (account.value(u"kind"_q).toString() == u"Configured"_q) {
+				configuredAccounts.push_back(account);
+			}
+		}
+		if (const auto savedOrder = LoadProfileOrder(); !savedOrder.empty()) {
+			auto ordered = std::vector<QJsonObject>();
+			ordered.reserve(configuredAccounts.size());
+			for (const auto savedId : savedOrder) {
+				const auto it = ranges::find_if(
+					configuredAccounts,
+					[&](const QJsonObject &a) {
+						return a.value(u"id"_q).toInt() == savedId;
+					});
+				if (it != end(configuredAccounts)) {
+					ordered.push_back(std::move(*it));
+					configuredAccounts.erase(it);
+				}
+			}
+			for (auto &rest : configuredAccounts) {
+				ordered.push_back(std::move(rest));
+			}
+			configuredAccounts = std::move(ordered);
+		}
+		for (const auto &account : configuredAccounts) {
 			const auto id = account.value(u"id"_q).toInt();
 			const auto selected = account.value(u"selected"_q).toBool();
-			const auto configured = account.value(u"kind"_q).toString() == u"Configured"_q;
-			if (!configured) {
-				continue;
-			}
 			auto name = account.value(u"displayName"_q).toString().trimmed();
 			if (name.isEmpty()) {
 				name = u"Profile"_q;
 			}
 			const auto path = account.value(u"profileImage"_q).toString();
-			auto reader = QImageReader(path);
-			reader.setAutoTransform(true);
+			const auto tag = account.value(u"privateTag"_q).toString();
 			const auto button = _profileList->add(object_ptr<ProfileShortcut>(
-				_profileList, name, path.isEmpty() ? QImage() : reader.read(),
+				_profileList, name, tag, path,
 				QColor(account.value(u"color"_q).toString()), selected, id));
 			button->setClickedCallback([=] {
-				if (!selected) {
+				if (!_reordering && !selected) {
 					Delta::SwitchProfile(id, crl::guard(&_outer, [=](QString error) {
 						if (!error.isEmpty()) {
 							_session->show(Ui::MakeInformBox(error));
@@ -497,7 +664,48 @@ void FiltersMenu::refreshProfiles() {
 					}));
 				}
 			});
+			button->setContextMenuCallback([=](QPoint globalPos) {
+				const auto isFirst = _profileList
+					&& (_profileList->count() > 0)
+					&& (_profileList->widgetAt(0).get() == button);
+				showProfileMenu(
+					globalPos,
+					id,
+					name,
+					selected,
+					isFirst,
+					button->muted(),
+					button->label());
+			});
 		}
+		_profileReorder = std::make_unique<Ui::VerticalLayoutReorder>(
+			_profileList,
+			&_scroll);
+		_profileReorder->updates(
+		) | rpl::on_next([=](Ui::VerticalLayoutReorder::Single data) {
+			using State = Ui::VerticalLayoutReorder::State;
+			if (data.state == State::Started) {
+				++_reordering;
+			} else {
+				Ui::PostponeCall(&_outer, [=] {
+					--_reordering;
+				});
+				if (data.state == State::Applied && _profileList) {
+					auto order = std::vector<int>();
+					const auto count = _profileList->count();
+					order.reserve(count);
+					for (auto i = 0; i != count; ++i) {
+						const auto item = static_cast<ProfileShortcut*>(
+							_profileList->widgetAt(i).get());
+						order.push_back(item->accountId());
+					}
+					SaveProfileOrder(order);
+					Delta::SetProfilesOrder(order);
+				}
+			}
+		}, _profileList->lifetime());
+		_profileReorder->start();
+		_container->resizeToWidth(st::windowFiltersWidth);
 	}));
 }
 
@@ -538,17 +746,32 @@ void FiltersMenu::refresh() {
 
 	auto now = base::flat_map<int, base::unique_qptr<Ui::SideBarButton>>();
 	const auto &currentFilter = _session->activeChatsFilterCurrent();
+	using Mode = Ui::ChatsFiltersTabsMode;
+	const auto withIcons = (tabsMode() != Mode::TextOnly);
+	_titleIconsLifetime.destroy();
 	for (const auto &filter : filters->list()) {
 		const auto nextIsLocked = (now.size() >= premiumFrom);
 		if (nextIsLocked && (currentFilter == filter.id())) {
 			_session->setActiveChatsFilter(FilterId(0));
 		}
+		const auto title = filter.title();
+		const auto titleIcon = (withIcons && filter.id())
+			? Ui::ResolveFilterTitleIcon(
+				&_session->session(),
+				filter,
+				title,
+				&_outer,
+				_titleIconsLifetime,
+				[=] { refresh(); })
+			: Ui::FilterTitleIcon();
 		auto button = prepareButton(
 			_list,
 			filter.id(),
-			filter.title(),
+			title,
 			Ui::ComputeFilterIcon(filter),
-			nextIsLocked);
+			nextIsLocked,
+			false,
+			&titleIcon);
 		now.emplace(filter.id(), std::move(button));
 	}
 	_filters = std::move(now);
@@ -696,23 +919,14 @@ const style::SideBarButton &FiltersMenu::buttonStyle() const {
 	return st::windowFiltersButton;
 }
 
-base::unique_qptr<Ui::SideBarButton> FiltersMenu::prepareAll() {
-	return prepareButton(
-		_container,
-		0,
-		{},
-		Ui::FilterIcon::All,
-		false,
-		true);
-}
-
 base::unique_qptr<Ui::SideBarButton> FiltersMenu::prepareButton(
 		not_null<Ui::VerticalLayout*> container,
 		FilterId id,
 		Data::ChatFilterTitle title,
 		Ui::FilterIcon icon,
 		bool locked,
-		bool toBeginning) {
+		bool toBeginning,
+		const Ui::FilterTitleIcon *titleIcon) {
 	const auto isStatic = title.isStatic;
 	const auto paused = [=] {
 		return On(PowerSaving::kEmojiChat)
@@ -727,7 +941,11 @@ base::unique_qptr<Ui::SideBarButton> FiltersMenu::prepareButton(
 	const auto mode = tabsMode();
 	auto prepared = object_ptr<Ui::SideBarButton>(
 		container,
-		id ? title.text : TextWithEntities{ tr::lng_filters_all(tr::now) },
+		!id
+			? tr::marked(tr::lng_filters_all(tr::now))
+			: titleIcon
+			? Ui::FilterTitleWithoutIcon(title.text, *titleIcon)
+			: title.text,
 		buttonStyle(),
 		Core::TextContext({
 			.session = &_session->session(),
@@ -750,6 +968,14 @@ base::unique_qptr<Ui::SideBarButton> FiltersMenu::prepareButton(
 		? icon
 		: Ui::FilterIcon::All);
 	raw->setIconOverride(icons.normal, icons.active);
+	if (titleIcon && titleIcon->document) {
+		raw->setIconPainter(
+			Ui::MakeFilterEmojiIcon(
+				raw,
+				*titleIcon,
+				isStatic,
+				paused));
+	}
 	if (id >= 0) {
 		if (locked) {
 			// Surface a locked folder's premium-gated status and what pressing
@@ -936,21 +1162,197 @@ void FiltersMenu::showMenu(QPoint position, FilterId id) {
 			.isAttention = true,
 		});
 	} else {
+		addAction(
+			tr::lng_filters_setup_menu(tr::now),
+			crl::guard(&_outer, [=] { openFiltersSettings(); }),
+			&st::menuIconEdit);
+
 		MarkAsReadMenu::AddChatListAction(
 			_session,
 			MarkAsReadMenu::ChatListKind::AllChats,
 			[=] { return _session->session().data().chatsList(); },
 			addAction);
-
-		addAction(
-			tr::lng_filters_setup_menu(tr::now),
-			crl::guard(&_outer, [=] { openFiltersSettings(); }),
-			&st::menuIconEdit);
 	}
 	if (_popupMenu->empty()) {
 		_popupMenu = nullptr;
 		return;
 	}
+	_popupMenu->popup(position);
+}
+
+void FiltersMenu::showProfileMenu(
+		QPoint position,
+		int accountId,
+		QString name,
+		bool selected,
+		bool isFirst,
+		bool muted,
+		QString label) {
+	if (_popupMenu) {
+		_popupMenu = nullptr;
+		return;
+	}
+	_popupMenu = base::make_unique_q<Ui::PopupMenu>(
+		&_outer,
+		st::popupMenuWithIcons);
+	const auto addAction = Ui::Menu::CreateAddActionCallback(_popupMenu);
+
+	const auto findButton = [=]() -> ProfileShortcut* {
+		if (!_profileList) {
+			return nullptr;
+		}
+		for (auto i = 0; i != _profileList->count(); ++i) {
+			const auto item = static_cast<ProfileShortcut*>(
+				_profileList->widgetAt(i).get());
+			if (item->accountId() == accountId) {
+				return item;
+			}
+		}
+		return nullptr;
+	};
+
+	addAction(
+		muted ? u"Unmute Notifications"_q : u"Mute Notifications"_q,
+		crl::guard(&_outer, [=] {
+			const auto nextMuted = !muted;
+			Delta::SaveProfileConfig(
+				accountId,
+				u"is_muted"_q,
+				nextMuted ? u"1"_q : u"0"_q,
+				crl::guard(&_outer, [=](QString error) {
+					if (!error.isEmpty()) {
+						_session->show(Ui::MakeInformBox(error));
+					} else if (const auto btn = findButton()) {
+						btn->setMuted(nextMuted);
+					}
+				}));
+		}),
+		muted ? &st::menuIconUnmute : &st::menuIconMute);
+
+	addAction(
+		u"Mark All as Read"_q,
+		crl::guard(&_outer, [=] {
+			Delta::MarkProfileAllRead(
+				accountId,
+				crl::guard(&_outer, [=](QString error) {
+					if (!error.isEmpty()) {
+						_session->show(Ui::MakeInformBox(error));
+					}
+				}));
+		}),
+		&st::menuIconMarkRead);
+
+	if (!isFirst) {
+		addAction(
+			u"Move to Top"_q,
+			crl::guard(&_outer, [=] {
+				auto order = std::vector<int>{ accountId };
+				if (_profileList) {
+					for (auto i = 0; i != _profileList->count(); ++i) {
+						const auto other = static_cast<ProfileShortcut*>(
+							_profileList->widgetAt(i).get())->accountId();
+						if (other != accountId) {
+							order.push_back(other);
+						}
+					}
+				}
+				SaveProfileOrder(order);
+				Delta::MoveProfileToTop(
+					accountId,
+					crl::guard(&_outer, [=](QString error) {
+						if (!error.isEmpty()) {
+							_session->show(Ui::MakeInformBox(error));
+						}
+						refreshProfiles();
+					}));
+			}),
+			&st::menuIconPin);
+	}
+
+	addAction({ .isSeparator = true });
+
+	addAction(
+		u"Settings"_q,
+		crl::guard(&_outer, [=] {
+			if (selected) {
+				_session->showSettings();
+			} else {
+				Delta::SwitchProfile(
+					accountId,
+					crl::guard(&_outer, [=](QString error) {
+						if (!error.isEmpty()) {
+							_session->show(Ui::MakeInformBox(error));
+						} else {
+							refreshProfiles();
+							_session->showSettings();
+						}
+					}));
+			}
+		}),
+		&st::menuIconSettings);
+
+	addAction(
+		u"Profile Label"_q,
+		crl::guard(&_outer, [=] {
+			_session->show(Box([=](not_null<Ui::GenericBox*> box) {
+				box->setTitle(rpl::single(u"Profile Label"_q));
+				const auto field = box->addRow(
+					object_ptr<Ui::InputField>(
+						box,
+						st::defaultInputField,
+						rpl::single(u"Label (e.g. Work, Personal)"_q),
+						label));
+				box->setFocusCallback([=] {
+					field->setFocusFast();
+				});
+				const auto save = [=] {
+					const auto nextLabel = field->getLastText().trimmed();
+					box->closeBox();
+					Delta::SaveProfileConfig(
+						accountId,
+						u"private_tag"_q,
+						nextLabel,
+						crl::guard(&_outer, [=](QString error) {
+							if (!error.isEmpty()) {
+								_session->show(Ui::MakeInformBox(error));
+							} else if (const auto btn = findButton()) {
+								btn->setLabel(nextLabel);
+							}
+						}));
+				};
+				field->submits() | rpl::on_next(save, field->lifetime());
+				box->addButton(tr::lng_settings_save(), save);
+				box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+			}));
+		}),
+		&st::menuIconEdit);
+
+	addAction({ .isSeparator = true });
+
+	addAction({
+		.text = u"Delete Profile"_q,
+		.handler = crl::guard(&_outer, [=] {
+			_session->show(Ui::MakeConfirmBox({
+				.text = u"Delete profile %1?"_q.arg(name),
+				.confirmed = crl::guard(&_outer, [=](Fn<void()> close) {
+					close();
+					Delta::RemoveProfile(
+						accountId,
+						crl::guard(&_outer, [=](QString error) {
+							if (!error.isEmpty()) {
+								_session->show(Ui::MakeInformBox(error));
+							}
+							refreshProfiles();
+						}));
+				}),
+				.confirmText = tr::lng_box_delete(),
+				.confirmStyle = &st::attentionBoxButton,
+			}));
+		}),
+		.icon = &st::menuIconDeleteAttention,
+		.isAttention = true,
+	});
+
 	_popupMenu->popup(position);
 }
 

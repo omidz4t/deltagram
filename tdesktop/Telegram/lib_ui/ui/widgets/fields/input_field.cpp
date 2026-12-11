@@ -39,6 +39,7 @@
 #include <QtGui/QRawFont>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QCommonStyle>
+#include <QtWidgets/QMenu>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QTextEdit>
 
@@ -59,8 +60,16 @@ constexpr auto kQuoteFormatId = QTextFormat::UserProperty + 8;
 constexpr auto kQuoteId = QTextFormat::UserProperty + 9;
 constexpr auto kPreLanguage = QTextFormat::UserProperty + 10;
 constexpr auto kMisspelledProperty = QTextFormat::UserProperty + 11;
+constexpr auto kStandardEmojiUrl = QTextFormat::UserProperty + 12;
+constexpr auto kStandardEmojiWidth = QTextFormat::UserProperty + 13;
+constexpr auto kStandardEmojiHeight = QTextFormat::UserProperty + 14;
 constexpr auto kCollapsedQuoteFormat = QTextFormat::UserObject + 1;
 constexpr auto kCustomEmojiFormat = QTextFormat::UserObject + 2;
+constexpr auto kStandardEmojiFormat = QTextFormat::UserObject + 3;
+
+[[nodiscard]] bool IsStandardEmojiFormat(const QTextFormat &format) {
+	return format.objectType() == kStandardEmojiFormat;
+}
 
 constexpr auto kObjectReplacementCh = QChar(QChar::ObjectReplacementCharacter);
 const auto kObjectReplacement = QString::fromRawData(
@@ -83,6 +92,80 @@ const auto kHardLine = QChar::ParagraphSeparator;
 // QTextCharFormat with the same properties, including kCustomEmojiText.
 auto GlobalCustomEmojiCounter = 0;
 
+class EmojiImageObject final : public QObject, public QTextObjectInterface {
+public:
+	EmojiImageObject(
+		QObject *parent,
+		QTextEdit *edit,
+		const style::InputField &st)
+	: QObject(parent)
+	, _edit(edit)
+	, _st(st) {
+	}
+
+	void *qt_metacast(const char *iid) override {
+		if (QLatin1String(iid) == qobject_interface_iid<QTextObjectInterface*>()) {
+			return static_cast<QTextObjectInterface*>(this);
+		}
+		return QObject::qt_metacast(iid);
+	}
+
+	QSizeF intrinsicSize(
+			QTextDocument *doc,
+			int posInDocument,
+			const QTextFormat &format) override {
+		const auto width = format.property(kStandardEmojiWidth).toDouble();
+		const auto height = format.property(kStandardEmojiHeight).toDouble();
+		const auto descent = std::max(
+			_st.style.font->height - _st.style.font->ascent,
+			0);
+		return QSizeF(
+			width,
+			std::max(1.0, height - descent));
+	}
+
+	void drawObject(
+			QPainter *painter,
+			const QRectF &rect,
+			QTextDocument *doc,
+			int posInDocument,
+			const QTextFormat &format) override {
+		const auto url = format.property(kStandardEmojiUrl).toString();
+		const auto resource = doc->resource(
+			QTextDocument::ImageResource,
+			QUrl(url));
+		const auto pixmap = resource.value<QPixmap>();
+		if (pixmap.isNull()) {
+			return;
+		}
+		const auto dpr = pixmap.devicePixelRatio();
+		const auto logicalHeight = pixmap.height() / dpr;
+		const auto descent = std::max(
+			_st.style.font->height - _st.style.font->ascent,
+			0);
+		const auto x = rect.x();
+		const auto y = rect.bottom() + descent - logicalHeight;
+		painter->drawPixmap(QPointF(x, y), pixmap);
+		if (_edit && descent > 0) {
+			const auto cursor = _edit->textCursor();
+			if (cursor.hasSelection()
+				&& posInDocument >= cursor.selectionStart()
+				&& posInDocument < cursor.selectionEnd()) {
+				auto tint = _edit->palette().color(QPalette::Highlight);
+				tint.setAlpha(128);
+				painter->fillRect(
+					QRectF(rect.left(), rect.bottom(), rect.width(), descent),
+					tint);
+			}
+		}
+	}
+
+private:
+	QPointer<QTextEdit> _edit;
+	const style::InputField &_st;
+
+};
+
 class InputDocument : public QTextDocument {
 public:
 	InputDocument(QObject *parent, const style::InputField &st);
@@ -100,6 +183,9 @@ private:
 InputDocument::InputDocument(QObject *parent, const style::InputField &st)
 : QTextDocument(parent)
 , _st(st) {
+	documentLayout()->registerHandler(
+		kStandardEmojiFormat,
+		new EmojiImageObject(this, qobject_cast<QTextEdit*>(parent), _st));
 	Emoji::Updated(
 	) | rpl::on_next([=] {
 		_emojiCache.clear();
@@ -1035,19 +1121,20 @@ QString AccumulateText(Iterator begin, Iterator end) {
 	return result;
 }
 
-QTextImageFormat PrepareEmojiFormat(EmojiPtr emoji, int emojiHeight) {
+QTextCharFormat PrepareEmojiFormat(EmojiPtr emoji, int emojiHeight) {
 	const auto factor = style::DevicePixelRatio();
 	const auto size = std::max(emojiHeight * factor, Emoji::GetSizeNormal());
 	const auto width = Emoji::GetSizeNormal() + st::emojiPadding * factor * 2;
-	auto result = QTextImageFormat();
-	result.setWidth(width / factor);
-	result.setHeight(size / factor);
-	result.setName(emoji->toUrl());
+	auto result = QTextCharFormat();
+	result.setObjectType(kStandardEmojiFormat);
+	result.setProperty(kStandardEmojiWidth, double(width) / factor);
+	result.setProperty(kStandardEmojiHeight, double(size) / factor);
+	result.setProperty(kStandardEmojiUrl, emoji->toUrl());
 	result.setVerticalAlignment(QTextCharFormat::AlignTop);
 	return result;
 }
 
-QTextImageFormat PrepareEmojiFormat(EmojiPtr emoji, style::font font) {
+QTextCharFormat PrepareEmojiFormat(EmojiPtr emoji, style::font font) {
 	return PrepareEmojiFormat(emoji, font->height);
 }
 
@@ -1528,6 +1615,71 @@ bool WasInsertTillTheEndOfTag(
 	return true;
 }
 
+struct FragmentState {
+	not_null<const QTextDocument*> document;
+	QTextBlock block;
+	QTextBlock::iterator i;
+};
+
+[[nodiscard]] FragmentState FragmentStateAt(
+		not_null<const QTextDocument*> document,
+		int position) {
+	auto state = FragmentState{ document, document->findBlock(position) };
+	if (state.block != document->end()) {
+		state.i = state.block.begin();
+	}
+	return state;
+}
+
+bool SkipInvalidFragments(FragmentState &state) {
+	const auto document = state.document;
+	if (state.block == document->end()) {
+		return false;
+	}
+	while (state.i.atEnd()) {
+		state.block = state.block.next();
+		if (state.block == document->end()) {
+			return false;
+		}
+		state.i = state.block.begin();
+	}
+	return true;
+}
+
+void MoveToNextFragment(FragmentState &state) {
+	const auto document = state.document;
+	Expects(state.block != document->end());
+	Expects(!state.i.atEnd());
+
+	++state.i;
+}
+
+bool MoveToPreviousFragment(FragmentState &state) {
+	const auto document = state.document;
+	Expects(state.block != document->end());
+	Expects(!state.i.atEnd());
+
+	while (state.i == state.block.begin()) {
+		if (state.block == document->begin()) {
+			state.block = document->end();
+			return false;
+		}
+		state.block = state.block.previous();
+		state.i = state.block.end();
+	}
+	--state.i;
+	return true;
+}
+
+[[nodiscard]] int FragmentStart(const FragmentState &state) {
+	return state.i.fragment().position();
+}
+
+[[nodiscard]] int FragmentEnd(const FragmentState &state) {
+	const auto fragment = state.i.fragment();
+	return fragment.position() + fragment.length();
+}
+
 struct FormattingAction {
 	enum class Type {
 		Invalid,
@@ -1890,7 +2042,7 @@ InputField::InputField(
 	nullptr,
 	nullptr,
 	Qt::WidgetShortcut) {
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 	_systemTextReplaces = std::make_unique<SystemTextReplaces>();
 #endif
 	_inner->setDocument(CreateChild<InputDocument>(_inner.get(), _st));
@@ -2156,12 +2308,25 @@ bool InputField::viewportEventInner(QEvent *e) {
 	return _inner->QTextEdit::viewportEvent(e);
 }
 
-void InputField::updatePalette() {
+void InputField::applyPaletteColors(bool onlyIfChanged) {
+	const auto text = _st.textFg->c;
+	const auto highlight = st::msgInBgSelected->c;
+	const auto highlighted = st::historyTextInFgSelected->c;
 	auto p = _inner->palette();
-	p.setColor(QPalette::Text, _st.textFg->c);
-	p.setColor(QPalette::Highlight, st::msgInBgSelected->c);
-	p.setColor(QPalette::HighlightedText, st::historyTextInFgSelected->c);
+	if (onlyIfChanged
+		&& p.color(QPalette::Text) == text
+		&& p.color(QPalette::Highlight) == highlight
+		&& p.color(QPalette::HighlightedText) == highlighted) {
+		return;
+	}
+	p.setColor(QPalette::Text, text);
+	p.setColor(QPalette::Highlight, highlight);
+	p.setColor(QPalette::HighlightedText, highlighted);
 	_inner->setPalette(p);
+}
+
+void InputField::updatePalette() {
+	applyPaletteColors(false);
 
 	_defaultCharFormat.merge(PrepareTagFormat(
 		_st,
@@ -2197,6 +2362,7 @@ void InputField::updatePalette() {
 					kTagProperty,
 					updatedFormat.property(kTagProperty));
 				if (format.isImageFormat()
+					|| IsStandardEmojiFormat(format)
 					|| format.objectType() == kCustomEmojiFormat) {
 					format.setVerticalAlignment(QTextCharFormat::AlignTop);
 				}
@@ -2328,6 +2494,7 @@ void InputField::customEmojiRepaint() {
 }
 
 void InputField::paintEventInner(QPaintEvent *e) {
+	applyPaletteColors(true);
 	_customEmojiRepaintScheduled = false;
 	paintQuotes(e);
 	_inner->QTextEdit::paintEvent(e);
@@ -2754,7 +2921,7 @@ void InputField::insertTag(const QString &text, QString tagId) {
 		}
 
 		const auto format = fragment.charFormat();
-		if (format.isImageFormat()) {
+		if (format.isImageFormat() || IsStandardEmojiFormat(format)) {
 			continue;
 		}
 
@@ -2929,9 +3096,10 @@ void InputField::paintEvent(QPaintEvent *e) {
 		p.setClipRect(r);
 
 		auto placeholderTop = anim::interpolate(0, _st.placeholderShift, placeholderShiftDegree);
+		auto placeholderLeft = anim::interpolate(0, _st.placeholderShiftLeft, placeholderShiftDegree);
 
 		QRect r(rect().marginsRemoved(margins));
-		r.moveTop(r.top() + placeholderTop);
+		r.translate(placeholderLeft, placeholderTop);
 		if (style::RightToLeft()) r.moveLeft(width() - r.left() - r.width());
 
 		auto placeholderScale = 1. - (1. - _st.placeholderScale) * placeholderShiftDegree;
@@ -3395,7 +3563,12 @@ QString InputField::getTextPart(
 			}
 
 			const auto emojiText = [&] {
-				if (format.isImageFormat()) {
+				if (IsStandardEmojiFormat(format)) {
+					const auto imageName = format.property(kStandardEmojiUrl).toString();
+					if (const auto emoji = Emoji::FromUrl(imageName)) {
+						return emoji->text();
+					}
+				} else if (format.isImageFormat()) {
 					const auto imageName = format.toImageFormat().name();
 					if (const auto emoji = Emoji::FromUrl(imageName)) {
 						return emoji->text();
@@ -3538,7 +3711,10 @@ void InputField::performUndoRedo(bool redo) {
 	checkContentHeight();
 }
 
-void InputField::processFormatting(int insertPosition, int insertEnd) {
+void InputField::processFormatting(
+		int insertPosition,
+		int insertEnd,
+		bool exact) {
 	// First tag handling (the one we inserted text to).
 	bool startTagFound = false;
 	bool breakTagOnNotLetter = false;
@@ -3558,6 +3734,7 @@ void InputField::processFormatting(int insertPosition, int insertEnd) {
 		_insertedTagsReplace,
 		_instantViewEditorTagsEnabled,
 		insertedTagsProcessor);
+	const auto decodePairs = exact && (breakTagOnNotLetterTill == insertEnd);
 	using ActionType = FormattingAction::Type;
 	while (true) {
 		FormattingAction action;
@@ -3721,13 +3898,18 @@ void InputField::processFormatting(int insertPosition, int insertEnd) {
 							action.intervalStart = fragmentPosition + (ch - textStart);
 							action.intervalEnd = action.intervalStart + emojiLength;
 						}
-						if (emojiLength > 1) {
-							_emojiSurrogateAmount += emojiLength - 1;
-						}
 						break;
 					}
 
-					if (breakTagOnNotLetter && !ch->isLetterOrNumber()) {
+					const auto surrogatePair = (ch + 1 < textEnd)
+						&& ch->isHighSurrogate()
+						&& (ch + 1)->isLowSurrogate();
+					const auto insertedPair = surrogatePair
+						&& (fragmentPosition + (ch - textStart) + 1 < insertEnd);
+					if (breakTagOnNotLetter
+						&& !QChar::isLetterOrNumber((decodePairs && insertedPair)
+							? QChar::surrogateToUcs4(*ch, *(ch + 1))
+							: ch->unicode())) {
 						// Remove tag name till the end if no current action is prepared.
 						if (action.type != ActionType::Invalid) {
 							break;
@@ -3740,7 +3922,7 @@ void InputField::processFormatting(int insertPosition, int insertEnd) {
 							break;
 						}
 					}
-					if (ch + 1 < textEnd && ch->isHighSurrogate() && (ch + 1)->isLowSurrogate()) {
+					if (surrogatePair) {
 						++ch;
 					}
 				}
@@ -3936,6 +4118,8 @@ void InputField::documentContentsChanged(
 	if (_correcting) {
 		return;
 	}
+	const auto rawPosition = position;
+	const auto rawInserted = charsRemoved ? 0 : charsAdded;
 	// In case of input method events Qt emits
 	// document content change signals for a whole
 	// text block where the even took place.
@@ -3974,18 +4158,26 @@ void InputField::documentContentsChanged(
 		? _realCharsAdded
 		: charsAdded;
 
+	auto publish = true;
 	if (!_performingUndoRedo) {
+		const auto uncorrected = document->toRawText();
 		_correcting = true;
 		QTextCursor(document).joinPreviousEditBlock();
 
+		const auto countBefore = document->characterCount();
 		chopByMaxLength(insertPosition, insertLength);
+		const auto chopped = countBefore - document->characterCount();
 		const auto inserted = (_maxLength > 0)
 			? (std::max(
 				std::min(insertPosition + insertLength, _maxLength),
 				insertPosition) - insertPosition)
 			: insertLength;
+		const auto exact = (rawInserted > 0) && (insertLength == rawInserted)
+			&& (insertPosition == rawPosition)
+			&& (rawInserted <= countBefore - 1 - rawPosition)
+			&& (inserted == std::max(rawInserted - chopped, 0));
 		const auto pageSize = document->pageSize();
-		processFormatting(insertPosition, insertPosition + inserted);
+		processFormatting(insertPosition, insertPosition + inserted, exact);
 		if (document->pageSize() != pageSize) {
 			document->setPageSize(pageSize);
 		}
@@ -3995,6 +4187,12 @@ void InputField::documentContentsChanged(
 		updateRootFrameFormat();
 		_correcting = false;
 		QTextCursor(document).endEditBlock();
+		publish = ContentsChange::Compose(
+			uncorrected,
+			document->toRawText(),
+			position,
+			charsRemoved,
+			charsAdded);
 	}
 
 	if (_formattingCursorUpdate) {
@@ -4003,9 +4201,9 @@ void InputField::documentContentsChanged(
 	}
 
 	handleContentsChanged();
-	const auto added = charsAdded - _emojiSurrogateAmount;
-	_documentContentsChanges.fire({ position, charsRemoved, added });
-	_emojiSurrogateAmount = 0;
+	if (publish) {
+		_documentContentsChanges.fire({ position, charsRemoved, charsAdded });
+	}
 }
 
 void InputField::updateRootFrameFormat() {
@@ -4268,6 +4466,8 @@ void InputField::setTextWithTags(
 	_insertedTagsAreFromMime = false;
 	_realInsertPosition = 0;
 	_realCharsAdded = prepared.text.size();
+	// The whole text is replaced, so old block formats (quotes) must not survive.
+	_insertedTagsReplace = true;
 	const auto document = _inner->document();
 	auto cursor = QTextCursor(document);
 	if (historyAction == HistoryAction::Clear) {
@@ -4289,6 +4489,7 @@ void InputField::setTextWithTags(
 	if (historyAction == HistoryAction::Clear) {
 		document->setUndoRedoEnabled(true);
 	}
+	_insertedTagsReplace = false;
 	_insertedTags.clear();
 	_realInsertPosition = -1;
 	finishAnimating();
@@ -4543,7 +4744,7 @@ void InputField::keyPressEventInner(QKeyEvent *e) {
 			|| key == Qt::Key_PageUp
 			|| key == Qt::Key_PageDown)) {
 		e->ignore();
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 	} else if (key == Qt::Key_E && e->modifiers().testFlag(Qt::ControlModifier)) {
 		const auto cursor = textCursor();
 		const auto start = cursor.selectionStart();
@@ -4553,7 +4754,7 @@ void InputField::keyPressEventInner(QKeyEvent *e) {
 				getTextWithTagsPart(start, end).text,
 				QClipboard::FindBuffer);
 		}
-#endif // Q_OS_MAC
+#endif // Q_OS_MACOS
 	} else {
 		const auto text = e->text();
 		auto cursor = textCursor();
@@ -4737,68 +4938,19 @@ auto InputField::selectionEditLinkData(EditLinkSelection selection) const
 	}
 	Assert(!link.isEmpty());
 
-	struct State {
-		QTextBlock block;
-		QTextBlock::iterator i;
-	};
-	const auto document = _inner->document();
-	const auto skipInvalid = [&](State &state) {
-		if (state.block == document->end()) {
-			return false;
-		}
-		while (state.i.atEnd()) {
-			state.block = state.block.next();
-			if (state.block == document->end()) {
-				return false;
-			}
-			state.i = state.block.begin();
-		}
-		return true;
-	};
-	const auto moveToNext = [&](State &state) {
-		Expects(state.block != document->end());
-		Expects(!state.i.atEnd());
-
-		++state.i;
-	};
-	const auto moveToPrevious = [&](State &state) {
-		Expects(state.block != document->end());
-		Expects(!state.i.atEnd());
-
-		while (state.i == state.block.begin()) {
-			if (state.block == document->begin()) {
-				state.block = document->end();
-				return false;
-			}
-			state.block = state.block.previous();
-			state.i = state.block.end();
-		}
-		--state.i;
-		return true;
-	};
-	const auto stateTag = [&](const State &state) {
+	const auto stateTag = [&](const FragmentState &state) {
 		const auto format = state.i.fragment().charFormat();
 		return format.property(kTagProperty).toString();
 	};
-	const auto stateTagHasLink = [&](const State &state) {
+	const auto stateTagHasLink = [&](const FragmentState &state) {
 		const auto tag = stateTag(state);
 		return (tag == link)
 			|| TextUtilities::SplitTags(tag).contains(QStringView(link));
 	};
-	const auto stateStart = [&](const State &state) {
-		return state.i.fragment().position();
-	};
-	const auto stateEnd = [&](const State &state) {
-		const auto fragment = state.i.fragment();
-		return fragment.position() + fragment.length();
-	};
-	auto state = State{ document->findBlock(position) };
-	if (state.block != document->end()) {
-		state.i = state.block.begin();
-	}
-	for (; skipInvalid(state); moveToNext(state)) {
-		const auto fragmentStart = stateStart(state);
-		const auto fragmentEnd = stateEnd(state);
+	auto state = FragmentStateAt(_inner->document(), position);
+	for (; SkipInvalidFragments(state); MoveToNextFragment(state)) {
+		const auto fragmentStart = FragmentStart(state);
+		const auto fragmentEnd = FragmentEnd(state);
 		if (fragmentEnd <= position) {
 			continue;
 		} else if (fragmentStart >= selection.till) {
@@ -4808,12 +4960,12 @@ auto InputField::selectionEditLinkData(EditLinkSelection selection) const
 			auto start = fragmentStart;
 			auto finish = fragmentEnd;
 			auto copy = state;
-			while (moveToPrevious(copy) && stateTagHasLink(copy)) {
-				start = stateStart(copy);
+			while (MoveToPreviousFragment(copy) && stateTagHasLink(copy)) {
+				start = FragmentStart(copy);
 			}
-			while (skipInvalid(state) && stateTagHasLink(state)) {
-				finish = stateEnd(state);
-				moveToNext(state);
+			while (SkipInvalidFragments(state) && stateTagHasLink(state)) {
+				finish = FragmentEnd(state);
+				MoveToNextFragment(state);
 			}
 			return { start, finish, link };
 		}
@@ -4850,64 +5002,15 @@ InputFieldTextRange InputField::selectionEditMarkdownTagRange(
 		? (selection.from - 1)
 		: selection.from;
 
-	struct State {
-		QTextBlock block;
-		QTextBlock::iterator i;
-	};
-	const auto document = _inner->document();
-	const auto skipInvalid = [&](State &state) {
-		if (state.block == document->end()) {
-			return false;
-		}
-		while (state.i.atEnd()) {
-			state.block = state.block.next();
-			if (state.block == document->end()) {
-				return false;
-			}
-			state.i = state.block.begin();
-		}
-		return true;
-	};
-	const auto moveToNext = [&](State &state) {
-		Expects(state.block != document->end());
-		Expects(!state.i.atEnd());
-
-		++state.i;
-	};
-	const auto moveToPrevious = [&](State &state) {
-		Expects(state.block != document->end());
-		Expects(!state.i.atEnd());
-
-		while (state.i == state.block.begin()) {
-			if (state.block == document->begin()) {
-				state.block = document->end();
-				return false;
-			}
-			state.block = state.block.previous();
-			state.i = state.block.end();
-		}
-		--state.i;
-		return true;
-	};
-	const auto stateTagHasMatch = [&](const State &state) {
+	const auto stateTagHasMatch = [&](const FragmentState &state) {
 		const auto format = state.i.fragment().charFormat();
 		return TextUtilities::SplitTags(
 			format.property(kTagProperty).toString()).contains(tag);
 	};
-	const auto stateStart = [&](const State &state) {
-		return state.i.fragment().position();
-	};
-	const auto stateEnd = [&](const State &state) {
-		const auto fragment = state.i.fragment();
-		return fragment.position() + fragment.length();
-	};
-	auto state = State{ document->findBlock(position) };
-	if (state.block != document->end()) {
-		state.i = state.block.begin();
-	}
-	for (; skipInvalid(state); moveToNext(state)) {
-		const auto fragmentStart = stateStart(state);
-		const auto fragmentEnd = stateEnd(state);
+	auto state = FragmentStateAt(_inner->document(), position);
+	for (; SkipInvalidFragments(state); MoveToNextFragment(state)) {
+		const auto fragmentStart = FragmentStart(state);
+		const auto fragmentEnd = FragmentEnd(state);
 		if (fragmentEnd <= position) {
 			continue;
 		} else if (fragmentStart > position) {
@@ -4917,12 +5020,12 @@ InputFieldTextRange InputField::selectionEditMarkdownTagRange(
 			auto from = fragmentStart;
 			auto till = fragmentEnd;
 			auto copy = state;
-			while (moveToPrevious(copy) && stateTagHasMatch(copy)) {
-				from = stateStart(copy);
+			while (MoveToPreviousFragment(copy) && stateTagHasMatch(copy)) {
+				from = FragmentStart(copy);
 			}
-			while (skipInvalid(state) && stateTagHasMatch(state)) {
-				till = stateEnd(state);
-				moveToNext(state);
+			while (SkipInvalidFragments(state) && stateTagHasMatch(state)) {
+				till = FragmentEnd(state);
+				MoveToNextFragment(state);
 			}
 			return { from, till };
 		}
@@ -4992,6 +5095,9 @@ void InputField::inputMethodEventInner(QInputMethodEvent *e) {
 		_lastPreEditText = preedit;
 		startPlaceholderAnimation();
 	}
+	if (InputMethodCommit::Paste(this, e)) {
+		return;
+	}
 	if (!e->commitString().isEmpty()) {
 		if (Emoji::Find(e->commitString(), nullptr)) {
 			// Finalize the active IME composition in the underlying QTextEdit.
@@ -5010,13 +5116,17 @@ void InputField::inputMethodEventInner(QInputMethodEvent *e) {
 			return;
 		}
 	}
-	_inputMethodCommit = e->commitString();
-
+	const auto text = e->commitString();
 	const auto weak = base::make_weak(this);
-	_inner->QTextEdit::inputMethodEvent(e);
-
-	if (weak && _inputMethodCommit.has_value()) {
-		const auto text = *base::take(_inputMethodCommit);
+	const auto forward = [&](not_null<QInputMethodEvent*> event) {
+		_inputMethodCommit = event->commitString();
+		_inner->QTextEdit::inputMethodEvent(event);
+		return weak && base::take(_inputMethodCommit).has_value();
+	};
+	_inputMethodCommit = std::nullopt;
+	if (InputMethodCommit::Perform(_inner.get(), e, forward)
+		? bool(weak)
+		: forward(e)) {
 		if (!processMarkdownReplaces(text)) {
 			processInstantReplaces(text);
 		}
@@ -5311,6 +5421,7 @@ void InputField::commitInstantReplacement(
 		return PrepareEmojiFormat(use, _st.style.font);
 	}();
 	const auto replacement = (format.isImageFormat()
+		|| IsStandardEmojiFormat(format)
 		|| format.objectType() == kCustomEmojiFormat)
 		? kObjectReplacement
 		: with;
@@ -5320,7 +5431,9 @@ void InputField::commitInstantReplacement(
 		kInstantReplaceRandomId,
 		base::RandomValue<uint32>());
 	ApplyTagFormat(format, cursor.charFormat());
-	if (format.isImageFormat() || format.objectType() == kCustomEmojiFormat) {
+	if (format.isImageFormat()
+		|| IsStandardEmojiFormat(format)
+		|| format.objectType() == kCustomEmojiFormat) {
 		format.setVerticalAlignment(QTextCharFormat::AlignTop);
 		format.setProperty(kTagProperty, TagWithoutInstantViewMath(
 			format.property(kTagProperty).toString()));

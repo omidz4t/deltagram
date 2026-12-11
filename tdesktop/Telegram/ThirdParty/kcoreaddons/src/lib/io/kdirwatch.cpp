@@ -74,12 +74,46 @@
 
 #endif // HAVE_SYS_INOTIFY_H
 
+namespace
+{
+// The times of a stat result since the epoch, to the nanosecond, so that two changes within one second differ.
+std::chrono::nanoseconds sinceEpoch(time_t seconds, long nanoseconds)
+{
+    return std::chrono::seconds(seconds) + std::chrono::nanoseconds(nanoseconds);
+}
+
+std::chrono::nanoseconds statMTime(const QT_STATBUF &statBuf)
+{
+#if defined(Q_OS_WIN)
+    return sinceEpoch(statBuf.st_mtime, 0);
+#elif defined(Q_OS_DARWIN)
+    return sinceEpoch(statBuf.st_mtimespec.tv_sec, statBuf.st_mtimespec.tv_nsec);
+#else
+    return sinceEpoch(statBuf.st_mtim.tv_sec, statBuf.st_mtim.tv_nsec);
+#endif
+}
+
+std::chrono::nanoseconds statCTime(const QT_STATBUF &statBuf)
+{
+#if defined(Q_OS_WIN)
+    return sinceEpoch(statBuf.st_ctime, 0);
+#elif defined(Q_OS_DARWIN)
+    return sinceEpoch(statBuf.st_ctimespec.tv_sec, statBuf.st_ctimespec.tv_nsec);
+#else
+    return sinceEpoch(statBuf.st_ctim.tv_sec, statBuf.st_ctim.tv_nsec);
+#endif
+}
+
+// ctime is the 'creation time' on windows, but with qMax we get the latest change of any kind, on any platform.
+std::chrono::nanoseconds statChangeTime(const QT_STATBUF &statBuf)
+{
+    return qMax(statCTime(statBuf), statMTime(statBuf));
+}
+}
+
 Q_DECLARE_LOGGING_CATEGORY(KDIRWATCH)
 // logging category for this framework, default: log stuff >= warning
 Q_LOGGING_CATEGORY(KDIRWATCH, "kf.coreaddons.kdirwatch", QtWarningMsg)
-
-// set this to true for much more verbose debug output
-static bool s_verboseDebug = false;
 
 static QThreadStorage<KDirWatchPrivate *> dwp_self;
 static KDirWatchPrivate *createPrivate()
@@ -98,9 +132,7 @@ static void destroyPrivate()
 // Convert a string into a watch Method
 static KDirWatch::Method methodFromString(const QByteArray &method)
 {
-    if (method == "Fam") {
-        return KDirWatch::FAM;
-    } else if (method == "Stat") {
+    if (method == "Stat") {
         return KDirWatch::Stat;
     } else if (method == "QFSWatch") {
         return KDirWatch::QFSWatch;
@@ -108,8 +140,10 @@ static KDirWatch::Method methodFromString(const QByteArray &method)
 #if HAVE_SYS_INOTIFY_H
         // inotify supports delete+recreate+modify, which QFSWatch doesn't support
         return KDirWatch::INotify;
-#else
+#elif HAVE_QFILESYSTEMWATCHER
         return KDirWatch::QFSWatch;
+#else
+        return KDirWatch::Stat;
 #endif
     }
 }
@@ -117,8 +151,6 @@ static KDirWatch::Method methodFromString(const QByteArray &method)
 static const char *methodToString(KDirWatch::Method method)
 {
     switch (method) {
-    case KDirWatch::FAM:
-        return "Fam";
     case KDirWatch::INotify:
         return "INotify";
     case KDirWatch::Stat:
@@ -134,6 +166,20 @@ static const char s_envNfsPoll[] = "KDIRWATCH_NFSPOLLINTERVAL";
 static const char s_envPoll[] = "KDIRWATCH_POLLINTERVAL";
 static const char s_envMethod[] = "KDIRWATCH_METHOD";
 static const char s_envNfsMethod[] = "KDIRWATCH_NFSMETHOD";
+static const char s_envVerboseDebug[] = "KDIRWATCH_VERBOSE";
+
+static int statPath(const QString &path, QT_STATBUF *statBuffer)
+{
+#ifdef Q_OS_WIN
+#ifdef QT_LARGEFILE_SUPPORT
+    return ::_wstati64(qUtf16Printable(path), statBuffer);
+#else
+    return ::_wstat(qUtf16Printable(path), statBuffer);
+#endif
+#else
+    return QT_STAT(QFile::encodeName(path).constData(), statBuffer);
+#endif
+}
 
 //
 // Class KDirWatchPrivate (singleton)
@@ -164,7 +210,7 @@ static const char s_envNfsMethod[] = "KDIRWATCH_NFSMETHOD";
  */
 
 KDirWatchPrivate::KDirWatchPrivate()
-    : timer()
+    : m_statRescanTimer()
     , freq(3600000)
     , // 1 hour as upper bound
     statEntries(0)
@@ -178,52 +224,43 @@ KDirWatchPrivate::KDirWatchPrivate()
 #endif
     _isStopped(false)
 {
-    // Debug unittest on CI
-    if (qAppName() == QLatin1String("kservicetest") || qAppName() == QLatin1String("filetypestest")) {
-        s_verboseDebug = true;
-    }
-    timer.setObjectName(QStringLiteral("KDirWatchPrivate::timer"));
-    connect(&timer, &QTimer::timeout, this, &KDirWatchPrivate::slotRescan);
+    verboseDebug = qEnvironmentVariableIsSet(s_envVerboseDebug);
+
+    m_statRescanTimer.setObjectName(QStringLiteral("KDirWatchPrivate::timer"));
+    connect(&m_statRescanTimer, &QTimer::timeout, this, &KDirWatchPrivate::slotRescan);
 
     m_nfsPollInterval = qEnvironmentVariableIsSet(s_envNfsPoll) ? qEnvironmentVariableIntValue(s_envNfsPoll) : 5000;
     m_PollInterval = qEnvironmentVariableIsSet(s_envPoll) ? qEnvironmentVariableIntValue(s_envPoll) : 500;
 
-    m_preferredMethod = methodFromString(qEnvironmentVariableIsSet(s_envMethod) ? qgetenv(s_envMethod) : "inotify");
+    m_preferredMethod = methodFromString(qEnvironmentVariableIsSet(s_envMethod) ? qgetenv(s_envMethod) : "default");
     // The nfs method defaults to the normal (local) method
-    m_nfsPreferredMethod = methodFromString(qEnvironmentVariableIsSet(s_envNfsMethod) ? qgetenv(s_envNfsMethod) : "Fam");
+    m_nfsPreferredMethod = methodFromString(qEnvironmentVariableIsSet(s_envNfsMethod) ? qgetenv(s_envNfsMethod) : "Stat");
 
     QList<QByteArray> availableMethods;
 
     availableMethods << "Stat";
 
-    // used for FAM and inotify
+    // used for inotify
     rescan_timer.setObjectName(QStringLiteral("KDirWatchPrivate::rescan_timer"));
     rescan_timer.setSingleShot(true);
     connect(&rescan_timer, &QTimer::timeout, this, &KDirWatchPrivate::slotRescan);
 
-#if HAVE_FAM
-    availableMethods << "FAM";
-    use_fam = true;
-    sn = nullptr;
-#endif
-
 #if HAVE_SYS_INOTIFY_H
-    supports_inotify = true;
-
+#if HAVE_INOTIFY_DIRECT_READV
+    m_inotify_fd = inotify_init1(IN_DIRECT);
+#else
     m_inotify_fd = inotify_init();
+#endif
+    supports_inotify = m_inotify_fd > 0;
 
-    if (m_inotify_fd <= 0) {
+    if (!supports_inotify) {
         qCDebug(KDIRWATCH) << "Can't use Inotify, kernel doesn't support it:" << strerror(errno);
-        supports_inotify = false;
-    }
-
-    // qCDebug(KDIRWATCH) << "INotify available: " << supports_inotify;
-    if (supports_inotify) {
+    } else {
         availableMethods << "INotify";
         (void)fcntl(m_inotify_fd, F_SETFD, FD_CLOEXEC);
 
         mSn = new QSocketNotifier(m_inotify_fd, QSocketNotifier::Read, this);
-        connect(mSn, SIGNAL(activated(int)), this, SLOT(inotifyEventReceived()));
+        connect(mSn, &QSocketNotifier::activated, this, &KDirWatchPrivate::inotifyEventReceived);
     }
 #endif
 #if HAVE_QFILESYSTEMWATCHER
@@ -231,21 +268,13 @@ KDirWatchPrivate::KDirWatchPrivate()
     fsWatcher = nullptr;
 #endif
 
-    if (s_verboseDebug) {
-        qCDebug(KDIRWATCH) << "Available methods: " << availableMethods << "preferred=" << methodToString(m_preferredMethod);
-    }
+    qCDebug(KDIRWATCH) << "Available methods: " << availableMethods << "preferred=" << methodToString(m_preferredMethod);
 }
 
 // This is called on app exit (deleted by QThreadStorage)
 KDirWatchPrivate::~KDirWatchPrivate()
 {
-    timer.stop();
-
-#if HAVE_FAM
-    if (use_fam && sn) {
-        FAMClose(&fc);
-    }
-#endif
+    m_statRescanTimer.stop();
 
     // Unset us as d pointer. This indicates to the KDirWatch that the private has already been destroyed and therefore
     // needs no additional cleanup from its destructor.
@@ -262,7 +291,16 @@ KDirWatchPrivate::~KDirWatchPrivate()
 
 #if HAVE_SYS_INOTIFY_H
     if (supports_inotify) {
+#if HAVE_INOTIFY_DIRECT_READV
+        // We need to call a special closing function instead of the usual close(),
+        // so reimplement QT_CLOSE here
+        int ret;
+        do {
+            ret = libinotify_direct_close(m_inotify_fd);
+        } while (ret == -1 && errno == EINTR);
+#else
         QT_CLOSE(m_inotify_fd);
+#endif
     }
 #endif
 #if HAVE_QFILESYSTEMWATCHER
@@ -277,10 +315,151 @@ void KDirWatchPrivate::inotifyEventReceived()
         return;
     }
 
+    assert(m_inotify_fd > -1);
+
+    auto processEvent = [this](const struct inotify_event *const event)
+    {
+        // strip trailing null chars, see inotify_event documentation
+        // these must not end up in the final QString version of path
+        int len = event->len;
+        while (len > 1 && !event->name[len - 1]) {
+            --len;
+        }
+        QByteArray cpath(event->name, len);
+        const QString path = len ? QFile::decodeName(cpath) : QString();
+
+        if (!path.isEmpty() && isNoisyFile(cpath.data())) {
+            return;
+        }
+
+        // Is set to true if the new event is a directory, false otherwise. This prevents a stat call in clientsForFileOrDir
+        const bool isDir = (event->mask & (IN_ISDIR));
+
+        Entry *e = m_inotify_wd_to_entry.value(event->wd);
+        if (!e) {
+            return;
+        }
+        const bool wasDirty = e->dirty;
+        e->dirty = true;
+
+        const QString tpath = e->path + QLatin1Char('/') + path;
+
+        qCDebug(KDIRWATCH).nospace() << "got event " << inotifyEventName(event) << " for entry " << e->path
+                                        << (event->mask & IN_ISDIR ? " [directory] " : " [file] ") << path;
+
+        if (event->mask & IN_DELETE_SELF) {
+            e->m_status = NonExistent;
+            m_inotify_wd_to_entry.remove(e->wd);
+            e->wd = -1;
+            e->m_ctime = invalid_ctime;
+            emitEvent(e, Deleted);
+
+            // don't walk up over / or drives
+            if (!e->isRoot()) {
+                // If the parent dir was already watched, tell it something changed
+                Entry *parentEntry = entry(e->parentDirectory());
+                if (parentEntry) {
+                    parentEntry->dirty = true;
+                }
+                // Add entry to parent dir to notice if the entry gets recreated
+                addEntry(nullptr, e->parentDirectory(), e, true /*isDir*/);
+            }
+        }
+        if (event->mask & IN_IGNORED) {
+            // Causes bug #207361 with kernels 2.6.31 and 2.6.32!
+            // e->wd = -1;
+        }
+        if (event->mask & (IN_CREATE | IN_MOVED_TO)) {
+            Entry *sub_entry = e->findSubEntry(tpath);
+
+            qCDebug(KDIRWATCH) << "-->got CREATE signal for" << (tpath) << "sub_entry=" << sub_entry;
+
+            if (sub_entry) {
+                // We were waiting for this new file/dir to be created
+                sub_entry->dirty = true;
+                rescan_timer.start(0); // process this asap, to start watching that dir
+            } else if (e->isDir && !e->m_clients.empty()) {
+                const QList<const Client *> clients = e->inotifyClientsForFileOrDir(isDir);
+                // See discussion in addEntry for why we don't addEntry for individual
+                // files in WatchFiles mode with inotify.
+                if (isDir) {
+                    for (const Client *client : clients) {
+                        addEntry(client->instance, tpath, nullptr, isDir, isDir ? client->m_watchModes : KDirWatch::WatchDirOnly);
+                    }
+                }
+                if (!clients.isEmpty()) {
+                    emitEvent(e, Created, tpath);
+                    qCDebug(KDIRWATCH).nospace() << clients.count() << " instance(s) monitoring the new " << (isDir ? "dir " : "file ") << tpath;
+                }
+                e->m_pendingFileChanges.append(e->path);
+                if (!rescan_timer.isActive()) {
+                    rescan_timer.start(m_PollInterval); // singleshot
+                }
+            }
+        }
+        if (event->mask & (IN_DELETE | IN_MOVED_FROM)) {
+            if ((e->isDir) && (!e->m_clients.empty())) {
+                // A file in this directory has been removed.  It wasn't an explicitly
+                // watched file as it would have its own watch descriptor, so
+                // no addEntry/ removeEntry bookkeeping should be required.  Emit
+                // the event immediately if any clients are interested.
+                const KDirWatch::WatchModes flag = isDir ? KDirWatch::WatchSubDirs : KDirWatch::WatchFiles;
+                int counter = std::count_if(e->m_clients.cbegin(), e->m_clients.cend(), [flag](const Client &client) {
+                    return client.m_watchModes & flag;
+                });
+
+                if (counter != 0) {
+                    emitEvent(e, Deleted, tpath);
+                }
+            }
+        }
+        if (event->mask & (IN_MODIFY | IN_ATTRIB)) {
+            if ((e->isDir) && (!e->m_clients.empty())) {
+                // A file in this directory has been changed.  No
+                // addEntry/ removeEntry bookkeeping should be required.
+                // Add the path to the list of pending file changes if
+                // there are any interested clients.
+                // QT_STATBUF stat_buf;
+                // QByteArray tpath = QFile::encodeName(e->path+'/'+path);
+                // QT_STAT(tpath, &stat_buf);
+                // bool isDir = S_ISDIR(stat_buf.st_mode);
+
+                // The API doc is somewhat vague as to whether we should emit
+                // dirty() for implicitly watched files when WatchFiles has
+                // not been specified - we'll assume they are always interested,
+                // regardless.
+                // Don't worry about duplicates for the time
+                // being; this is handled in slotRescan.
+                e->m_pendingFileChanges.append(tpath);
+                // Avoid stat'ing the directory if only an entry inside it changed.
+                e->dirty = (wasDirty || (path.isEmpty() && (event->mask & IN_ATTRIB)));
+            }
+        }
+
+        if (!rescan_timer.isActive()) {
+            rescan_timer.start(m_PollInterval); // singleshot
+        }
+    };
+
+#if HAVE_INOTIFY_DIRECT_READV
+    struct iovec *received[10];
+    int num_events = libinotify_direct_readv(m_inotify_fd, received, (sizeof (received) / sizeof ((received)[0])), /* no_block=*/ 0);
+    for (int i = 0; i < num_events; i++) {
+        struct iovec *cur_event = received[i];
+        while (cur_event->iov_base) {
+            const struct inotify_event *const event = (struct inotify_event *) cur_event->iov_base;
+
+            processEvent(event);
+
+            cur_event++;
+        }
+        libinotify_free_iovec(received[i]);
+    }
+#else
     int pending = -1;
     int offsetStartRead = 0; // where we read into buffer
     char buf[8192];
-    assert(m_inotify_fd > -1);
+
     ioctl(m_inotify_fd, FIONREAD, &pending);
 
     while (pending > 0) {
@@ -308,139 +487,7 @@ void KDirWatchPrivate::inotifyEventReceived()
             bytesAvailable -= eventSize;
             offsetCurrent += eventSize;
 
-            QString path;
-            // strip trailing null chars, see inotify_event documentation
-            // these must not end up in the final QString version of path
-            int len = event->len;
-            while (len > 1 && !event->name[len - 1]) {
-                --len;
-            }
-            QByteArray cpath(event->name, len);
-            if (len) {
-                path = QFile::decodeName(cpath);
-            }
-
-            if (!path.isEmpty() && isNoisyFile(cpath.data())) {
-                continue;
-            }
-
-            // Is set to true if the new event is a directory, false otherwise. This prevents a stat call in clientsForFileOrDir
-            const bool isDir = (event->mask & (IN_ISDIR));
-
-            Entry *e = m_inotify_wd_to_entry.value(event->wd);
-            if (!e) {
-                continue;
-            }
-            const bool wasDirty = e->dirty;
-            e->dirty = true;
-
-            const QString tpath = e->path + QLatin1Char('/') + path;
-
-            if (s_verboseDebug) {
-                qCDebug(KDIRWATCH).nospace() << "got event 0x" << qPrintable(QString::number(event->mask, 16)) << " for " << e->path;
-            }
-
-            if (event->mask & IN_DELETE_SELF) {
-                if (s_verboseDebug) {
-                    qCDebug(KDIRWATCH) << "-->got deleteself signal for" << e->path;
-                }
-                e->m_status = NonExistent;
-                m_inotify_wd_to_entry.remove(e->wd);
-                e->wd = -1;
-                e->m_ctime = invalid_ctime;
-                emitEvent(e, Deleted);
-                // If the parent dir was already watched, tell it something changed
-                Entry *parentEntry = entry(e->parentDirectory());
-                if (parentEntry) {
-                    parentEntry->dirty = true;
-                }
-                // Add entry to parent dir to notice if the entry gets recreated
-                addEntry(nullptr, e->parentDirectory(), e, true /*isDir*/);
-            }
-            if (event->mask & IN_IGNORED) {
-                // Causes bug #207361 with kernels 2.6.31 and 2.6.32!
-                // e->wd = -1;
-            }
-            if (event->mask & (IN_CREATE | IN_MOVED_TO)) {
-                Entry *sub_entry = e->findSubEntry(tpath);
-
-                if (s_verboseDebug) {
-                    qCDebug(KDIRWATCH) << "-->got CREATE signal for" << (tpath) << "sub_entry=" << sub_entry;
-                    qCDebug(KDIRWATCH) << *e;
-                }
-
-                // The code below is very similar to the one in checkFAMEvent...
-                if (sub_entry) {
-                    // We were waiting for this new file/dir to be created
-                    sub_entry->dirty = true;
-                    rescan_timer.start(0); // process this asap, to start watching that dir
-                } else if (e->isDir && !e->m_clients.empty()) {
-                    const QList<const Client *> clients = e->inotifyClientsForFileOrDir(isDir);
-                    // See discussion in addEntry for why we don't addEntry for individual
-                    // files in WatchFiles mode with inotify.
-                    if (isDir) {
-                        for (const Client *client : clients) {
-                            addEntry(client->instance, tpath, nullptr, isDir, isDir ? client->m_watchModes : KDirWatch::WatchDirOnly);
-                        }
-                    }
-                    if (!clients.isEmpty()) {
-                        emitEvent(e, Created, tpath);
-                        qCDebug(KDIRWATCH).nospace() << clients.count() << " instance(s) monitoring the new " << (isDir ? "dir " : "file ") << tpath;
-                    }
-                    e->m_pendingFileChanges.append(e->path);
-                    if (!rescan_timer.isActive()) {
-                        rescan_timer.start(m_PollInterval); // singleshot
-                    }
-                }
-            }
-            if (event->mask & (IN_DELETE | IN_MOVED_FROM)) {
-                if (s_verboseDebug) {
-                    qCDebug(KDIRWATCH) << "-->got DELETE signal for" << tpath;
-                }
-                if ((e->isDir) && (!e->m_clients.empty())) {
-                    // A file in this directory has been removed.  It wasn't an explicitly
-                    // watched file as it would have its own watch descriptor, so
-                    // no addEntry/ removeEntry bookkeeping should be required.  Emit
-                    // the event immediately if any clients are interested.
-                    const KDirWatch::WatchModes flag = isDir ? KDirWatch::WatchSubDirs : KDirWatch::WatchFiles;
-                    int counter = std::count_if(e->m_clients.cbegin(), e->m_clients.cend(), [flag](const Client &client) {
-                        return client.m_watchModes & flag;
-                    });
-
-                    if (counter != 0) {
-                        emitEvent(e, Deleted, tpath);
-                    }
-                }
-            }
-            if (event->mask & (IN_MODIFY | IN_ATTRIB)) {
-                if ((e->isDir) && (!e->m_clients.empty())) {
-                    if (s_verboseDebug) {
-                        qCDebug(KDIRWATCH) << "-->got MODIFY signal for" << (tpath);
-                    }
-                    // A file in this directory has been changed.  No
-                    // addEntry/ removeEntry bookkeeping should be required.
-                    // Add the path to the list of pending file changes if
-                    // there are any interested clients.
-                    // QT_STATBUF stat_buf;
-                    // QByteArray tpath = QFile::encodeName(e->path+'/'+path);
-                    // QT_STAT(tpath, &stat_buf);
-                    // bool isDir = S_ISDIR(stat_buf.st_mode);
-
-                    // The API doc is somewhat vague as to whether we should emit
-                    // dirty() for implicitly watched files when WatchFiles has
-                    // not been specified - we'll assume they are always interested,
-                    // regardless.
-                    // Don't worry about duplicates for the time
-                    // being; this is handled in slotRescan.
-                    e->m_pendingFileChanges.append(tpath);
-                    // Avoid stat'ing the directory if only an entry inside it changed.
-                    e->dirty = (wasDirty || (path.isEmpty() && (event->mask & IN_ATTRIB)));
-                }
-            }
-
-            if (!rescan_timer.isActive()) {
-                rescan_timer.start(m_PollInterval); // singleshot
-            }
+            processEvent(event);
         }
         if (bytesAvailable > 0) {
             // copy partial event to beginning of buffer
@@ -449,13 +496,14 @@ void KDirWatchPrivate::inotifyEventReceived()
         }
     }
 #endif
+#endif
 }
 
 KDirWatchPrivate::Entry::~Entry()
 {
 }
 
-/* In FAM mode, only entries which are marked dirty are scanned.
+/* In inotify mode, only entries which are marked dirty are scanned.
  * We first need to mark all yet nonexistent, but possible created
  * entries as dirty...
  */
@@ -512,9 +560,14 @@ int KDirWatchPrivate::Entry::clientCount() const
     return clients;
 }
 
+bool KDirWatchPrivate::Entry::isRoot() const
+{
+    return QDir(path).isRoot();
+}
+
 QString KDirWatchPrivate::Entry::parentDirectory() const
 {
-    return QDir::cleanPath(path + QLatin1String("/.."));
+    return QFileInfo(path).absolutePath();
 }
 
 QList<const KDirWatchPrivate::Client *> KDirWatchPrivate::Entry::clientsForFileOrDir(const QString &tpath, bool *isDir) const
@@ -530,7 +583,7 @@ QList<const KDirWatchPrivate::Client *> KDirWatchPrivate::Entry::clientsForFileO
             }
         }
     } else {
-        // Happens frequently, e.g. ERROR: couldn't stat "/home/user/.viminfo.tmp"
+        // Happens frequently, e.g. ERROR: couldn't stat "/home/dfaure/.viminfo.tmp"
         // qCDebug(KDIRWATCH) << "ERROR: couldn't stat" << tpath;
         // In this case isDir is not set, but ret is empty anyway
         // so isDir won't be used.
@@ -552,6 +605,60 @@ QList<const KDirWatchPrivate::Client *> KDirWatchPrivate::Entry::inotifyClientsF
     return ret;
 }
 
+QDebug operator<<(QDebug debug, const KDirWatch & /* watch */)
+{
+    if (!dwp_self.hasLocalData()) {
+        debug << "KDirWatch not used";
+        return debug;
+    }
+    debug << dwp_self.localData();
+    return debug;
+}
+
+QDebug operator<<(QDebug debug, const KDirWatchPrivate &dwp)
+{
+    debug << "Entries watched:";
+    if (dwp.m_mapEntries.count() == 0) {
+        debug << "  None.";
+    } else {
+        auto it = dwp.m_mapEntries.cbegin();
+        for (; it != dwp.m_mapEntries.cend(); ++it) {
+            const KDirWatchPrivate::Entry &e = it.value();
+            debug << "  " << e;
+
+            for (const KDirWatchPrivate::Client &c : e.m_clients) {
+                QByteArray pending;
+                if (c.watchingStopped) {
+                    if (c.pending & KDirWatchPrivate::Deleted) {
+                        pending += "deleted ";
+                    }
+                    if (c.pending & KDirWatchPrivate::Created) {
+                        pending += "created ";
+                    }
+                    if (c.pending & KDirWatchPrivate::Changed) {
+                        pending += "changed ";
+                    }
+                    if (!pending.isEmpty()) {
+                        pending = " (pending: " + pending + ')';
+                    }
+                    pending = ", stopped" + pending;
+                }
+                debug << "    by " << c.instance->objectName() << " (" << c.count << " times)" << pending;
+            }
+            if (!e.m_entries.isEmpty()) {
+                debug << "    dependent entries:";
+                for (KDirWatchPrivate::Entry *d : e.m_entries) {
+                    debug << "      " << d << d->path << (d->m_status == KDirWatchPrivate::NonExistent ? "NonExistent" : "EXISTS this is an ERROR!");
+                    if (dwp.verboseDebug) {
+                        Q_ASSERT(d->m_status == KDirWatchPrivate::NonExistent); // it doesn't belong here otherwise
+                    }
+                }
+            }
+        }
+    }
+    return debug;
+}
+
 QDebug operator<<(QDebug debug, const KDirWatchPrivate::Entry &entry)
 {
     debug.nospace() << "[ Entry for " << entry.path << ", " << (entry.isDir ? "dir" : "file");
@@ -559,8 +666,7 @@ QDebug operator<<(QDebug debug, const KDirWatchPrivate::Entry &entry)
         debug << ", non-existent";
     }
     debug << ", using "
-          << ((entry.m_mode == KDirWatchPrivate::FAMMode)            ? "FAM"
-                  : (entry.m_mode == KDirWatchPrivate::INotifyMode)  ? "INotify"
+          << ((entry.m_mode == KDirWatchPrivate::INotifyMode)        ? "INotify"
                   : (entry.m_mode == KDirWatchPrivate::QFSWatchMode) ? "QFSWatch"
                   : (entry.m_mode == KDirWatchPrivate::StatMode)     ? "Stat"
                                                                      : "Unknown Method");
@@ -605,97 +711,12 @@ void KDirWatchPrivate::useFreq(Entry *e, int newFreq)
     // a reasonable frequency for the global polling timer
     if (e->freq < freq) {
         freq = e->freq;
-        if (timer.isActive()) {
-            timer.start(freq);
+        if (m_statRescanTimer.isActive()) {
+            m_statRescanTimer.start(freq);
         }
         qCDebug(KDIRWATCH) << "Global Poll Freq is now" << freq << "msec";
     }
 }
-
-#if HAVE_FAM
-// setup FAM notification, returns false if not possible
-bool KDirWatchPrivate::useFAM(Entry *e)
-{
-    if (!use_fam) {
-        return false;
-    }
-
-    if (!sn) {
-        if (FAMOpen(&fc) == 0) {
-            sn = new QSocketNotifier(FAMCONNECTION_GETFD(&fc), QSocketNotifier::Read, this);
-            connect(sn, SIGNAL(activated(int)), this, SLOT(famEventReceived()));
-        } else {
-            use_fam = false;
-            return false;
-        }
-    }
-
-    // handle FAM events to avoid deadlock
-    // (FAM sends back all files in a directory when monitoring)
-    famEventReceived();
-
-    e->m_mode = FAMMode;
-    e->dirty = false;
-    e->m_famReportedSeen = false;
-
-    bool startedFAMMonitor = false;
-
-    if (e->isDir) {
-        if (e->m_status == NonExistent) {
-            // If the directory does not exist we watch the parent directory
-            addEntry(nullptr, e->parentDirectory(), e, true);
-        } else {
-            int res = FAMMonitorDirectory(&fc, QFile::encodeName(e->path).data(), &(e->fr), e);
-            startedFAMMonitor = true;
-            if (res < 0) {
-                e->m_mode = UnknownMode;
-                use_fam = false;
-                delete sn;
-                sn = nullptr;
-                return false;
-            }
-            qCDebug(KDIRWATCH).nospace() << " Setup FAM (Req " << FAMREQUEST_GETREQNUM(&(e->fr)) << ") for " << e->path;
-        }
-    } else {
-        if (e->m_status == NonExistent) {
-            // If the file does not exist we watch the directory
-            addEntry(nullptr, QFileInfo(e->path).absolutePath(), e, true);
-        } else {
-            int res = FAMMonitorFile(&fc, QFile::encodeName(e->path).data(), &(e->fr), e);
-            startedFAMMonitor = true;
-            if (res < 0) {
-                e->m_mode = UnknownMode;
-                use_fam = false;
-                delete sn;
-                sn = nullptr;
-                return false;
-            }
-
-            qCDebug(KDIRWATCH).nospace() << " Setup FAM (Req " << FAMREQUEST_GETREQNUM(&(e->fr)) << ") for " << e->path;
-        }
-    }
-
-    // handle FAM events to avoid deadlock
-    // (FAM sends back all files in a directory when monitoring)
-    const int iterationCap = 80;
-    for (int i = 0; i <= iterationCap; ++i) { // we'll not wait forever; blocking for 4s seems plenty
-        famEventReceived();
-        // NB: check use_fam, if fam is defunct event receiving might disable fam support!
-        if (use_fam && startedFAMMonitor && !e->m_famReportedSeen) {
-            // 50 is ~half the time it takes to setup a watch.  If gamin's latency
-            // gets better, this can be reduced.
-            QThread::msleep(50);
-        } else if (use_fam && i == iterationCap) {
-            disableFAM();
-            return false;
-        } else {
-            break;
-        }
-    }
-
-    return true;
-}
-#endif
 
 #if HAVE_SYS_INOTIFY_H
 // setup INotify notification, returns false if not possible
@@ -711,6 +732,11 @@ bool KDirWatchPrivate::useINotify(Entry *e)
     e->m_mode = INotifyMode;
 
     if (e->m_status == NonExistent) {
+        // be safe, don't walk upwards on /
+        if (e->isRoot()) {
+            return false;
+        }
+
         addEntry(nullptr, e->parentDirectory(), e, true);
         return true;
     }
@@ -720,7 +746,7 @@ bool KDirWatchPrivate::useINotify(Entry *e)
 
     if ((e->wd = inotify_add_watch(m_inotify_fd, QFile::encodeName(e->path).data(), mask)) != -1) {
         m_inotify_wd_to_entry.insert(e->wd, e);
-        if (s_verboseDebug) {
+        if (verboseDebug) {
             qCDebug(KDIRWATCH) << "inotify successfully used for monitoring" << e->path << "wd=" << e->wd;
         }
         return true;
@@ -746,6 +772,14 @@ bool KDirWatchPrivate::useQFSWatch(Entry *e)
     e->dirty = false;
 
     if (e->m_status == NonExistent) {
+        // be safe, don't walk upwards on drive level or /
+        // on e.g. Windows we can end up with a removed drive Y:
+        // parentDirectory() will then just keep looping with that, see bug 499865
+        // just abort if we loop, is correct for all platforms
+        if (e->isRoot()) {
+            return false;
+        }
+
         addEntry(nullptr, e->parentDirectory(), e, true /*isDir*/);
         return true;
     }
@@ -775,7 +809,7 @@ bool KDirWatchPrivate::useStat(Entry *e)
 
         if (statEntries == 1) {
             // if this was first STAT entry (=timer was stopped)
-            timer.start(freq); // then start the timer
+            m_statRescanTimer.start(freq); // then start the timer
             qCDebug(KDIRWATCH) << " Started Polling Timer, freq " << freq;
         }
     }
@@ -815,12 +849,12 @@ void KDirWatchPrivate::addEntry(KDirWatch *instance, const QString &_path, Entry
         Entry &entry = it.value();
         if (sub_entry) {
             entry.m_entries.append(sub_entry);
-            if (s_verboseDebug) {
+            if (verboseDebug) {
                 qCDebug(KDIRWATCH) << "Added already watched Entry" << path << "(for" << sub_entry->path << ")";
             }
         } else {
             entry.addClient(instance, watchModes);
-            if (s_verboseDebug) {
+            if (verboseDebug) {
                 qCDebug(KDIRWATCH) << "Added already watched Entry" << path << "(now" << entry.clientCount() << "clients)"
                                    << QStringLiteral("[%1]").arg(instance->objectName());
             }
@@ -831,7 +865,7 @@ void KDirWatchPrivate::addEntry(KDirWatch *instance, const QString &_path, Entry
     // we have a new path to watch
 
     QT_STATBUF stat_buf;
-    bool exists = (QT_STAT(QFile::encodeName(path).constData(), &stat_buf) == 0);
+    bool exists = (statPath(path, &stat_buf) == 0);
 
     auto newIt = m_mapEntries.insert(path, Entry());
     // the insert does a copy, so we have to use <e> now
@@ -866,9 +900,9 @@ void KDirWatchPrivate::addEntry(KDirWatch *instance, const QString &_path, Entry
 
 #ifdef Q_OS_WIN
         // ctime is the 'creation time' on windows - use mtime instead
-        e->m_ctime = stat_buf.st_mtime;
+        e->m_ctime = statMTime(stat_buf);
 #else
-        e->m_ctime = stat_buf.st_ctime;
+        e->m_ctime = statCTime(stat_buf);
 #endif
         e->m_status = Normal;
         e->m_nlink = stat_buf.st_nlink;
@@ -888,7 +922,7 @@ void KDirWatchPrivate::addEntry(KDirWatch *instance, const QString &_path, Entry
         e->addClient(instance, watchModes);
     }
 
-    if (s_verboseDebug) {
+    if (verboseDebug) {
         qCDebug(KDIRWATCH).nospace() << "Added " << (e->isDir ? "Dir " : "File ") << path << (e->m_status == NonExistent ? " NotExisting" : "") << " for "
                                      << (sub_entry ? sub_entry->path : QString()) << " [" << (instance ? instance->objectName() : QString()) << "]";
     }
@@ -902,6 +936,7 @@ void KDirWatchPrivate::addEntry(KDirWatch *instance, const QString &_path, Entry
     }
 
     if (exists && e->isDir && (watchModes != KDirWatch::WatchDirOnly)) {
+        // recursive watch for folders
         QFlags<QDir::Filter> filters = QDir::NoDotAndDotDot;
 
         if ((watchModes & KDirWatch::WatchSubDirs) && (watchModes & KDirWatch::WatchFiles)) {
@@ -913,7 +948,7 @@ void KDirWatchPrivate::addEntry(KDirWatch *instance, const QString &_path, Entry
         }
 
 #if HAVE_SYS_INOTIFY_H
-        if (e->m_mode == INotifyMode || (e->m_mode == UnknownMode && m_preferredMethod == KDirWatch::INotify)) {
+        if (m_preferredMethod == KDirWatch::INotify) {
             // qCDebug(KDIRWATCH) << "Ignoring WatchFiles directive - this is implicit with inotify";
             // Placing a watch on individual files is redundant with inotify
             // (inotify gives us WatchFiles functionality "for free") and indeed
@@ -947,29 +982,22 @@ void KDirWatchPrivate::addWatch(Entry *e)
     // are made locally. #177892.
 
     KDirWatch::Method preferredMethod = m_preferredMethod;
-    if (KNetworkMounts::self()->isOptionEnabledForPath(e->path, KNetworkMounts::KDirWatchUseINotify)) {
-        preferredMethod = KDirWatch::INotify;
-    } else if (m_nfsPreferredMethod != m_preferredMethod) {
+    if (m_nfsPreferredMethod != m_preferredMethod) {
         if (KFileSystemType::fileSystemType(e->path) == KFileSystemType::Nfs) {
             preferredMethod = m_nfsPreferredMethod;
         }
     }
 
     // Try the appropriate preferred method from the config first
+    bool inotifyFailed = false;
     bool entryAdded = false;
     switch (preferredMethod) {
-#if HAVE_FAM
-    case KDirWatch::FAM:
-        entryAdded = useFAM(e);
-        break;
-#else
-    case KDirWatch::FAM:
-        entryAdded = false;
-        break;
-#endif
 #if HAVE_SYS_INOTIFY_H
     case KDirWatch::INotify:
         entryAdded = useINotify(e);
+        if (!entryAdded) {
+            inotifyFailed = true;
+        }
         break;
 #else
     case KDirWatch::INotify:
@@ -990,47 +1018,40 @@ void KDirWatchPrivate::addWatch(Entry *e)
         break;
     }
 
-    // Failing that try in order INotify, FAM, QFSWatch, Stat
+    // Failing that try in order INotify, QFSWatch, Stat
     if (!entryAdded) {
 #if HAVE_SYS_INOTIFY_H
-        if (useINotify(e)) {
-            return;
-        }
-#endif
-#if HAVE_FAM
-        if (useFAM(e)) {
+        if (preferredMethod != KDirWatch::INotify && useINotify(e)) {
             return;
         }
 #endif
 #if HAVE_QFILESYSTEMWATCHER
-        if (useQFSWatch(e)) {
+        // QFileSystemWatcher uses inotify internally if it's supported by the platform, so
+        // if useInotify() already failed, don't try inotify again through useQFSWatch().
+        if (preferredMethod != KDirWatch::QFSWatch && !inotifyFailed && useQFSWatch(e)) {
             return;
         }
 #endif
-        useStat(e);
+        if (preferredMethod != KDirWatch::Stat) {
+            useStat(e);
+        }
     }
 }
 
 void KDirWatchPrivate::removeWatch(Entry *e)
 {
-#if HAVE_FAM
-    if (e->m_mode == FAMMode) {
-        FAMCancelMonitor(&fc, &(e->fr));
-        qCDebug(KDIRWATCH).nospace() << "Cancelled FAM (Req " << FAMREQUEST_GETREQNUM(&(e->fr)) << ") for " << e->path;
-    }
-#endif
 #if HAVE_SYS_INOTIFY_H
     if (e->m_mode == INotifyMode) {
         m_inotify_wd_to_entry.remove(e->wd);
         (void)inotify_rm_watch(m_inotify_fd, e->wd);
-        if (s_verboseDebug) {
+        if (verboseDebug) {
             qCDebug(KDIRWATCH).nospace() << "Cancelled INotify (fd " << m_inotify_fd << ", " << e->wd << ") for " << e->path;
         }
     }
 #endif
 #if HAVE_QFILESYSTEMWATCHER
     if (e->m_mode == QFSWatchMode && fsWatcher) {
-        if (s_verboseDebug) {
+        if (verboseDebug) {
             qCDebug(KDIRWATCH) << "fsWatcher->removePath" << e->path;
         }
         fsWatcher->removePath(e->path);
@@ -1040,9 +1061,8 @@ void KDirWatchPrivate::removeWatch(Entry *e)
 
 void KDirWatchPrivate::removeEntry(KDirWatch *instance, const QString &_path, Entry *sub_entry)
 {
-    if (s_verboseDebug) {
-        qCDebug(KDIRWATCH) << "path=" << _path << "sub_entry:" << sub_entry;
-    }
+    qCDebug(KDIRWATCH) << "path=" << _path << "sub_entry:" << sub_entry;
+
     Entry *e = entry(_path);
     if (e) {
         removeEntry(instance, e, sub_entry);
@@ -1073,22 +1093,18 @@ void KDirWatchPrivate::removeEntry(KDirWatch *instance, Entry *e, Entry *sub_ent
         removeWatch(e);
     } else {
         // Removed a NonExistent entry - we just remove it from the parent
-        if (e->isDir) {
-            removeEntry(nullptr, e->parentDirectory(), e);
-        } else {
-            removeEntry(nullptr, QFileInfo(e->path).absolutePath(), e);
-        }
+        removeEntry(nullptr, e->parentDirectory(), e);
     }
 
     if (e->m_mode == StatMode) {
         statEntries--;
         if (statEntries == 0) {
-            timer.stop(); // stop timer if lists are empty
+            m_statRescanTimer.stop(); // stop timer if lists are empty
             qCDebug(KDIRWATCH) << " Stopped Polling Timer";
         }
     }
 
-    if (s_verboseDebug) {
+    if (verboseDebug) {
         qCDebug(KDIRWATCH).nospace() << "Removed " << (e->isDir ? "Dir " : "File ") << e->path << " for " << (sub_entry ? sub_entry->path : QString()) << " ["
                                      << (instance ? instance->objectName() : QString()) << "]";
     }
@@ -1126,8 +1142,8 @@ void KDirWatchPrivate::removeEntries(KDirWatch *instance)
     if (minfreq > freq) {
         // we can decrease the global polling frequency
         freq = minfreq;
-        if (timer.isActive()) {
-            timer.start(freq);
+        if (m_statRescanTimer.isActive()) {
+            m_statRescanTimer.start(freq);
         }
         qCDebug(KDIRWATCH) << "Poll Freq now" << freq << "msec";
     }
@@ -1186,13 +1202,11 @@ bool KDirWatchPrivate::restartEntryScan(KDirWatch *instance, Entry *e, bool noti
     if (wasWatching == 0) {
         if (!notify) {
             QT_STATBUF stat_buf;
-            bool exists = (QT_STAT(QFile::encodeName(e->path).constData(), &stat_buf) == 0);
+            bool exists = (statPath(e->path, &stat_buf) == 0);
             if (exists) {
-                // ctime is the 'creation time' on windows, but with qMax
-                // we get the latest change of any kind, on any platform.
-                e->m_ctime = qMax(stat_buf.st_ctime, stat_buf.st_mtime);
+                e->m_ctime = statChangeTime(stat_buf);
                 e->m_status = Normal;
-                if (s_verboseDebug) {
+                if (verboseDebug) {
                     qCDebug(KDIRWATCH) << "Setting status to Normal for" << e << e->path;
                 }
                 e->m_nlink = stat_buf.st_nlink;
@@ -1204,7 +1218,7 @@ bool KDirWatchPrivate::restartEntryScan(KDirWatch *instance, Entry *e, bool noti
                 e->m_ctime = invalid_ctime;
                 e->m_status = NonExistent;
                 e->m_nlink = 0;
-                if (s_verboseDebug) {
+                if (verboseDebug) {
                     qCDebug(KDIRWATCH) << "Setting status to NonExistent for" << e << e->path;
                 }
             }
@@ -1261,7 +1275,7 @@ int KDirWatchPrivate::scanEntry(Entry *e)
         return NoChange;
     }
 
-    if (e->m_mode == FAMMode || e->m_mode == INotifyMode) {
+    if (e->m_mode == INotifyMode) {
         // we know nothing has changed, no need to stat
         if (!e->dirty) {
             return NoChange;
@@ -1282,15 +1296,13 @@ int KDirWatchPrivate::scanEntry(Entry *e)
     }
 
     QT_STATBUF stat_buf;
-    const bool exists = (QT_STAT(QFile::encodeName(e->path).constData(), &stat_buf) == 0);
+    const bool exists = (statPath(e->path, &stat_buf) == 0);
     if (exists) {
         if (e->m_status == NonExistent) {
-            // ctime is the 'creation time' on windows, but with qMax
-            // we get the latest change of any kind, on any platform.
-            e->m_ctime = qMax(stat_buf.st_ctime, stat_buf.st_mtime);
+            e->m_ctime = statChangeTime(stat_buf);
             e->m_status = Normal;
             e->m_ino = stat_buf.st_ino;
-            if (s_verboseDebug) {
+            if (verboseDebug) {
                 qCDebug(KDIRWATCH) << "Setting status to Normal for just created" << e << e->path;
             }
             // We need to make sure the entry isn't listed in its parent's subentries... (#222974, testMoveTo)
@@ -1300,8 +1312,9 @@ int KDirWatchPrivate::scanEntry(Entry *e)
         }
 
 #if 1 // for debugging the if() below
-        if (s_verboseDebug) {
-            struct tm *tmp = localtime(&e->m_ctime);
+        if (verboseDebug) {
+            const time_t ctimeSeconds = std::chrono::duration_cast<std::chrono::seconds>(e->m_ctime).count();
+            struct tm *tmp = localtime(&ctimeSeconds);
             char outstr[200];
             strftime(outstr, sizeof(outstr), "%H:%M:%S", tmp);
             qCDebug(KDIRWATCH) << e->path << "e->m_ctime=" << e->m_ctime << outstr << "stat_buf.st_ctime=" << stat_buf.st_ctime
@@ -1311,7 +1324,7 @@ int KDirWatchPrivate::scanEntry(Entry *e)
 #endif
 
         if ((e->m_ctime != invalid_ctime)
-            && (qMax(stat_buf.st_ctime, stat_buf.st_mtime) != e->m_ctime || stat_buf.st_ino != e->m_ino
+            && (statChangeTime(stat_buf) != e->m_ctime || stat_buf.st_ino != e->m_ino
                 || int(stat_buf.st_nlink) != int(e->m_nlink)
 #ifdef Q_OS_WIN
                 // on Windows, we trust QFSW to get it right, the ctime comparisons above
@@ -1320,7 +1333,7 @@ int KDirWatchPrivate::scanEntry(Entry *e)
                 || e->m_mode == QFSWatchMode
 #endif
                 )) {
-            e->m_ctime = qMax(stat_buf.st_ctime, stat_buf.st_mtime);
+            e->m_ctime = statChangeTime(stat_buf);
             e->m_nlink = stat_buf.st_nlink;
             if (e->m_ino != stat_buf.st_ino) {
                 // The file got deleted and recreated. We need to watch it again.
@@ -1370,7 +1383,7 @@ void KDirWatchPrivate::emitEvent(Entry *e, int event, const QString &fileName)
         }
     }
 
-    if (s_verboseDebug) {
+    if (verboseDebug) {
         qCDebug(KDIRWATCH) << event << path << e->m_clients.size() << "clients";
     }
 
@@ -1429,7 +1442,7 @@ void KDirWatchPrivate::slotRemoveDelayed()
 {
     delayRemove = false;
     // Removing an entry could also take care of removing its parent
-    // (e.g. in FAM or inotify mode), which would remove other entries in removeList,
+    // (e.g. in inotify mode), which would remove other entries in removeList,
     // so don't use Q_FOREACH or iterators here...
     while (!removeList.isEmpty()) {
         Entry *entry = *removeList.begin();
@@ -1438,11 +1451,11 @@ void KDirWatchPrivate::slotRemoveDelayed()
 }
 
 /* Scan all entries to be watched for changes. This is done regularly
- * when polling. FAM and inotify use a single-shot timer to call this slot delayed.
+ * when polling. inotify uses a single-shot timer to call this slot delayed.
  */
 void KDirWatchPrivate::slotRescan()
 {
-    if (s_verboseDebug) {
+    if (verboseDebug) {
         qCDebug(KDIRWATCH);
     }
 
@@ -1452,9 +1465,9 @@ void KDirWatchPrivate::slotRescan()
     // like showing a message box. We don't want to keep polling during
     // that time, otherwise the value of 'delayRemove' will be reset.
     // ### TODO: now the emitEvent delays emission, this can be cleaned up
-    bool timerRunning = timer.isActive();
+    bool timerRunning = m_statRescanTimer.isActive();
     if (timerRunning) {
-        timer.stop();
+        m_statRescanTimer.stop();
     }
 
     // We delay deletions of entries this way.
@@ -1492,7 +1505,7 @@ void KDirWatchPrivate::slotRescan()
         }
 
         const int ev = scanEntry(entry);
-        if (s_verboseDebug) {
+        if (verboseDebug) {
             qCDebug(KDIRWATCH) << "scanEntry for" << entry->path << "says" << ev;
         }
 
@@ -1500,12 +1513,16 @@ void KDirWatchPrivate::slotRescan()
 #if HAVE_SYS_INOTIFY_H
         case INotifyMode:
             if (ev == Deleted) {
-                if (s_verboseDebug) {
+                if (verboseDebug) {
                     qCDebug(KDIRWATCH) << "scanEntry says" << entry->path << "was deleted";
                 }
-                addEntry(nullptr, entry->parentDirectory(), entry, true);
+
+                // be safe, don't walk upwards on drive level or /
+                if (!entry->isRoot()) {
+                    addEntry(nullptr, entry->parentDirectory(), entry, true);
+                }
             } else if (ev == Created) {
-                if (s_verboseDebug) {
+                if (verboseDebug) {
                     qCDebug(KDIRWATCH) << "scanEntry says" << entry->path << "was created. wd=" << entry->wd;
                 }
                 if (entry->wd < 0) {
@@ -1515,7 +1532,6 @@ void KDirWatchPrivate::slotRescan()
             }
             break;
 #endif
-        case FAMMode:
         case QFSWatchMode:
             if (ev == Created) {
                 addWatch(entry);
@@ -1535,7 +1551,7 @@ void KDirWatchPrivate::slotRescan()
             QStringList pendingFileChanges = entry->m_pendingFileChanges;
             pendingFileChanges.removeDuplicates();
             for (const QString &changedFilename : std::as_const(pendingFileChanges)) {
-                if (s_verboseDebug) {
+                if (verboseDebug) {
                     qCDebug(KDIRWATCH) << "processing pending file change for" << changedFilename;
                 }
                 emitEvent(entry, Changed, changedFilename);
@@ -1550,7 +1566,7 @@ void KDirWatchPrivate::slotRescan()
     }
 
     if (timerRunning) {
-        timer.start(freq);
+        m_statRescanTimer.start(freq);
     }
 
 #if HAVE_SYS_INOTIFY_H
@@ -1597,208 +1613,64 @@ void KDirWatchPrivate::unref(KDirWatch *watch)
     }
 }
 
-#if HAVE_FAM
-void KDirWatchPrivate::famEventReceived()
+#if HAVE_SYS_INOTIFY_H
+QString KDirWatchPrivate::inotifyEventName(const inotify_event *event) const
 {
-    static FAMEvent fe;
-
-    delayRemove = true;
-
-    while (use_fam && FAMPending(&fc)) {
-        if (FAMNextEvent(&fc, &fe) == -1) {
-            disableFAM();
-        } else {
-            checkFAMEvent(&fe);
-        }
+    // FIXME: mind that this code is wrong when multiple bits are set in the same mask
+    if (event->mask & IN_OPEN) {
+        return QStringLiteral("OPEN");
     }
-
-    QTimer::singleShot(0, this, &KDirWatchPrivate::slotRemoveDelayed);
-}
-
-void KDirWatchPrivate::disableFAM()
-{
-    qCWarning(KCOREADDONS_DEBUG) << "FAM connection problem, switching to a different system.";
-    use_fam = false;
-    delete sn;
-    sn = nullptr;
-
-    // Replace all FAMMode entries with another system (INotify/QFSW/Stat)
-    for (auto it = m_mapEntries.begin(); it != m_mapEntries.end(); ++it) {
-        if ((*it).m_mode == FAMMode && !(*it).m_clients.empty()) {
-            Entry *e = &(*it);
-            addWatch(e);
-        }
+    if (event->mask & IN_CLOSE_NOWRITE) {
+        return QStringLiteral("CLOSE_NOWRITE");
     }
-}
-
-void KDirWatchPrivate::checkFAMEvent(FAMEvent *fe)
-{
-    Entry *e = nullptr;
-    EntryMap::Iterator it = m_mapEntries.begin();
-    for (; it != m_mapEntries.end(); ++it)
-        if (FAMREQUEST_GETREQNUM(&((*it).fr)) == FAMREQUEST_GETREQNUM(&(fe->fr))) {
-            e = &(*it);
-            break;
-        }
-
-    // Don't be too verbose ;-)
-    if ((fe->code == FAMExists) || (fe->code == FAMEndExist) || (fe->code == FAMAcknowledge)) {
-        if (e) {
-            e->m_famReportedSeen = true;
-        }
-        return;
+    if (event->mask & IN_CLOSE_WRITE) {
+        return QStringLiteral("CLOSE_WRITE");
     }
-
-    if (isNoisyFile(fe->filename)) {
-        return;
+    if (event->mask & IN_MOVED_TO) {
+        return QStringLiteral("MOVED_TO");
     }
-
-    // Entry *e = static_cast<Entry*>(fe->userdata);
-
-    if (s_verboseDebug) { // don't enable this except when debugging, see #88538
-        qCDebug(KDIRWATCH) << "Processing FAM event ("
-                           << ((fe->code == FAMChanged)              ? "FAMChanged"
-                                   : (fe->code == FAMDeleted)        ? "FAMDeleted"
-                                   : (fe->code == FAMStartExecuting) ? "FAMStartExecuting"
-                                   : (fe->code == FAMStopExecuting)  ? "FAMStopExecuting"
-                                   : (fe->code == FAMCreated)        ? "FAMCreated"
-                                   : (fe->code == FAMMoved)          ? "FAMMoved"
-                                   : (fe->code == FAMAcknowledge)    ? "FAMAcknowledge"
-                                   : (fe->code == FAMExists)         ? "FAMExists"
-                                   : (fe->code == FAMEndExist)       ? "FAMEndExist"
-                                                                     : "Unknown Code")
-                           << ", " << fe->filename << ", Req " << FAMREQUEST_GETREQNUM(&(fe->fr)) << ") e=" << e;
+    if (event->mask & IN_MOVED_FROM) {
+        return QStringLiteral("MOVED_FROM");
     }
-
-    if (!e) {
-        // this happens e.g. for FAMAcknowledge after deleting a dir...
-        //    qCDebug(KDIRWATCH) << "No entry for FAM event ?!";
-        return;
+    if (event->mask & IN_MOVE) {
+        return QStringLiteral("MOVE");
     }
-
-    if (e->m_status == NonExistent) {
-        qCDebug(KDIRWATCH) << "FAM event for nonExistent entry " << e->path;
-        return;
+    if (event->mask & IN_CREATE) {
+        return QStringLiteral("CREATE");
     }
-
-    // Delayed handling. This rechecks changes with own stat calls.
-    e->dirty = true;
-    if (!rescan_timer.isActive()) {
-        rescan_timer.start(m_PollInterval); // singleshot
+    if (event->mask & IN_DELETE) {
+        return QStringLiteral("DELETE");
     }
-
-    // needed FAM control actions on FAM events
-    switch (fe->code) {
-    case FAMDeleted:
-        // fe->filename is an absolute path when a watched file-or-dir is deleted
-        if (!QDir::isRelativePath(QFile::decodeName(fe->filename))) {
-            FAMCancelMonitor(&fc, &(e->fr)); // needed ?
-            qCDebug(KDIRWATCH) << "Cancelled FAMReq" << FAMREQUEST_GETREQNUM(&(e->fr)) << "for" << e->path;
-            e->m_status = NonExistent;
-            e->m_ctime = invalid_ctime;
-            emitEvent(e, Deleted, e->path);
-            // If the parent dir was already watched, tell it something changed
-            Entry *parentEntry = entry(e->parentDirectory());
-            if (parentEntry) {
-                parentEntry->dirty = true;
-            }
-            // Add entry to parent dir to notice if the entry gets recreated
-            addEntry(nullptr, e->parentDirectory(), e, true /*isDir*/);
-        } else {
-            // A file in this directory has been removed, and wasn't explicitly watched.
-            // We could still inform clients, like inotify does? But stat can't.
-            // For now we just marked e dirty and slotRescan will emit the dir as dirty.
-            // qCDebug(KDIRWATCH) << "Got FAMDeleted for" << QFile::decodeName(fe->filename) << "in" << e->path << ". Absolute path -> NOOP!";
-        }
-        break;
-
-    case FAMCreated: {
-        // check for creation of a directory we have to watch
-        QString tpath(e->path + QLatin1Char('/') + QFile::decodeName(fe->filename));
-
-        // This code is very similar to the one in inotifyEventReceived...
-        Entry *sub_entry = e->findSubEntry(tpath);
-        if (sub_entry /*&& sub_entry->isDir*/) {
-            // We were waiting for this new file/dir to be created.  We don't actually
-            // emit an event here, as the rescan_timer will re-detect the creation and
-            // do the signal emission there.
-            sub_entry->dirty = true;
-            rescan_timer.start(0); // process this asap, to start watching that dir
-        } else if (e->isDir && !e->m_clients.empty()) {
-            bool isDir = false;
-            const QList<const Client *> clients = e->clientsForFileOrDir(tpath, &isDir);
-            for (const Client *client : clients) {
-                addEntry(client->instance, tpath, nullptr, isDir, isDir ? client->m_watchModes : KDirWatch::WatchDirOnly);
-            }
-
-            if (!clients.isEmpty()) {
-                emitEvent(e, Created, tpath);
-
-                qCDebug(KDIRWATCH).nospace() << clients.count() << " instance(s) monitoring the new " << (isDir ? "dir " : "file ") << tpath;
-            }
-        }
-    } break;
-    default:
-        break;
+    if (event->mask & IN_DELETE_SELF) {
+        return QStringLiteral("DELETE_SELF");
     }
-}
-#else
-void KDirWatchPrivate::famEventReceived()
-{
-    qCWarning(KCOREADDONS_DEBUG) << "Fam event received but FAM is not supported";
+    if (event->mask & IN_MOVE_SELF) {
+        return QStringLiteral("MOVE_SELF");
+    }
+    if (event->mask & IN_ATTRIB) {
+        return QStringLiteral("ATTRIB");
+    }
+    if (event->mask & IN_MODIFY) {
+        return QStringLiteral("MODIFY");
+    }
+    if (event->mask & IN_ACCESS) {
+        return QStringLiteral("ACCESS");
+    }
+    if (event->mask & IN_IGNORED) {
+        return QStringLiteral("IGNORED");
+    }
+    if (event->mask & IN_UNMOUNT) {
+        return QStringLiteral("IN_UNMOUNT");
+    }
+    return QStringLiteral("UNKNOWN");
 }
 #endif
-
-void KDirWatchPrivate::statistics()
-{
-    EntryMap::Iterator it;
-
-    qCDebug(KDIRWATCH) << "Entries watched:";
-    if (m_mapEntries.count() == 0) {
-        qCDebug(KDIRWATCH) << "  None.";
-    } else {
-        it = m_mapEntries.begin();
-        for (; it != m_mapEntries.end(); ++it) {
-            Entry *e = &(*it);
-            qCDebug(KDIRWATCH) << "  " << *e;
-
-            for (const Client &c : e->m_clients) {
-                QByteArray pending;
-                if (c.watchingStopped) {
-                    if (c.pending & Deleted) {
-                        pending += "deleted ";
-                    }
-                    if (c.pending & Created) {
-                        pending += "created ";
-                    }
-                    if (c.pending & Changed) {
-                        pending += "changed ";
-                    }
-                    if (!pending.isEmpty()) {
-                        pending = " (pending: " + pending + ')';
-                    }
-                    pending = ", stopped" + pending;
-                }
-                qCDebug(KDIRWATCH) << "    by " << c.instance->objectName() << " (" << c.count << " times)" << pending;
-            }
-            if (!e->m_entries.isEmpty()) {
-                qCDebug(KDIRWATCH) << "    dependent entries:";
-                for (Entry *d : std::as_const(e->m_entries)) {
-                    qCDebug(KDIRWATCH) << "      " << d << d->path << (d->m_status == NonExistent ? "NonExistent" : "EXISTS!!! ERROR!");
-                    if (s_verboseDebug) {
-                        Q_ASSERT(d->m_status == NonExistent); // it doesn't belong here otherwise
-                    }
-                }
-            }
-        }
-    }
-}
 
 #if HAVE_QFILESYSTEMWATCHER
 // Slot for QFileSystemWatcher
 void KDirWatchPrivate::fswEventReceived(const QString &path)
 {
-    if (s_verboseDebug) {
+    if (verboseDebug) {
         qCDebug(KDIRWATCH) << path;
     }
 
@@ -1807,17 +1679,16 @@ void KDirWatchPrivate::fswEventReceived(const QString &path)
         Entry *entry = &it.value();
         entry->dirty = true;
         const int ev = scanEntry(entry);
-        if (s_verboseDebug) {
+        if (verboseDebug) {
             qCDebug(KDIRWATCH) << "scanEntry for" << entry->path << "says" << ev;
         }
         if (ev != NoChange) {
             emitEvent(entry, ev);
         }
         if (ev == Deleted) {
-            if (entry->isDir) {
+            // be safe, don't walk upwards on drive level or /
+            if (!entry->isRoot()) {
                 addEntry(nullptr, entry->parentDirectory(), entry, true);
-            } else {
-                addEntry(nullptr, QFileInfo(entry->path).absolutePath(), entry, true);
             }
         } else if (ev == Created) {
             // We were waiting for it to appear; now watch it
@@ -1863,13 +1734,6 @@ bool KDirWatch::exists()
     return s_pKDirWatchSelf.exists() && dwp_self.hasLocalData();
 }
 
-static void postRoutine_KDirWatch()
-{
-    if (s_pKDirWatchSelf.exists()) {
-        s_pKDirWatchSelf()->deleteQFSWatcher();
-    }
-}
-
 KDirWatch::KDirWatch(QObject *parent)
     : QObject(parent)
     , d(createPrivate())
@@ -1878,11 +1742,6 @@ KDirWatch::KDirWatch(QObject *parent)
     static QBasicAtomicInt nameCounter = Q_BASIC_ATOMIC_INITIALIZER(1);
     const int counter = nameCounter.fetchAndAddRelaxed(1); // returns the old value
     setObjectName(QStringLiteral("KDirWatch-%1").arg(counter));
-
-    if (counter == 1) { // very first KDirWatch instance
-        // Must delete QFileSystemWatcher before qApp is gone - bug 261541
-        qAddPostRoutine(postRoutine_KDirWatch);
-    }
 }
 
 KDirWatch::~KDirWatch()
@@ -1921,11 +1780,11 @@ QDateTime KDirWatch::ctime(const QString &_path) const
 {
     KDirWatchPrivate::Entry *e = d->entry(_path);
 
-    if (!e) {
+    if (!e || e->m_ctime == invalid_ctime) {
         return QDateTime();
     }
 
-    return QDateTime::fromSecsSinceEpoch(e->m_ctime);
+    return QDateTime::fromMSecsSinceEpoch(std::chrono::duration_cast<std::chrono::milliseconds>(e->m_ctime).count());
 }
 
 void KDirWatch::removeDir(const QString &_path)
@@ -2003,22 +1862,6 @@ bool KDirWatch::contains(const QString &_path) const
     return false;
 }
 
-void KDirWatch::deleteQFSWatcher()
-{
-    delete d->fsWatcher;
-    d->fsWatcher = nullptr;
-    d = nullptr;
-}
-
-void KDirWatch::statistics()
-{
-    if (!dwp_self.hasLocalData()) {
-        qCDebug(KDIRWATCH) << "KDirWatch not used";
-        return;
-    }
-    dwp_self.localData()->statistics();
-}
-
 void KDirWatch::setCreated(const QString &_file)
 {
     qCDebug(KDIRWATCH) << objectName() << "emitting created" << _file;
@@ -2040,13 +1883,6 @@ KDirWatch::Method KDirWatch::internalMethod() const
 {
     // This reproduces the logic in KDirWatchPrivate::addWatch
     switch (d->m_preferredMethod) {
-    case KDirWatch::FAM:
-#if HAVE_FAM
-        if (d->use_fam) {
-            return KDirWatch::FAM;
-        }
-#endif
-        break;
     case KDirWatch::INotify:
 #if HAVE_SYS_INOTIFY_H
         if (d->supports_inotify) {
@@ -2067,11 +1903,6 @@ KDirWatch::Method KDirWatch::internalMethod() const
 #if HAVE_SYS_INOTIFY_H
     if (d->supports_inotify) {
         return KDirWatch::INotify;
-    }
-#endif
-#if HAVE_FAM
-    if (d->use_fam) {
-        return KDirWatch::FAM;
     }
 #endif
 #if HAVE_QFILESYSTEMWATCHER
@@ -2113,5 +1944,3 @@ bool KDirWatch::event(QEvent *event)
 
 #include "moc_kdirwatch.cpp"
 #include "moc_kdirwatch_p.cpp"
-
-// sven

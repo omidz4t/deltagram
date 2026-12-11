@@ -1,40 +1,93 @@
 version: 2.1
 
+orbs:
+  codecov: codecov/codecov@6.1.0
+
 commands:
   linux-setup:
     steps:
-    - run: sudo apt-get update
-    # NEEDRESTART_MODE prevents automatic restarts which seem to hang.
-    - run: sudo NEEDRESTART_MODE=l apt-get install -y cmake ${TOOLCHAIN_PACKAGES}
-    - run: sudo NEEDRESTART_MODE=l apt-get install -y libcmocka-dev libcjson-dev
+      - run: sudo apt-get update
+      # NEEDRESTART_MODE prevents automatic restarts which seem to hang.
+      - run: sudo NEEDRESTART_MODE=l  apt-get install -y cmake ${TOOLCHAIN_PACKAGES}
+      - run: sudo NEEDRESTART_MODE=l apt-get install -y libcmocka-dev libcjson-dev
+  build-with-cmocka-from-source:
+    # For whatever reason, cmocka find stopped working on dockercross at some point.
+    steps:
+      - run: git clone --branch cmocka-1.1.5 --depth 1 https://github.com/clibs/cmocka.git ~/cmocka
+      - run: >
+          cd $(mktemp -d /tmp/build.XXXX) &&
+          cmake ~/cmocka &&
+          make &&
+          sudo make install
+      - run: >
+          cmake -DWITH_TESTS=ON \
+            -DWITH_EXAMPLES=ON \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DSANITIZE=OFF \
+            -DCOVERAGE="${CMAKE_COVERAGE:='OFF'}" \
+            -DCMOCKA_INCLUDE_DIR=/usr/local/include \
+            -DCMOCKA_LIBRARIES=/usr/local/lib/libcmocka.so
+      - run: make -j 16 VERBOSE=1
   build:
     steps:
-    - run: >
-        cmake -DWITH_TESTS=ON \
-          -DWITH_EXAMPLES=ON \
-          -DCMAKE_BUILD_TYPE=Debug \
-          -DSANITIZE=OFF \
-          -DCOVERAGE="${CMAKE_COVERAGE:='OFF'}" \
-          .
-    - run: make -j 16 VERBOSE=1
+      - run: >
+          cmake -DWITH_TESTS=ON \
+            -DWITH_EXAMPLES=ON \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DSANITIZE=OFF \
+            -DCOVERAGE="${CMAKE_COVERAGE:='OFF'}" \
+            .
+      - run: make -j 16 VERBOSE=1
+  build-sanitized:
+    steps:
+      - run: >
+          cmake -DWITH_TESTS=ON \
+            -DWITH_EXAMPLES=ON \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DSANITIZE=ON \
+            .
+      - run: make -j 16 VERBOSE=1
   build-release:
     steps:
-    - run: >
-        cmake -DWITH_TESTS=ON \
-          -DCMAKE_BUILD_TYPE=Release \
-          .
-    - run: make -j 16 VERBOSE=1
+      - run: >
+          cmake -DWITH_TESTS=ON \
+            -DCMAKE_BUILD_TYPE=Release \
+            .
+      - run: make -j 16 VERBOSE=1
+  run-linkage-tests:
+    steps:
+      - run:
+          name: Linkage test (static, C-only toolchain)
+          command: |
+            BUILD=$(mktemp -d) INST=$(mktemp -d) LB=$(mktemp -d)
+            # Building without tests must not require a C++ compiler
+            cmake -S . -B "$BUILD" -DCMAKE_BUILD_TYPE=Debug -DSANITIZE=OFF -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_PREFIX="$INST" -DCMAKE_CXX_COMPILER=/nonexistent
+            cmake --build "$BUILD" --parallel
+            cmake --install "$BUILD"
+            cmake -S test/linkage -B "$LB" -DCMAKE_PREFIX_PATH="$INST"
+            cmake --build "$LB"
+            ctest --test-dir "$LB" -VV
+      - run:
+          name: Linkage test (shared, C-only toolchain)
+          command: |
+            BUILD=$(mktemp -d) INST=$(mktemp -d) LB=$(mktemp -d)
+            # Building without tests must not require a C++ compiler
+            cmake -S . -B "$BUILD" -DCMAKE_BUILD_TYPE=Debug -DSANITIZE=OFF -DBUILD_SHARED_LIBS=ON -DCMAKE_INSTALL_PREFIX="$INST" -DCMAKE_CXX_COMPILER=/nonexistent
+            cmake --build "$BUILD" --parallel
+            cmake --install "$BUILD"
+            cmake -S test/linkage -B "$LB" -DCMAKE_PREFIX_PATH="$INST"
+            cmake --build "$LB"
+            LD_LIBRARY_PATH="$INST/lib" ctest --test-dir "$LB" -VV
   test:
     steps:
-    - run: ctest -VV
-
-orbs:
-  codecov: codecov/codecov@3.2.2
+      - run: ctest -VV --output-junit ctest_out.xml
+      - store_test_results:
+          path: ctest_out.xml
 
 jobs:
   static-test:
     machine: &default-machine
-      image: ubuntu-2204:2023.07.2
+      image: ubuntu-2204:current
     environment:
       TOOLCHAIN_PACKAGES: g++
     steps:
@@ -44,14 +97,15 @@ jobs:
       - run: cppcheck --inline-suppr --error-exitcode=1 .
       - run: bash clang-format.sh --verbose
       - run: >
-          if ! $(git diff-index --quiet HEAD); then
+          if ! git diff-index --quiet HEAD; then
             echo "Code formatting doesn't conform to clang-format"
             echo "Please run clang-format.sh, commit the diff, and push to re-run CI"
             echo "Excerpt of the diff follows"
             git diff | head -n 20
+            exit 1
           fi
       - run: >
-          if doxygen Doxyfile | grep 'warning: '; then
+          if doxygen Doxyfile 2>&1 | grep 'warning: '; then
             echo "Doxygen warning (see above) -- misformatted docs?"
             exit 1
           fi
@@ -80,6 +134,7 @@ jobs:
             cat Testing/Temporary/MemoryChecker*
             exit 1
           fi;
+      - run-linkage-tests
 
   build-and-test-clang:
     machine:
@@ -93,6 +148,24 @@ jobs:
       - linux-setup
       - build
       - test
+      - run-linkage-tests
+
+  build-and-test-sanitized:
+    machine:
+      <<: *default-machine
+    environment:
+      TOOLCHAIN_PACKAGES: clang
+      CC: clang
+      CXX: clang++
+    steps:
+      - checkout
+      - linux-setup
+      - build-sanitized
+      # Ubuntu 22.04 raises mmap_rnd_bits to 28, which conflicts with ASan's
+      # fixed shadow memory offsets and causes random startup crashes.
+      # https://github.com/google/sanitizers/issues/1716
+      - run: sudo sysctl -w kernel.randomize_va_space=0
+      - test
 
   build-and-test-32b:
     machine:
@@ -102,7 +175,7 @@ jobs:
       - run: sudo apt-get update
       - run: sudo NEEDRESTART_MODE=l apt-get install -y cmake gcc-multilib g++-multilib libc6-dev-i386
       # Make cmocka from source w/ 32b setup
-      - run: git clone https://git.cryptomilk.org/projects/cmocka.git ~/cmocka
+      - run: git clone --branch cmocka-1.1.5 --depth 1 https://github.com/clibs/cmocka.git ~/cmocka
       - run: >
           cd $(mktemp -d /tmp/build.XXXX) &&
           cmake ~/cmocka -DCMAKE_TOOLCHAIN_FILE=~/cmocka/cmake/Toolchain-cross-m32.cmake &&
@@ -159,14 +232,14 @@ jobs:
 
   build-bazel:
     machine:
-      image: ubuntu-2204:2023.07.2
+      <<: *default-machine
     environment:
       TOOLCHAIN_PACKAGES: g++
     steps:
       - checkout
       - linux-setup
       - run: sudo apt install apt-transport-https curl gnupg
-      - run: curl -fsSL https://bazel.build/bazel-release.pub.gpg | gpg --dearmor > bazel.gpg
+      - run: curl -fsSL https://storage.googleapis.com/bazel-apt/doc/apt-key.pub.gpg | gpg --dearmor > bazel.gpg
       - run: sudo mv bazel.gpg /etc/apt/trusted.gpg.d/
       - run: echo "deb [arch=amd64] https://storage.googleapis.com/bazel-apt stable jdk1.8" | sudo tee /etc/apt/sources.list.d/bazel.list
       - run: sudo apt update
@@ -178,12 +251,13 @@ jobs:
 
   build-and-test-osx:
     macos:
-      xcode: 12.5.1
+      xcode: 16.4.0
+    resource_class: m4pro.medium
     steps:
       - checkout
       - run: bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
       - run: brew install cmocka cmake
-      - build
+      - build-sanitized
       - test
 
   
@@ -194,16 +268,73 @@ jobs:
       shell: 'bash.exe'
     steps:
       - checkout
-      - run: choco install cmake -y
-      - run: git clone https://git.cryptomilk.org/projects/cmocka.git
-      - run: cd cmocka && git checkout tags/cmocka-1.1.5 
-      - run: /c/Program\ Files/Cmake/bin/cmake -S cmocka -B cmocka_build
-      - run: /c/Program\ Files/Cmake/bin/cmake --build cmocka_build
-      - run: /c/Program\ Files/Cmake/bin/cmake -S . -B libcbor_build -DWITH_TESTS=ON -DCMOCKA_INCLUDE_DIR=cmocka/include -DCMOCKA_LIBRARIES=$(pwd)/cmocka_build/src/Debug/cmocka.lib
-      - run: /c/Program\ Files/Cmake/bin/cmake --build libcbor_build
-      - run: >
-          export PATH="$(pwd)/cmocka_build/src/Debug/:$PATH" &&
-          /c/Program\ Files/Cmake/bin/ctest.exe --test-dir libcbor_build --output-on-failure
+      - run: choco install cmake ninja -y
+      - restore_cache:
+          keys:
+            - cmocka-win-ninja-v1-1.1.5
+      - run:
+          name: Build cmocka (skipped if cached)
+          command: |
+            if [ -f cmocka_build/src/cmocka.lib ]; then
+              echo "Using cached cmocka build"
+            else
+              git clone https://github.com/clibs/cmocka.git
+              cd cmocka && git checkout tags/cmocka-1.1.5 && cd ..
+              cat > _build_cmocka.bat \<< 'BEOF'
+            @echo off
+            set "VSWHERE=C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+            for /f "usebackq delims=" %%i in (`"%VSWHERE%" -latest -property installationPath`) do set "VSDIR=%%i"
+            call "%VSDIR%\VC\Auxiliary\Build\vcvarsall.bat" x64 || exit /b 1
+            cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug -S cmocka -B cmocka_build || exit /b 1
+            cmake --build cmocka_build --parallel || exit /b 1
+            BEOF
+              cmd //c _build_cmocka.bat
+            fi
+      - save_cache:
+          key: cmocka-win-ninja-v1-1.1.5
+          paths:
+            - cmocka
+            - cmocka_build
+      - run:
+          name: Configure, build, and test libcbor
+          command: |
+            cat > _build_libcbor.bat \<< 'BEOF'
+            @echo off
+            set "VSWHERE=C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+            for /f "usebackq delims=" %%i in (`"%VSWHERE%" -latest -property installationPath`) do set "VSDIR=%%i"
+            call "%VSDIR%\VC\Auxiliary\Build\vcvarsall.bat" x64 || exit /b 1
+            cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug -DWITH_TESTS=ON -DWITH_EXAMPLES=ON -DCMOCKA_INCLUDE_DIR=cmocka\include -DCMOCKA_LIBRARIES=%cd%\cmocka_build\src\cmocka.lib -S . -B libcbor_build || exit /b 1
+            cmake --build libcbor_build --parallel || exit /b 1
+            set PATH=%cd%\cmocka_build\src;%PATH%
+            ctest --test-dir libcbor_build --output-on-failure || exit /b 1
+            BEOF
+            cmd //c _build_libcbor.bat
+
+  build-and-test-mips: &dockcross-job
+    docker:
+      - image: dockcross/linux-mips-lts
+    steps: 
+      - checkout
+      - attach_workspace:
+          at: /home/circleci/project
+      - build-with-cmocka-from-source
+      - test
+
+  build-and-test-mipsel:
+    <<: *dockcross-job
+    docker:
+      - image: dockcross/linux-mipsel-lts
+
+
+  build-and-test-riscv64: &dockcross-job
+    docker:
+      - image: dockcross/linux-riscv64
+    steps: 
+      - checkout
+      - attach_workspace:
+          at: /home/circleci/project
+      - build-with-cmocka-from-source
+      - test
 
 workflows:
   build-and-test:
@@ -211,10 +342,14 @@ workflows:
       - static-test
       - build-and-test
       - build-and-test-clang
+      - build-and-test-sanitized
       - build-and-test-32b
       - build-and-test-release-clang
       - build-and-test-arm
       - build-and-test-win
+      - build-and-test-mips
+      - build-and-test-mipsel
+      - build-and-test-riscv64
       - build-bazel
       - llvm-coverage
       # OSX builds are expensive, run only on master

@@ -54,7 +54,7 @@ const auto handleCloser = [](HANDLE h) {
 };
 typedef std::unique_ptr<std::remove_pointer<HANDLE>::type, decltype(handleCloser)> ScopedHANDLE;
 
-/** Make sure the NetApi functions are called with the correct level argument (for template functions)
+/* Make sure the NetApi functions are called with the correct level argument (for template functions)
  * This argument can be retrieved by using NetApiTypeInfo<T>::level. In order to do so the type must be
  * registered by writing e.g. NETAPI_TYPE_INFO(GROUP_INFO, 0) for GROUP_INFO_0
  */
@@ -64,7 +64,9 @@ struct NetApiTypeInfo {
 #define NETAPI_TYPE_INFO(prefix, n)                                                                                                                            \
     template<>                                                                                                                                                 \
     struct NetApiTypeInfo<prefix##_##n> {                                                                                                                      \
-        enum { level = n };                                                                                                                                    \
+        enum {                                                                                                                                                 \
+            level = n                                                                                                                                          \
+        };                                                                                                                                                     \
     };
 NETAPI_TYPE_INFO(GROUP_INFO, 0)
 NETAPI_TYPE_INFO(GROUP_INFO, 3)
@@ -90,7 +92,7 @@ ScopedNetApiBuffer<T> getUserInfo(LPCWSTR server, const QString &userName, NET_A
 }
 
 // enumeration functions
-/** simplify calling the Net*Enum functions to prevent copy and paste for allUsers(), allUserNames(), allGroups(), allGroupNames()
+/* simplify calling the Net*Enum functions to prevent copy and paste for allUsers(), allUserNames(), allGroups(), allGroupNames()
  * @tparam T The type that is enumerated (e.g. USER_INFO_11) Must be registered using NETAPI_TYPE_INFO.
  * @param callback Callback for each listed object. Signature: void(const T&)
  * @param enumFunc This function enumerates the data using a Net* function.
@@ -218,7 +220,7 @@ public:
     QString homeDir;
     bool isAdmin;
 
-    /** Creates a user info from a SID (never returns null) */
+    /* Creates a user info from a SID (never returns null) */
     static Ptr create(KUserId uid)
     {
         if (!uid.isValid()) {
@@ -243,7 +245,7 @@ public:
         }
         // now get the server name to query (could be null for local machine)
         LPWSTR servernameTmp = nullptr;
-        NET_API_STATUS status = NetGetAnyDCName(nullptr, 0, (LPBYTE *)&servernameTmp);
+        NET_API_STATUS status = NetGetAnyDCName(nullptr, nullptr, (LPBYTE *)&servernameTmp);
         if (status != NERR_Success) {
             // this always fails on my desktop system, don't spam the output
             // qDebug("NetGetAnyDCName failed with error %d", status);
@@ -536,7 +538,7 @@ static QString nameFromGroupId(KGroupId gid)
     WCHAR domainBuffer[UNLEN + 1];
     SID_NAME_USE eUse;
     QString name;
-    if (LookupAccountSidW(NULL, gid.nativeId(), buffer, &bufferLen, domainBuffer, &domainBufferLen, &eUse)) {
+    if (LookupAccountSidW(nullptr, gid.nativeId(), buffer, &bufferLen, domainBuffer, &domainBufferLen, &eUse)) {
         if (eUse == SidTypeGroup || eUse == SidTypeWellKnownGroup) {
             name = QString::fromWCharArray(buffer);
         } else {
@@ -712,7 +714,7 @@ static QString sidToString(void *sid)
 
 struct WindowsSIDWrapper : public QSharedData {
     char sidBuffer[SECURITY_MAX_SID_SIZE];
-    /** @return a copy of @p sid or null if sid is not valid or an error occurs */
+    /* @return a copy of @p sid or null if sid is not valid or an error occurs */
     static WindowsSIDWrapper *copySid(PSID sid)
     {
         if (!sid || !IsValidSid(sid)) {
@@ -799,7 +801,7 @@ QString KUserOrGroupId<void *>::toString() const
     return sidToString(data ? data->sidBuffer : nullptr);
 }
 
-/** T must be either KUserId or KGroupId, Callback has signature T(PSID, SID_NAME_USE) */
+/* T must be either KUserId or KGroupId, Callback has signature T(PSID, SID_NAME_USE) */
 template<class T, class Callback>
 static T sidFromName(const QString &name, Callback callback)
 {
@@ -899,7 +901,7 @@ KGroupId KGroupId::currentEffectiveGroupId()
     return currentGroupId();
 }
 
-KCOREADDONS_EXPORT uint qHash(const KUserId &id, uint seed)
+KCOREADDONS_EXPORT size_t qHash(const KUserId &id, size_t seed)
 {
     if (!id.isValid()) {
         return seed;
@@ -909,7 +911,7 @@ KCOREADDONS_EXPORT uint qHash(const KUserId &id, uint seed)
     return qHash(QByteArray::fromRawData(sid, GetLengthSid(sid)), seed);
 }
 
-KCOREADDONS_EXPORT uint qHash(const KGroupId &id, uint seed)
+KCOREADDONS_EXPORT size_t qHash(const KGroupId &id, size_t seed)
 {
     if (!id.isValid()) {
         return seed;

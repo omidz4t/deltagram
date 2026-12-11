@@ -128,6 +128,9 @@ class ReleaseFixture:
         (self.root / 'nix').mkdir()
         for name in NIX_SCRIPTS:
             shutil.copyfile(ROOT / 'nix' / name, self.root / 'nix' / name)
+        rust_stub = self.root / 'nix' / 'build-tdesktop-rust.sh'
+        rust_stub.write_text('#!/usr/bin/env bash\nexit 0\n')
+        rust_stub.chmod(0o755)
         options = self.root / 'tdesktop/Telegram/cmake/telegram_options.cmake'
         options.parent.mkdir(parents=True)
         shutil.copyfile(ROOT / 'tdesktop/Telegram/cmake/telegram_options.cmake', options)
@@ -161,14 +164,17 @@ class ReleaseFixture:
             (self.build_dir / name).write_text('preserved incremental record')
 
     def write_cache(self, mode, api_id='', api_hash=''):
+        rust_lib = self.data / 'tdesktop-rust/out/lib/libtdesktop_rust.a'
         if mode == 'test':
             body = ('TDESKTOP_API_TEST:BOOL=ON\n'
                     'TDESKTOP_API_ID:STRING=0\n'
-                    'TDESKTOP_API_HASH:STRING=\n')
+                    'TDESKTOP_API_HASH:STRING=\n'
+                    f'DESKTOP_APP_TDESKTOP_RUST_LIBRARY:FILEPATH={rust_lib}\n')
         else:
             body = (f'TDESKTOP_API_TEST:BOOL=OFF\n'
                     f'TDESKTOP_API_ID:STRING={api_id}\n'
-                    f'TDESKTOP_API_HASH:STRING={api_hash}\n')
+                    f'TDESKTOP_API_HASH:STRING={api_hash}\n'
+                    f'DESKTOP_APP_TDESKTOP_RUST_LIBRARY:FILEPATH={rust_lib}\n')
         (self.build_dir / 'CMakeCache.txt').write_text(body)
 
     def ninja_text(self):

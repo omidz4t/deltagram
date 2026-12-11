@@ -15,16 +15,25 @@
 
 #include "pic_p.h"
 #include "rle_p.h"
+#include "scanlineconverter_p.h"
 #include "util_p.h"
 
+#include <QColorSpace>
 #include <QDataStream>
-#include <QDebug>
 #include <QImage>
+#include <QLoggingCategory>
 #include <QVariant>
+
 #include <algorithm>
 #include <functional>
 #include <qendian.h>
 #include <utility>
+
+#ifdef QT_DEBUG
+Q_LOGGING_CATEGORY(LOG_PICPLUGIN, "kf.imageformats.plugins.pic", QtDebugMsg)
+#else
+Q_LOGGING_CATEGORY(LOG_PICPLUGIN, "kf.imageformats.plugins.pic", QtWarningMsg)
+#endif
 
 /**
  * Reads a PIC file header from a data stream.
@@ -190,7 +199,7 @@ static bool readRow(QDataStream &stream, QRgb *row, quint16 width, const QList<P
         if (channel.encoding == MixedRLE) {
             bool success = decodeRLEData(RLEVariant::PIC, stream, row, width, readPixel, updatePixel);
             if (!success) {
-                qDebug() << "decodeRLEData failed";
+                qCDebug(LOG_PICPLUGIN) << "decodeRLEData failed";
                 return false;
             }
         } else if (channel.encoding == Uncompressed) {
@@ -200,12 +209,12 @@ static bool readRow(QDataStream &stream, QRgb *row, quint16 width, const QList<P
             }
         } else {
             // unknown encoding
-            qDebug() << "Unknown encoding";
+            qCDebug(LOG_PICPLUGIN) << "Unknown encoding";
             return false;
         }
     }
     if (stream.status() != QDataStream::Ok) {
-        qDebug() << "DataStream status was" << stream.status();
+        qCDebug(LOG_PICPLUGIN) << "DataStream status was" << stream.status();
     }
     return stream.status() == QDataStream::Ok;
 }
@@ -229,7 +238,7 @@ bool SoftimagePICHandler::read(QImage *image)
     for (const PicChannel &channel : std::as_const(m_channels)) {
         if (channel.size != 8) {
             // we cannot read images that do not come in bytes
-            qDebug() << "Channel size was" << channel.size;
+            qCDebug(LOG_PICPLUGIN) << "Channel size was" << channel.size;
             m_state = Error;
             return false;
         }
@@ -240,7 +249,7 @@ bool SoftimagePICHandler::read(QImage *image)
 
     QImage img = imageAlloc(m_header.width, m_header.height, fmt);
     if (img.isNull()) {
-        qDebug() << "Failed to allocate image, invalid dimensions?" << QSize(m_header.width, m_header.height) << fmt;
+        qCDebug(LOG_PICPLUGIN) << "Failed to allocate image, invalid dimensions?" << QSize(m_header.width, m_header.height) << fmt;
         return false;
     }
 
@@ -249,7 +258,7 @@ bool SoftimagePICHandler::read(QImage *image)
     for (int y = 0; y < m_header.height; y++) {
         QRgb *row = reinterpret_cast<QRgb *>(img.scanLine(y));
         if (!readRow(m_dataStream, row, m_header.width, m_channels)) {
-            qDebug() << "readRow failed";
+            qCDebug(LOG_PICPLUGIN) << "readRow failed";
             m_state = Error;
             return false;
         }
@@ -261,17 +270,26 @@ bool SoftimagePICHandler::read(QImage *image)
     return true;
 }
 
-bool SoftimagePICHandler::write(const QImage &_image)
+bool SoftimagePICHandler::write(const QImage &image)
 {
-    bool alpha = _image.hasAlphaChannel();
-    const QImage image = _image.convertToFormat(alpha ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+    bool alpha = image.hasAlphaChannel();
+    auto tcs = QColorSpace();
+    auto tfmt = image.format();
+    auto cs = image.colorSpace();
+    if (cs.isValid() && cs.colorModel() == QColorSpace::ColorModel::Cmyk && tfmt == QImage::Format_CMYK8888) {
+        tcs = QColorSpace(QColorSpace::SRgb);
+        tfmt = QImage::Format_RGB32;
+    }
+    if (tfmt != QImage::Format_ARGB32 && tfmt != QImage::Format_RGB32) {
+        tfmt = alpha ? QImage::Format_ARGB32 : QImage::Format_RGB32;
+    }
 
     if (image.width() < 0 || image.height() < 0) {
-        qDebug() << "Image size invalid:" << image.width() << image.height();
+        qCDebug(LOG_PICPLUGIN) << "Image size invalid:" << image.width() << image.height();
         return false;
     }
     if (image.width() > 65535 || image.height() > 65535) {
-        qDebug() << "Image too big:" << image.width() << image.height();
+        qCDebug(LOG_PICPLUGIN) << "Image too big:" << image.width() << image.height();
         // there are only two bytes for each dimension
         return false;
     }
@@ -288,8 +306,10 @@ bool SoftimagePICHandler::write(const QImage &_image)
     }
     stream << channels;
 
+    ScanLineConverter scl(tfmt);
+    scl.setTargetColorSpace(tcs);
     for (int r = 0; r < image.height(); r++) {
-        const QRgb *row = reinterpret_cast<const QRgb *>(image.scanLine(r));
+        const QRgb *row = reinterpret_cast<const QRgb *>(scl.convertedScanLine(image, r));
 
         /* Write the RGB part of the scanline */
         auto rgbEqual = [](QRgb p1, QRgb p2) -> bool {

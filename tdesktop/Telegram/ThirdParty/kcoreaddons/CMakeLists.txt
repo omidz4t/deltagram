@@ -1,10 +1,10 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.30)
 
-set(KF_VERSION "5.116.0") # handled by release scripts
+set(KF_VERSION "6.32.0") # handled by release scripts
 project(KCoreAddons VERSION ${KF_VERSION})
 
 include(FeatureSummary)
-find_package(ECM 5.116.0  NO_MODULE)
+find_package(ECM 6.32.0 NO_MODULE)
 set_package_properties(ECM PROPERTIES TYPE REQUIRED DESCRIPTION "Extra CMake Modules." URL "https://commits.kde.org/extra-cmake-modules")
 feature_summary(WHAT REQUIRED_PACKAGES_NOT_FOUND FATAL_ON_MISSING_REQUIRED_PACKAGES)
 
@@ -20,24 +20,30 @@ include(ECMGenerateExportHeader)
 include(CMakePackageConfigHelpers)
 include(ECMSetupVersion)
 include(ECMGenerateHeaders)
+include(ECMGeneratePkgConfigFile)
 include(ECMQtDeclareLoggingCategory)
-include(ECMAddQch)
 include(ECMSetupQtPluginMacroNames)
 include(ECMDeprecationSettings)
+include(ECMGenerateQDoc)
+include(ECMInstalledLibraryCheck)
 
 set(EXCLUDE_DEPRECATED_BEFORE_AND_AT 0 CACHE STRING "Control the range of deprecated API excluded from the build [default=0].")
 
-option(BUILD_QCH "Build API documentation in QCH format (for e.g. Qt Assistant, Qt Creator & KDevelop)" OFF)
-add_feature_info(QCH ${BUILD_QCH} "API documentation in QCH format (for e.g. Qt Assistant, Qt Creator & KDevelop)")
+option(ENABLE_PCH "Enable precompile headers for faster builds" ON)
+option(KCOREADDONS_USE_QML "Build the QML plugin" ON)
 
-set(REQUIRED_QT_VERSION 5.15.2)
-find_package(Qt${QT_MAJOR_VERSION} ${REQUIRED_QT_VERSION} CONFIG REQUIRED Core)
+set(REQUIRED_QT_VERSION 6.10.0)
+find_package(Qt6 ${REQUIRED_QT_VERSION} CONFIG REQUIRED Core)
+if (KCOREADDONS_USE_QML)
+    find_package(Qt6 ${REQUIRED_QT_VERSION} CONFIG REQUIRED Qml Network)
+    find_package(Qt6 ${REQUIRED_QT_VERSION} CONFIG OPTIONAL_COMPONENTS QuickTest)
+    include(ECMQmlModule)
+endif()
 
 ecm_setup_qtplugin_macro_names(
-    JSON_NONE
+    MACRO_NAMES
         "K_PLUGIN_FACTORY"
         "K_PLUGIN_CLASS"
-    JSON_ARG2
         "K_PLUGIN_FACTORY_WITH_JSON"
         "K_PLUGIN_CLASS_WITH_JSON"
     CONFIG_CODE_VARIABLE
@@ -49,13 +55,6 @@ if(NOT WIN32)
 endif()
 
 # Configure checks for kdirwatch
-find_package(FAM)
-
-set_package_properties(FAM PROPERTIES
-     PURPOSE "Provides file alteration notification facilities using a separate service. FAM provides additional support for NFS.")
-
-set(HAVE_FAM ${FAM_FOUND})
-
 option(ENABLE_INOTIFY "Try to use inotify for directory monitoring" ON)
 if(ENABLE_INOTIFY)
     # Find libinotify
@@ -63,8 +62,19 @@ if(ENABLE_INOTIFY)
     set_package_properties(Inotify PROPERTIES
         PURPOSE "Filesystem alteration notifications using inotify")
     set(HAVE_SYS_INOTIFY_H ${Inotify_FOUND})
+    # If we're using libinotify-kqueue, check for the direct mode support
+    if(Inotify_FOUND)
+        set(CMAKE_REQUIRED_INCLUDES ${Inotify_INCLUDE_DIRS})
+        set(CMAKE_REQUIRED_LIBRARIES Inotify::Inotify)
+        check_symbol_exists(libinotify_direct_readv "sys/inotify.h" HAVE_INOTIFY_DIRECT_READV)
+    endif()
 else()
     set(HAVE_SYS_INOTIFY_H FALSE)
+endif()
+
+if (CMAKE_SYSTEM_NAME MATCHES "Linux")
+    find_package(LibMount REQUIRED)
+    set(HAVE_LIB_MOUNT ${LibMount_FOUND})
 endif()
 
 set(HAVE_PROCSTAT FALSE)
@@ -85,9 +95,31 @@ if (BSDLIKE)
     endif()
 endif()
 
-if(NOT WIN32) # never relevant there
-    find_package(Qt${QT_MAJOR_VERSION}DBus ${QT_MIN_VERSION} CONFIG)
-    set(HAVE_QTDBUS ${Qt${QT_MAJOR_VERSION}DBus_FOUND})
+option(BUILD_PYTHON_BINDINGS "Build Python bindings" ON)
+
+# Only Linux and FreeBSD CI has the relevant packages
+if (ANDROID OR APPLE OR WIN32 OR HAIKU OR NOT BUILD_SHARED_LIBS)
+    set(BUILD_PYTHON_BINDINGS OFF)
+endif()
+
+if (BUILD_PYTHON_BINDINGS)
+    find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter Development)
+    find_package(Shiboken6 REQUIRED)
+    find_package(PySide6 REQUIRED)
+endif()
+
+add_feature_info(PYTHON_BINDINGS ${BUILD_PYTHON_BINDINGS} "Python bindings")
+
+# shall we use DBus?
+# enabled per default on Linux & BSD systems
+set(USE_DBUS_DEFAULT OFF)
+if(UNIX AND NOT APPLE AND NOT ANDROID AND NOT HAIKU)
+    set(USE_DBUS_DEFAULT ON)
+endif()
+option(USE_DBUS "Build components using DBus" ${USE_DBUS_DEFAULT})
+if(USE_DBUS)
+    find_package(Qt6DBus ${REQUIRED_QT_VERSION} CONFIG REQUIRED)
+    set(HAVE_QTDBUS ${Qt6DBus_FOUND})
     add_feature_info(XDGPortalDragAndDrop HAVE_QTDBUS "Drag and Drop support via xdg-desktop-portal requies QtDBus")
 endif()
 
@@ -102,10 +134,12 @@ configure_file(src/lib/io/config-kfilesystemtype.h.cmake ${CMAKE_CURRENT_BINARY_
 
 include(ECMPoQmTools)
 
+set(kcoreaddons_version_header "${CMAKE_CURRENT_BINARY_DIR}/src/lib/kcoreaddons_version.h")
 ecm_setup_version(PROJECT VARIABLE_PREFIX KCOREADDONS
-                        VERSION_HEADER "${CMAKE_CURRENT_BINARY_DIR}/kcoreaddons_version.h"
-                        PACKAGE_VERSION_FILE "${CMAKE_CURRENT_BINARY_DIR}/KF5CoreAddonsConfigVersion.cmake"
-                        SOVERSION 5)
+    VERSION_HEADER "${kcoreaddons_version_header}"
+    PACKAGE_VERSION_FILE "${CMAKE_CURRENT_BINARY_DIR}/KF6CoreAddonsConfigVersion.cmake"
+    SOVERSION 6
+)
 
 
 ecm_install_po_files_as_qm(poqm)
@@ -114,45 +148,50 @@ kde_enable_exceptions()
 
 
 ecm_set_disabled_deprecation_versions(
-    QT 5.14.0 # Not 5.15 because of qsrand
+    QT 6.11.0
 )
 
 add_subdirectory(src)
+
+if (BUILD_PYTHON_BINDINGS)
+    include(ECMGeneratePythonBindings)
+    add_subdirectory(python)
+endif()
+
 if (BUILD_TESTING)
     add_subdirectory(autotests)
     add_subdirectory(tests)
 endif()
 
 # create a Config.cmake and a ConfigVersion.cmake file and install them
-set(CMAKECONFIG_INSTALL_DIR "${KDE_INSTALL_CMAKEPACKAGEDIR}/KF5CoreAddons")
+set(CMAKECONFIG_INSTALL_DIR "${KDE_INSTALL_CMAKEPACKAGEDIR}/KF6CoreAddons")
 
-if (BUILD_QCH)
-    ecm_install_qch_export(
-        TARGETS KF5CoreAddons_QCH
-        FILE KF5CoreAddonsQchTargets.cmake
-        DESTINATION "${CMAKECONFIG_INSTALL_DIR}"
-        COMPONENT Devel
+configure_package_config_file("${CMAKE_CURRENT_SOURCE_DIR}/KF6CoreAddonsConfig.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/KF6CoreAddonsConfig.cmake"
+    INSTALL_DESTINATION ${CMAKECONFIG_INSTALL_DIR}
+)
+
+install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/KF6CoreAddonsConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/KF6CoreAddonsConfigVersion.cmake"
+    "${CMAKE_CURRENT_SOURCE_DIR}/KF6CoreAddonsMacros.cmake"
+    DESTINATION "${CMAKECONFIG_INSTALL_DIR}"
+    COMPONENT Devel
+)
+
+install(EXPORT KF6CoreAddonsTargets DESTINATION "${CMAKECONFIG_INSTALL_DIR}" FILE KF6CoreAddonsTargets.cmake NAMESPACE KF6::)
+
+install(FILES ${kcoreaddons_version_header} DESTINATION ${KDE_INSTALL_INCLUDEDIR_KF}/KCoreAddons COMPONENT Devel)
+
+if (NOT WIN32)
+    ecm_generate_pkgconfig_file(BASE_NAME KF6CoreAddons
+        INCLUDE_INSTALL_DIR ${KDE_INSTALL_INCLUDEDIR_KF}/KCoreAddons
+        DEPS Qt6Core
+        INSTALL
     )
-    set(PACKAGE_INCLUDE_QCHTARGETS "include(\"\${CMAKE_CURRENT_LIST_DIR}/KF5CoreAddonsQchTargets.cmake\")")
 endif()
 
-configure_package_config_file("${CMAKE_CURRENT_SOURCE_DIR}/KF5CoreAddonsConfig.cmake.in"
-                              "${CMAKE_CURRENT_BINARY_DIR}/KF5CoreAddonsConfig.cmake"
-                              INSTALL_DESTINATION  ${CMAKECONFIG_INSTALL_DIR}
-                              )
-
-install(FILES  "${CMAKE_CURRENT_BINARY_DIR}/KF5CoreAddonsConfig.cmake"
-               "${CMAKE_CURRENT_BINARY_DIR}/KF5CoreAddonsConfigVersion.cmake"
-               "${CMAKE_CURRENT_SOURCE_DIR}/KF5CoreAddonsMacros.cmake"
-        DESTINATION "${CMAKECONFIG_INSTALL_DIR}"
-        COMPONENT Devel )
-
-install(EXPORT KF5CoreAddonsTargets DESTINATION "${CMAKECONFIG_INSTALL_DIR}" FILE KF5CoreAddonsTargets.cmake NAMESPACE KF5:: )
-install(EXPORT KF5CoreAddonsToolingTargets DESTINATION "${CMAKECONFIG_INSTALL_DIR}" FILE KF5CoreAddonsToolingTargets.cmake NAMESPACE KF5:: )
-
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/kcoreaddons_version.h
-        DESTINATION ${KDE_INSTALL_INCLUDEDIR_KF}/KCoreAddons COMPONENT Devel)
-
-feature_summary(WHAT ALL FATAL_ON_MISSING_REQUIRED_PACKAGES)
+include(ECMFeatureSummary)
+ecm_feature_summary(WHAT ALL FATAL_ON_MISSING_REQUIRED_PACKAGES)
 
 kde_configure_git_pre_commit_hook(CHECKS CLANG_FORMAT)

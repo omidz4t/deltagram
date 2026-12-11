@@ -117,6 +117,8 @@ PRIVATE
     group/AudioStreamingPartPersistentDecoder.h
     group/GroupInstanceCustomImpl.cpp
     group/GroupInstanceCustomImpl.h
+    group/GroupInstanceReferenceImpl.cpp
+    group/GroupInstanceReferenceImpl.h
     group/GroupInstanceImpl.h
     group/GroupJoinPayloadInternal.cpp
     group/GroupJoinPayloadInternal.h
@@ -214,11 +216,28 @@ PRIVATE
     third-party/json11.hpp
 )
 
+nice_target_sources(lib_tgcalls ${tgcalls_dir}/macos/Sources
+PRIVATE
+    BroadcastAudio/BroadcastAudioClock.cpp
+    BroadcastAudio/BroadcastAudioClock.h
+    BroadcastAudio/BroadcastAudioCore.cpp
+    BroadcastAudio/BroadcastAudioCore.h
+    BroadcastAudio/BroadcastAudioLevels.cpp
+    BroadcastAudio/BroadcastAudioLevels.h
+    BroadcastAudio/BroadcastSpscQueue.h
+
+    BroadcastMedia/BroadcastListenerAudio.cpp
+    BroadcastMedia/BroadcastListenerAudio.h
+    BroadcastMedia/BroadcastMediaIO.cpp
+    BroadcastMedia/BroadcastMediaIO.h
+)
+
 target_link_libraries(lib_tgcalls
 PRIVATE
     desktop-app::external_webrtc
     desktop-app::external_ffmpeg
     desktop-app::external_openssl
+    desktop-app::external_opus
     desktop-app::external_rnnoise
     desktop-app::external_zlib
 )
@@ -284,4 +303,5 @@ PUBLIC
     ${tgcalls_dir}
 PRIVATE
     ${tgcalls_loc}
+    ${tgcalls_dir}/macos/Sources/BroadcastAudio
 )

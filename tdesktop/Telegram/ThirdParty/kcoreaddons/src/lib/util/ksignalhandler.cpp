@@ -1,7 +1,7 @@
 /*
     SPDX-FileCopyrightText: 2021 Aleix Pol Gonzalez <aleixpol@kde.org>
 
-    SPDX-License-Identifier: LGPL-2.0-only
+    SPDX-License-Identifier: LGPL-2.1-or-later
 */
 
 #include "ksignalhandler.h"
@@ -45,7 +45,7 @@ KSignalHandler::KSignalHandler()
     fcntl(KSignalHandlerPrivate::signalFd[0], F_SETFD, FD_CLOEXEC);
     fcntl(KSignalHandlerPrivate::signalFd[1], F_SETFD, FD_CLOEXEC);
 
-    QTimer::singleShot(0, [this] {
+    QTimer::singleShot(0, this, [this] {
         d->m_handler = new QSocketNotifier(KSignalHandlerPrivate::signalFd[1], QSocketNotifier::Read, this);
         connect(d->m_handler, &QSocketNotifier::activated, d.get(), &KSignalHandlerPrivate::handleSignal);
     });
@@ -78,6 +78,8 @@ void KSignalHandlerPrivate::signalHandler(int signal)
     if (ret != sizeof(signal)) {
         qCWarning(KCOREADDONS_DEBUG) << "signalHandler couldn't write for signal" << strsignal(signal) << " Got error:" << strerror(errno);
     }
+#else
+    Q_UNUSED(signal);
 #endif
 }
 

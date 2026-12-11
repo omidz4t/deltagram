@@ -39,7 +39,7 @@ struct group;
 // See https://git.reviewboard.kde.org/r/127598/ for details
 #define KCOREADDONS_UINT_MAX (std::numeric_limits<uint>::max)()
 
-/** A platform independent user or group ID.
+/* A platform independent user or group ID.
  *
  *
  * This struct is required since Windows does not have an integer uid_t/gid_t type
@@ -52,46 +52,46 @@ struct group;
  * an abstraction over the native user/group ID type. If more information is necessary, a
  * KUser or KUserGroup instance can be constructed from this ID
  *
- * @internal
- * @author Alex Richardson <arichardson.kde@gmail.com>
  */
 template<typename T>
 struct KCOREADDONS_EXPORT KUserOrGroupId {
     typedef T NativeType;
 
 protected:
-    /** Creates an invalid KUserOrGroupId */
+    /* Creates an invalid KUserOrGroupId */
     KUserOrGroupId();
-    /** Creates a KUserOrGroupId from a native user/group ID. On windows this will not take
+    /* Creates a KUserOrGroupId from a native user/group ID. On windows this will not take
      * ownership over the passed SID, a copy will be created instead.
      */
     explicit KUserOrGroupId(NativeType nativeId);
-    /** Copy constructor. This is very fast, objects can be passed by value */
+    /* Copy constructor. This is very fast, objects can be passed by value */
     KUserOrGroupId(const KUserOrGroupId<T> &other);
     KUserOrGroupId &operator=(const KUserOrGroupId<T> &other);
     ~KUserOrGroupId();
 
 public:
-    /** @return true if this object references a valid user/group ID.
-     * @note If this returns true it doesn't necessarily mean that the referenced user/group exists,
+    /* Returns true if this object references a valid user/group ID.
+     *
+ote If this returns true it doesn't necessarily mean that the referenced user/group exists,
      * it only checks whether this value could be a valid user/group ID.
      */
     bool isValid() const;
-    /**
-     * @return A user/group ID that can be used in operating system specific functions
-     * @note On Windows the returned pointer will be freed once the last KUserOrGroupId referencing
+    /*
+     * Returns A user/group ID that can be used in operating system specific functions
+     *
+ote On Windows the returned pointer will be freed once the last KUserOrGroupId referencing
      * this user/group ID is deleted. Make sure that the KUserOrGroupId object remains valid as
      * long as the native pointer is needed.
      */
     NativeType nativeId() const;
-    /** @return A string representation of this user ID, not the name of the user
+    /* Returns A string representation of this user ID, not the name of the user
      * On UNIX this is a simple integer, e.g. "0" for root. On Windows this is a string
      * like e.g. "S-1-5-32-544" for the Administrators group
      */
     QString toString() const;
-    /** @return whether this KUserOrGroupId is equal to @p other */
+    /* Returns whether this KUserOrGroupId is equal to \a other */
     bool operator==(const KUserOrGroupId &other) const;
-    /** @return whether this KUserOrGroupId is not equal to @p other */
+    /* Returns whether this KUserOrGroupId is not equal to \a other */
     bool operator!=(const KUserOrGroupId &other) const;
 
 private:
@@ -125,116 +125,103 @@ template<>
 bool KUserOrGroupId<void *>::operator!=(const KUserOrGroupId &other) const;
 #endif
 
-/** A platform independent user ID.
- * @see KUserOrGroupId
- * @since 5.0
- * @author Alex Richardson <arichardson.kde@gmail.com>
+/* A platform independent user ID.
  */
 struct KCOREADDONS_EXPORT KUserId : public KUserOrGroupId<K_UID> {
-    /** Creates an invalid KUserId */
+    /* Creates an invalid KUserId */
     KUserId()
     {
     }
-    /** Creates an KUserId from the native user ID type */
+    /* Creates an KUserId from the native user ID type */
     explicit KUserId(K_UID uid)
         : KUserOrGroupId(uid)
     {
     }
-    KUserId(const KUserId &other)
-        : KUserOrGroupId(other)
-    {
-    }
-    ~KUserId()
-    {
-    }
-    /** @return a KUserId for the user with name @p name, or an invalid KUserId if no
+    /* Returns a KUserId for the user with name \a name, or an invalid KUserId if no
      * user with this name was found on the system
      */
     static KUserId fromName(const QString &name);
-    /** @return a KUserId for the current user. This is like ::getuid() on UNIX. */
+    /* Returns a KUserId for the current user. This is like ::getuid() on UNIX. */
     static KUserId currentUserId();
-    /** @return a KUserId for the current effective user. This is like ::geteuid() on UNIX.
-     * @note Windows does not have setuid binaries, so on Windows this will always be the same
+    /* Returns a KUserId for the current effective user. This is like ::geteuid() on UNIX.
+     *
+ote Windows does not have setuid binaries, so on Windows this will always be the same
      * as KUserId::currentUserId()
      */
     static KUserId currentEffectiveUserId();
 };
 
-/** A platform independent group ID.
- * @see KUserOrGroupId
- * @since 5.0
- * @author Alex Richardson <arichardson.kde@gmail.com>
+/* A platform independent group ID.
  */
 struct KCOREADDONS_EXPORT KGroupId : public KUserOrGroupId<K_GID> {
-    /** Creates an invalid KGroupId */
+    /* Creates an invalid KGroupId */
     KGroupId()
     {
     }
-    /** Creates an KGroupId from the native group ID type */
+    /* Creates an KGroupId from the native group ID type */
     explicit KGroupId(K_GID gid)
         : KUserOrGroupId(gid)
     {
     }
-    KGroupId(const KGroupId &other)
-        : KUserOrGroupId(other)
-    {
-    }
-    ~KGroupId()
-    {
-    }
-    /** @return A KGroupId for the user with name @p name, or an invalid KGroupId if no
+    /* Returns A KGroupId for the user with name \a name, or an invalid KGroupId if no
      * user with this name was found on the system
      */
     static KGroupId fromName(const QString &name);
-    /** @return a KGroupId for the current user. This is like ::getgid() on UNIX. */
+    /* Returns a KGroupId for the current user. This is like ::getgid() on UNIX. */
     static KGroupId currentGroupId();
-    /** @return a KGroupId for the current effective user. This is like ::getegid() on UNIX.
-     * @note Windows does not have setuid binaries, so on Windows this will always be the same
+    /* Returns a KGroupId for the current effective user. This is like ::getegid() on UNIX.
+     *
+ote Windows does not have setuid binaries, so on Windows this will always be the same
      * as KGroupId::currentGroupId()
      */
     static KGroupId currentEffectiveGroupId();
 };
 
 #ifndef Q_OS_WIN
-inline uint qHash(const KUserId &id, uint seed = 0)
+inline size_t qHash(const KUserId &id, size_t seed = 0)
 {
     return qHash(id.nativeId(), seed);
 }
-inline uint qHash(const KGroupId &id, uint seed = 0)
+inline size_t qHash(const KGroupId &id, size_t seed = 0)
 {
     return qHash(id.nativeId(), seed);
 }
 #else
 // can't be inline on windows, because we would need to include windows.h (which can break code)
-KCOREADDONS_EXPORT uint qHash(const KUserId &id, uint seed = 0);
-KCOREADDONS_EXPORT uint qHash(const KGroupId &id, uint seed = 0);
+KCOREADDONS_EXPORT size_t qHash(const KUserId &id, size_t seed = 0);
+KCOREADDONS_EXPORT size_t qHash(const KGroupId &id, size_t seed = 0);
 #endif
 
-/**
- * \class KUser kuser.h <KUser>
+/*!
+ * \class KUser
+ * \inmodule KCoreAddons
  *
- * @short Represents a user on your system
+ * \brief Represents a user on your system.
  *
  * This class represents a user on your system. You can either get
  * information about the current user, or fetch information about
  * a user on the system. Instances of this class will be explicitly shared,
  * so copying objects is very cheap and you can safely pass objects by value.
  *
- * @author Tim Jansen <tim@tjansen.de>
  */
 class KCOREADDONS_EXPORT KUser
 {
 public:
+    /*!
+     * \value UseEffectiveUID Use the effective user id
+     * \value UseRealUserID Use the real user id
+     */
     enum UIDMode {
-        UseEffectiveUID, ///< Use the effective user id.
-        UseRealUserID, ///< Use the real user id.
+        UseEffectiveUID,
+        UseRealUserID,
     };
 
-    /**
+    /*!
      * Creates an object that contains information about the current user.
      * (as returned by getuid(2) or geteuid(2), taking $LOGNAME/$USER into
      * account).
-     * @param mode if #UseEffectiveUID is passed the effective
+     *
+     * \a mode if #UseEffectiveUID is passed the effective
      *             user is returned.
      *        If #UseRealUserID is passed the real user will be
      *        returned.
@@ -245,165 +232,142 @@ public:
      */
     explicit KUser(UIDMode mode = UseEffectiveUID);
 
-    /**
+    /*!
      * Creates an object for the user with the given user id.
      * If the user does not exist isValid() will return false.
-     * @param uid the user id
+     *
+     * \a uid the user id
      */
     explicit KUser(K_UID uid);
 
-    /**
+    /*!
      * Creates an object for the user with the given user id.
      * If the KUserId object is invalid this one will be, too.
-     * @param uid the user id
+     *
+     * \a uid the user id
      */
     explicit KUser(KUserId uid);
 
-    /**
+    /*!
      * Creates an object that contains information about the user with the given
      * name. If the user does not exist isValid() will return false.
      *
-     * @param name the name of the user
+     * \a name the name of the user
      */
     explicit KUser(const QString &name);
 
-    /**
+    /*!
      * Creates an object that contains information about the user with the given
      * name. If the user does not exist isValid() will return false.
      *
-     * @param name the name of the user
+     * \a name the name of the user
      */
     explicit KUser(const char *name);
 
 #ifndef Q_OS_WIN
-    /**
+    /*!
      * Creates an object from a passwd structure.
      * If the pointer is null isValid() will return false.
      *
-     * @param p the passwd structure to create the user from
+     * \a p the passwd structure to create the user from
      */
     explicit KUser(const passwd *p);
 #endif
 
-    /**
+    /*!
      * Creates an object from another KUser object
-     * @param user the user to create the new object from
+     *
+     * \a user the user to create the new object from
      */
     KUser(const KUser &user);
 
-    /**
+    /*!
      * Copies a user
-     * @param user the user to copy
-     * @return this object
+     *
+     * \a user the user to copy
+     *
+     * Returns this object
      */
     KUser &operator=(const KUser &user);
 
-    /**
+    /*!
      * Two KUser objects are equal if the userId() are identical.
      * Invalid users never compare equal.
      */
     bool operator==(const KUser &user) const;
 
-    /**
+    /*!
      * Two KUser objects are not equal if userId() are not identical.
      * Invalid users always compare unequal.
      */
     bool operator!=(const KUser &user) const;
 
-    /**
+    /*!
      * Returns true if the user is valid. A KUser object can be invalid if
      * you created it with an non-existing uid or name.
-     * @return true if the user is valid
+     * Returns true if the user is valid
      */
     bool isValid() const;
 
-    /** @return the native user id of the user. */
+    /*! Returns the native user id of the user. */
     KUserId userId() const;
 
-    /** @return the native user id of the user. */
+    /*! Returns the native user id of the user. */
     KGroupId groupId() const;
 
-#if KCOREADDONS_ENABLE_DEPRECATED_SINCE(5, 0)
-    /**
-     * Returns the group id of the user.
-     * @return the id of the group or -1 if user is invalid
-     * @deprecated since 5.0 use KUser::groupId()
-     */
-    KCOREADDONS_DEPRECATED_VERSION(5, 0, "Use KUser::groupId()")
-    K_GID gid() const
-    {
-        return groupId().nativeId();
-    }
-#endif
-
-    /**
+    /*!
      * Checks whether the user is the super user (root).
-     * @return true if the user is root
+     * Returns true if the user is root
      */
     bool isSuperUser() const;
 
-    /**
+    /*!
      * The login name of the user.
-     * @return the login name of the user or QString() if user is invalid
+     * Returns the login name of the user or QString() if user is invalid
      */
     QString loginName() const;
 
-#if KCOREADDONS_ENABLE_DEPRECATED_SINCE(5, 0)
-    /**
-     * The full name of the user.
-     * @return the full name of the user or QString() if user is invalid
-     * @deprecated Since 5.0, use property(KUser::FullName) instead
-     */
-    KCOREADDONS_DEPRECATED_VERSION(5, 0, "Use KUser::property(KUser::FullName).toString()")
-    QString fullName() const
-    {
-        return property(FullName).toString();
-    }
-    /**
-     * Returns the user id of the user.
-     * @return the id of the user or -1 (UNIX)/ null(Windows) if user is invalid
-     * @deprecated since 5.0 use KUser::userId()
-     */
-    KCOREADDONS_DEPRECATED_VERSION(5, 0, "Use KUser::userId().nativeId()")
-    K_UID uid() const
-    {
-        return userId().nativeId();
-    }
-#endif
-
-    /**
+    /*!
      * The path to the user's home directory.
-     * @return the home directory of the user or QString() if the
+     * Returns the home directory of the user or QString() if the
      *         user is invalid
      */
     QString homeDir() const;
 
-    /**
+    /*!
      * The path to the user's face file.
-     * @return the path to the user's face file or QString() if no
+     * Returns the path to the user's face file or QString() if no
      *         face has been set
      */
     QString faceIconPath() const;
 
-    /**
+    /*!
      * The path to the user's login shell.
-     * @return the login shell of the user or QString() if the
+     * Returns the login shell of the user or QString() if the
      *         user is invalid
      */
     QString shell() const;
 
-    /**
-     * @param maxCount the maximum number of groups to return
-     * @return all groups of the user
+    /*!
+     * \a maxCount the maximum number of groups to return
+     *
+     * Returns all groups of the user
      */
     QList<KUserGroup> groups(uint maxCount = KCOREADDONS_UINT_MAX) const;
 
-    /**
-     * @param maxCount the maximum number of groups to return
-     * @return all group names of the user
+    /*!
+     * \a maxCount the maximum number of groups to return
+     *
+     * Returns all group names of the user
      */
     QStringList groupNames(uint maxCount = KCOREADDONS_UINT_MAX) const;
 
+    /*!
+     * \value FullName
+     * \value RoomNumber
+     * \value WorkPhone
+     * \value HomePhone
+     */
     enum UserProperty {
         FullName,
         RoomNumber,
@@ -411,30 +375,29 @@ public:
         HomePhone,
     };
 
-    /**
-     * Returns an extended property.
+    /*!
+     * Returns an extended property given by \a which.
      *
-     * Under Windows, @p RoomNumber, @p WorkPhone and @p HomePhone are unsupported.
+     * Under Windows, RoomNumber, WorkPhone and HomePhone are unsupported.
      *
-     * @return a QVariant with the value of the property or an invalid QVariant,
+     * Returns a QVariant with the value of the property or an invalid QVariant,
      *         if the property is not set
      */
     QVariant property(UserProperty which) const;
 
-    /**
-     * Destructor.
-     */
     ~KUser();
 
-    /**
-     * @param maxCount the maximum number of users to return
-     * @return all users of the system.
+    /*!
+     * \a maxCount the maximum number of users to return
+     *
+     * Returns all users of the system.
      */
     static QList<KUser> allUsers(uint maxCount = KCOREADDONS_UINT_MAX);
 
-    /**
-     * @param maxCount the maximum number of users to return
-     * @return all user names of the system.
+    /*!
+     * \a maxCount the maximum number of users to return
+     *
+     * Returns all user names of the system.
      */
     static QStringList allUserNames(uint maxCount = KCOREADDONS_UINT_MAX);
 
@@ -442,45 +405,52 @@ private:
     QExplicitlySharedDataPointer<class KUserPrivate> d;
 };
 
-/**
- * \class KUserGroup kuser.h <KUserGroup>
+Q_DECLARE_TYPEINFO(KUser, Q_RELOCATABLE_TYPE);
+
+/*!
+ * \class KUserGroup
+ * \inheaderfile KUser
+ * \inmodule KCoreAddons
  *
- * @short Represents a group on your system
+ * \brief Represents a group on your system.
  *
  * This class represents a group on your system. You can either get
  * information about the group of the current user, of fetch information about
  * a group on the system. Instances of this class will be explicitly shared,
  * so copying objects is very cheap and you can safely pass objects by value.
  *
- * @author Jan Schaefer <j_schaef@informatik.uni-kl.de>
  */
 class KCOREADDONS_EXPORT KUserGroup
 {
 public:
-    /**
+    /*!
      * Create an object from a group name.
      * If the group does not exist, isValid() will return false.
-     * @param name the name of the group
+     *
+     * \a name the name of the group
      */
     explicit KUserGroup(const QString &name);
 
-    /**
+    /*!
      * Create an object from a group name.
      * If the group does not exist, isValid() will return false.
-     * @param name the name of the group
+     *
+     * \a name the name of the group
      */
     explicit KUserGroup(const char *name);
 
-    /**
+    /*!
      * Creates an object for the group with the given group id.
      * If the KGroupId object is invalid this one will be, too.
-     * @param gid the group id
+     *
+     * \a gid the group id
      */
     explicit KUserGroup(KGroupId gid);
 
-    /**
+    /*!
      * Create an object from the group of the current user.
-     * @param mode if #KUser::UseEffectiveUID is passed the effective user
+     *
+     * \a mode if #KUser::UseEffectiveUID is passed the effective user
      *        will be used. If #KUser::UseRealUserID is passed the real user
      *        will be used.
      *        The real UID will be different than the effective UID in setuid
@@ -490,111 +460,108 @@ public:
      */
     explicit KUserGroup(KUser::UIDMode mode = KUser::UseEffectiveUID);
 
-    /**
+    /*!
      * Create an object from a group id.
      * If the group does not exist, isValid() will return false.
-     * @param gid the group id
+     *
+     * \a gid the group id
      */
     explicit KUserGroup(K_GID gid);
 
 #ifndef Q_OS_WIN
-    /**
+    /*!
      * Creates an object from a group structure.
      * If the pointer is null, isValid() will return false.
-     * @param g the group structure to create the group from.
+     *
+     * \a g the group structure to create the group from.
      */
     explicit KUserGroup(const group *g);
 #endif
 
-    /**
+    /*!
      * Creates a new KUserGroup instance from another KUserGroup object
-     * @param group the KUserGroup to copy
+     *
+     * \a group the KUserGroup to copy
      */
     KUserGroup(const KUserGroup &group);
 
-    /**
+    /*!
      * Copies a group
-     * @param group the group that should be copied
-     * @return this group
+     *
+     * \a group the group that should be copied
+     *
+     * Returns this group
      */
     KUserGroup &operator=(const KUserGroup &group);
 
-    /**
-     * Two KUserGroup objects are equal if their gid()s are identical.
+    /*!
+     * Returns true if this group's gid() is identical to the one from \a group.
      * Invalid groups never compare equal.
-     * @return true if the groups are identical
      */
     bool operator==(const KUserGroup &group) const;
 
-    /**
+    /*!
      * Two KUserGroup objects are not equal if their gid()s are not identical.
      * Invalid groups always compare unequal.
-     * @return true if the groups are not identical
+     * Returns true if the groups are not identical
      */
     bool operator!=(const KUserGroup &group) const;
 
-    /**
+    /*!
      * Returns whether the group is valid.
      * A KUserGroup object can be invalid if it is
      * created with a non-existing gid or name.
-     * @return true if the group is valid
+     * Returns true if the group is valid
      */
     bool isValid() const;
 
-#if KCOREADDONS_ENABLE_DEPRECATED_SINCE(5, 0)
-    /**
-     * Returns the group id of the group.
-     * @return the group id of the group or -1 if the group is invalid
-     * @deprecated since 5.0 use KUserGroup::groupId()
-     */
-    KCOREADDONS_DEPRECATED_VERSION(5, 0, "Use KUserGroup::groupId().nativeId()")
-    K_GID gid() const
-    {
-        return groupId().nativeId();
-    }
-#endif
-
-    /** @return the native group id of the user. */
+    /*! Returns the native group id of the user. */
     KGroupId groupId() const;
 
-    /**
+    /*!
      * The name of the group.
-     * @return the name of the group
+     * Returns the name of the group
      */
     QString name() const;
 
-    /**
-     * @param maxCount the maximum number of users to return
-     * @return a list of all users of the group
+    /*!
+     * \a maxCount the maximum number of users to return
+     *
+     * Returns a list of all users of the group
      */
     QList<KUser> users(uint maxCount = KCOREADDONS_UINT_MAX) const;
 
-    /**
-     * @param maxCount the maximum number of groups to return
-     * @return a list of all user login names of the group
+    /*!
+     * \a maxCount the maximum number of groups to return
+     *
+     * Returns a list of all user login names of the group
      */
     QStringList userNames(uint maxCount = KCOREADDONS_UINT_MAX) const;
 
-    /**
+    /*!
      * Destructor.
      */
     ~KUserGroup();
 
-    /**
-     * @param maxCount the maximum number of groups to return
-     * @return a list of all groups on this system
+    /*!
+     * \a maxCount the maximum number of groups to return
+     *
+     * Returns a list of all groups on this system
      */
     static QList<KUserGroup> allGroups(uint maxCount = KCOREADDONS_UINT_MAX);
 
-    /**
-     * @param maxCount the maximum number of groups to return
-     * @return a list of all group names on this system
+    /*!
+     * \a maxCount the maximum number of groups to return
+     *
+     * Returns a list of all group names on this system
      */
     static QStringList allGroupNames(uint maxCount = KCOREADDONS_UINT_MAX);
 
 private:
     QSharedDataPointer<class KUserGroupPrivate> d;
 };
+
+Q_DECLARE_TYPEINFO(KUserGroup, Q_RELOCATABLE_TYPE);
 
 #if !defined(Q_OS_WIN)
 // inline UNIX implementation of KUserOrGroupId

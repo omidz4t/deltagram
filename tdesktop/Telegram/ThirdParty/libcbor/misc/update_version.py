@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2014-2026 Pavel Kalvoda <me@pavelkalvoda.com>
+# SPDX-License-Identifier: MIT
+
 import sys, re
 from datetime import date
 import logging
@@ -35,16 +38,12 @@ replace('Doxyfile', DOXY_VERSION + '.*', DOXY_VERSION + version)
 
 # Update CMakeLists.txt
 replace('CMakeLists.txt',
-        '''SET\\(CBOR_VERSION_MAJOR "\d+"\\)
-SET\\(CBOR_VERSION_MINOR "\d+"\\)
-SET\\(CBOR_VERSION_PATCH "\d+"\\)''',
-        f'''SET(CBOR_VERSION_MAJOR "{major}")
-SET(CBOR_VERSION_MINOR "{minor}")
-SET(CBOR_VERSION_PATCH "{patch}")''')
+        r'project\(libcbor VERSION \d+\.\d+\.\d+ LANGUAGES',
+        f'project(libcbor VERSION {version} LANGUAGES')
 
 # Update Basel build example
 replace('examples/bazel/third_party/libcbor/cbor/configuration.h',
-        '''#define CBOR_MAJOR_VERSION \d+
+        r'''#define CBOR_MAJOR_VERSION \d+
 #define CBOR_MINOR_VERSION \d+
 #define CBOR_PATCH_VERSION \d+''',
         f'''#define CBOR_MAJOR_VERSION {major}

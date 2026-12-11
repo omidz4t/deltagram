@@ -279,6 +279,10 @@ void ListProfiles(Fn<void(QJsonArray accounts)> done);
 [[nodiscard]] rpl::producer<> ProfileActivityChanges();
 void RemoveProfile(int accountId, Fn<void(QString error)> done);
 void MoveProfileToTop(int accountId, Fn<void(QString error)> done);
+void SetProfilesOrder(const std::vector<int> &order, Fn<void(QString error)> done = nullptr);
+void MarkProfileAllRead(int accountId, Fn<void(QString error)> done = nullptr);
+void LoadProfileConfig(int accountId, const QString &key, Fn<void(QString value, QString error)> done);
+void SaveProfileConfig(int accountId, const QString &key, const QString &value, Fn<void(QString error)> done = nullptr);
 void SwitchProfile(int accountId, Fn<void(QString error)> done);
 void AddProfile(const QString &name, Fn<void(QString error)> done);
 

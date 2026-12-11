@@ -1,19 +1,12 @@
 /*
- * Copyright (c) 2014-2020 Pavel Kalvoda <me@pavelkalvoda.com>
- *
- * libcbor is free software; you can redistribute it and/or modify
- * it under the terms of the MIT license. See LICENSE for details.
+ * SPDX-FileCopyrightText: 2014-2026 Pavel Kalvoda <me@pavelkalvoda.com>
+ * SPDX-License-Identifier: MIT
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "cbor.h"
-
-#ifdef __GNUC__
-#define UNUSED(x) __attribute__((__unused__)) x
-#else
-#define UNUSED(x) x
-#endif
 
 void usage(void) {
   printf("Usage: streaming_parser [input file]\n");
@@ -30,7 +23,7 @@ void usage(void) {
 const char* key = "a secret key";
 bool key_found = false;
 
-void find_string(void* UNUSED(_ctx), cbor_data buffer, uint64_t len) {
+void find_string(void* _ctx _CBOR_UNUSED, cbor_data buffer, uint64_t len) {
   if (key_found) {
     printf("Found the value: %.*s\n", (int)len, buffer);
     key_found = false;
@@ -47,7 +40,10 @@ int main(int argc, char* argv[]) {
   size_t length = (size_t)ftell(f);
   fseek(f, 0, SEEK_SET);
   unsigned char* buffer = malloc(length);
-  fread(buffer, length, 1, f);
+  if (fread(buffer, length, 1, f) != 1) {
+    fprintf(stderr, "Failed to read input\n");
+    exit(1);
+  }
 
   struct cbor_callbacks callbacks = cbor_empty_callbacks;
   struct cbor_decoder_result decode_result;
@@ -56,7 +52,17 @@ int main(int argc, char* argv[]) {
   while (bytes_read < length) {
     decode_result = cbor_stream_decode(buffer + bytes_read, length - bytes_read,
                                        &callbacks, NULL);
-    bytes_read += decode_result.read;
+    if (decode_result.status == CBOR_DECODER_FINISHED) {
+      bytes_read += decode_result.read;
+    } else {
+      // The input was fully loaded into memory, so NEDATA means truncated data.
+      fprintf(stderr,
+              decode_result.status == CBOR_DECODER_NEDATA
+                  ? "Truncated data at byte %zu\n"
+                  : "Error at byte %zu\n",
+              bytes_read);
+      break;
+    }
   }
 
   free(buffer);

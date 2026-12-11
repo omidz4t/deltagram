@@ -80,6 +80,7 @@ public:
 
 	void checkActivation() override;
 	[[nodiscard]] bool markingAsRead() const;
+	[[nodiscard]] bool countingReads() const;
 
 	bool takeThirdSectionFromLayer();
 
@@ -117,6 +118,7 @@ public:
 	void ui_hideSettingsAndLayer(anim::type animated);
 	void ui_removeLayerBlackout();
 	[[nodiscard]] bool ui_isLayerShown() const;
+	[[nodiscard]] rpl::producer<bool> ui_layerShownValue() const;
 	[[nodiscard]] rpl::producer<bool> ui_boxShownValue() const;
 	bool closeLayerByBackButton();
 	bool showMediaPreview(
@@ -137,6 +139,8 @@ protected:
 	void clearWidgetsHook() override;
 
 private:
+	[[nodiscard]] bool contentShown() const;
+
 	void applyInitialWorkMode();
 	void applyBackendChoice(Main::AccountBackend backend);
 	void ensureLayerCreated();
@@ -156,6 +160,7 @@ private:
 	object_ptr<MainWidget> _main = { nullptr };
 	base::unique_qptr<Ui::LayerStackWidget> _layer;
 	rpl::variable<bool> _boxShown = false;
+	rpl::variable<bool> _layerShown = false;
 	object_ptr<Window::MediaPreviewWidget> _mediaPreview = { nullptr };
 
 	object_ptr<Window::Theme::WarningWidget> _testingThemeWarning = { nullptr };

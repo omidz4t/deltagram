@@ -65,12 +65,8 @@ public:
 namespace Ui {
 
 bool IsTranslateBackendAvailable(Main::Account *account) {
-	return Lang::TranslateBackendAvailable(
-		account
-			? account->backend()
-			: Main::AccountBackend::Unspecified,
-		TranslateUrlTemplateValid(TranslateUrlTemplate()),
-		CachedPlatformTranslateAvailable());
+	Q_UNUSED(account);
+	return false;
 }
 
 bool IsTranslateBackendAvailable(not_null<Main::Account*> account) {
@@ -83,33 +79,7 @@ bool IsTranslateBackendAvailable(not_null<Main::Session*> session) {
 
 std::unique_ptr<TranslateProvider> CreateTranslateProvider(
 		not_null<Main::Session*> session) {
-	const auto urlTemplate = TranslateUrlTemplate();
-	const auto backend = session->account().backend();
-	const auto kind = Lang::PlanTranslateProvider({
-		.backend = backend,
-		.urlTemplateValid = TranslateUrlTemplateValid(urlTemplate),
-		.platformAvailable = (backend == Main::AccountBackend::Telegram)
-			? Platform::IsTranslateProviderAvailable()
-			: CachedPlatformTranslateAvailable(),
-		.usePlatformTranslation
-			= Core::App().settings().usePlatformTranslation(),
-	});
-	switch (kind) {
-	case Lang::TranslateProviderKind::Url:
-		return CreateUrlTranslateProvider(urlTemplate);
-	case Lang::TranslateProviderKind::Platform:
-		if (auto provider = Platform::CreateTranslateProvider()) {
-			return provider;
-		}
-		if (backend == Main::AccountBackend::Telegram) {
-			return CreateMTProtoTranslateProvider(session);
-		}
-		return std::make_unique<UnavailableTranslateProvider>();
-	case Lang::TranslateProviderKind::Mtproto:
-		return CreateMTProtoTranslateProvider(session);
-	case Lang::TranslateProviderKind::Unavailable:
-		return std::make_unique<UnavailableTranslateProvider>();
-	}
+	Q_UNUSED(session);
 	return std::make_unique<UnavailableTranslateProvider>();
 }
 

@@ -34,19 +34,19 @@
 #include <QTimer>
 class QSocketNotifier;
 
-#if HAVE_FAM
-#include <fam.h>
-#include <limits.h>
-#endif
-
+#include <chrono>
 #include <ctime>
 #include <sys/types.h> // time_t, ino_t
 
-#define invalid_ctime (static_cast<time_t>(-1))
+inline constexpr std::chrono::nanoseconds invalid_ctime{-1};
 
 #if HAVE_QFILESYSTEMWATCHER
 #include <QFileSystemWatcher>
 #endif // HAVE_QFILESYSTEMWATCHER
+
+#if HAVE_SYS_INOTIFY_H
+struct inotify_event;
+#endif
 
 /* KDirWatchPrivate is a singleton and does the watching
  * for every KDirWatch instance in the application.
@@ -63,7 +63,6 @@ public:
         UnknownMode = 0,
         StatMode,
         INotifyMode,
-        FAMMode,
         QFSWatchMode,
     };
     enum {
@@ -109,8 +108,8 @@ public:
         QList<Entry *> m_entries;
         QString path;
 
-        // the last observed modification time
-        time_t m_ctime;
+        // the last observed modification time, since the epoch
+        std::chrono::nanoseconds m_ctime;
         // last observed inode
         ino_t m_ino;
         // the last observed link count
@@ -120,7 +119,12 @@ public:
         int msecLeft, freq;
         bool isDir;
 
+        // is this already an entry for the root / or a full drive Y:?
+        bool isRoot() const;
+
+        // go up one level
         QString parentDirectory() const;
+
         void addClient(KDirWatch *, KDirWatch::WatchModes);
         void removeClient(KDirWatch *);
         int clientCount() const;
@@ -152,11 +156,6 @@ public:
             });
         }
 
-#if HAVE_FAM
-        FAMRequest fr;
-        bool m_famReportedSeen;
-#endif
-
 #if HAVE_SYS_INOTIFY_H
         int wd;
         // Creation and Deletion of files happens infrequently, so
@@ -184,7 +183,6 @@ public:
     void startScan(KDirWatch *instance, bool notify, bool skippedToo);
 
     void removeEntries(KDirWatch *instance);
-    void statistics();
 
     void addWatch(Entry *entry);
     void removeWatch(Entry *entry);
@@ -197,15 +195,18 @@ public:
     void ref(KDirWatch *watch);
     void unref(KDirWatch *watch);
 
+#if HAVE_SYS_INOTIFY_H
+    QString inotifyEventName(const inotify_event *event) const;
+#endif
+
 public Q_SLOTS:
     void slotRescan();
-    void famEventReceived(); // for FAM
     void inotifyEventReceived(); // for inotify
     void slotRemoveDelayed();
     void fswEventReceived(const QString &path); // for QFileSystemWatcher
 
 public:
-    QTimer timer;
+    QTimer m_statRescanTimer;
     EntryMap m_mapEntries;
 
     KDirWatch::Method m_preferredMethod, m_nfsPreferredMethod;
@@ -221,16 +222,6 @@ public:
     bool rescan_all;
     QTimer rescan_timer;
 
-#if HAVE_FAM
-    QSocketNotifier *sn;
-    FAMConnection fc;
-    bool use_fam;
-
-    void checkFAMEvent(FAMEvent *fe);
-    bool useFAM(Entry *e);
-    void disableFAM();
-#endif
-
 #if HAVE_SYS_INOTIFY_H
     QSocketNotifier *mSn;
     bool supports_inotify;
@@ -245,12 +236,14 @@ public:
 #endif
 
     bool _isStopped;
+    bool verboseDebug;
 
 private:
     // Public objects that reference this thread-local private instance.
     QList<KDirWatch *> m_referencesObjects;
 };
 
+QDebug operator<<(QDebug debug, const KDirWatchPrivate &dwp);
 QDebug operator<<(QDebug debug, const KDirWatchPrivate::Entry &entry);
 
 #endif // KDIRWATCH_P_H

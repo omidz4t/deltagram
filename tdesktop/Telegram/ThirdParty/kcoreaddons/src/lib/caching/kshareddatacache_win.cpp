@@ -6,7 +6,7 @@
     SPDX-License-Identifier: LGPL-2.0-only
 */
 
-/**
+/*
  * This is a horrifically simple implementation of KSharedDataCache that is
  * basically missing the "shared" part to it, for use on Windows or other platforms
  * that don't support POSIX.
@@ -51,6 +51,11 @@ void KSharedDataCache::setEvictionPolicy(KSharedDataCache::EvictionPolicy newPol
 bool KSharedDataCache::insert(const QString &key, const QByteArray &data)
 {
     return d->cache.insert(key, new QByteArray(data));
+}
+
+bool KSharedDataCache::remove(const QString &key)
+{
+    return d->cache.remove(key);
 }
 
 bool KSharedDataCache::find(const QString &key, QByteArray *destination) const
@@ -103,4 +108,5 @@ unsigned KSharedDataCache::timestamp() const
 
 void KSharedDataCache::setTimestamp(unsigned newTimestamp)
 {
+    Q_UNUSED(newTimestamp);
 }

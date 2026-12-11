@@ -104,35 +104,39 @@ public:
 							res,
 							nullptr);
 
-						auto request = _request; // take a ref
-						const auto weak = make_weak(this);
-						const auto signalId = std::make_shared<ulong>();
-						*signalId = _request.signal_response().connect([=](
-								XdpRequest::Request,
-								guint,
-								GLib::Variant) mutable {
-							if (!weak) {
-								request.call_close(nullptr);
-							}
-							request.disconnect(*signalId);
-						});
+						XDP::ParentWindowID(crl::guard(this, [=](
+								std::string parentWindowId) mutable {
+							auto request = _request; // take a ref
+							const auto weak = make_weak(this);
+							const auto signalId = std::make_shared<ulong>();
+							*signalId = request.signal_response().connect([=](
+									XdpRequest::Request,
+									guint,
+									GLib::Variant) mutable {
+								if (!weak) {
+									request.call_close(nullptr);
+								}
+								request.disconnect(*signalId);
+							});
 
-						XdpInhibit::Inhibit(proxy).call_inhibit(
-							XDP::ParentWindowID(),
-							flags,
-							GLib::Variant::new_array({
-								GLib::Variant::new_dict_entry(
-									GLib::Variant::new_string("handle_token"),
-									GLib::Variant::new_variant(
+							XdpInhibit::Inhibit(proxy).call_inhibit(
+								parentWindowId,
+								flags,
+								GLib::Variant::new_array({
+									GLib::Variant::new_dict_entry(
 										GLib::Variant::new_string(
-											handleToken))),
-								GLib::Variant::new_dict_entry(
-									GLib::Variant::new_string("reason"),
-									GLib::Variant::new_variant(
-										GLib::Variant::new_string(
-											description.toStdString()))),
-							}),
-							nullptr);
+											"handle_token"),
+										GLib::Variant::new_variant(
+											GLib::Variant::new_string(
+												handleToken))),
+									GLib::Variant::new_dict_entry(
+										GLib::Variant::new_string("reason"),
+										GLib::Variant::new_variant(
+											GLib::Variant::new_string(
+												description.toStdString()))),
+								}),
+								nullptr);
+						}));
 					}));
 			}));
 	}

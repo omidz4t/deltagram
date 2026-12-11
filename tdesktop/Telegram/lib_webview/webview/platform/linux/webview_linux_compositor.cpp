@@ -18,6 +18,8 @@
 #include <QtWaylandCompositor/QWaylandQuickOutput>
 #include <QtWaylandCompositor/QWaylandQuickShellSurfaceItem>
 
+#include <wayland-server-core.h>
+
 namespace Webview {
 
 struct Compositor::Private {
@@ -146,16 +148,45 @@ Compositor::Chrome::Chrome(
 	xdgSurface->setProperty("window", QVariant::fromValue(window));
 
 	base::install_event_filter(this, window, [=](not_null<QEvent*> e) {
-		if (e->type() != QEvent::Close) {
-			return base::EventFilterResult::Continue;
+		if (e->type() == QEvent::Close) {
+			e->ignore();
+			if (const auto toplevel = xdgSurface->toplevel()) {
+				toplevel->sendClose();
+			} else if (const auto popup = xdgSurface->popup()) {
+				popup->sendPopupDone();
+			}
+			return base::EventFilterResult::Cancel;
+		} else if (e->isPointerEvent()) {
+			const auto pe = static_cast<QPointerEvent*>(e.get());
+			if (!xdgSurface->popup() || !pe->isBeginEvent()) {
+				return base::EventFilterResult::Continue;
+			}
+			const auto point = pe->points().first();
+			const auto position = point.globalPosition().toPoint();
+			for (QWindow *popup = window
+					; popup && popup->type() == Qt::Popup
+					; popup = popup->transientParent()) {
+				if (popup->geometry().contains(position)) {
+					return base::EventFilterResult::Continue;
+				}
+			}
+			for (QWindow *popup = window
+					; popup && popup->type() == Qt::Popup
+					; popup = popup->transientParent()) {
+				const auto surface = qobject_cast<QWaylandXdgSurface*>(
+					static_cast<QObject*>(popup)->parent());
+				const auto xdgPopup = surface
+					? surface->popup()
+					: nullptr;
+				if (!xdgPopup) {
+					continue;
+				}
+				xdgPopup->sendPopupDone();
+			}
+			e->ignore();
+			return base::EventFilterResult::Cancel;
 		}
-		e->ignore();
-		if (const auto toplevel = xdgSurface->toplevel()) {
-			toplevel->sendClose();
-		} else if (const auto popup = xdgSurface->popup()) {
-			popup->sendPopupDone();
-		}
-		return base::EventFilterResult::Cancel;
+		return base::EventFilterResult::Continue;
 	});
 
 	rpl::single(rpl::empty) | rpl::then(
@@ -241,7 +272,7 @@ Compositor::Chrome::Chrome(
 	}
 }
 
-Compositor::Compositor(const QByteArray &socketName)
+Compositor::Compositor(const QByteArray &socketName, bool gpu)
 : _private(std::make_unique<Private>(this)) {
 	connect(&_private->shell, &QWaylandXdgShell::toplevelCreated, [=](
 			QWaylandXdgToplevel *toplevel,
@@ -261,12 +292,10 @@ Compositor::Compositor(const QByteArray &socketName)
 			QWaylandXdgPopup *popup,
 			QWaylandXdgSurface *xdgSurface) {
 		const auto widget = _private->widget;
-		const auto parent = (*static_cast<QQuickWindow * const *>(
-			popup->parentXdgSurface()->property("window").constData()
-		));
-		const auto output = (*static_cast<Output * const *>(
-			parent->property("output").constData()
-		));
+		const auto parent = qvariant_cast<QQuickWindow*>(
+			popup->parentXdgSurface()->property("window"));
+		const auto output = qvariant_cast<Output*>(
+			parent->property("output"));
 		const auto window = new QQuickWindow;
 		static_cast<QObject*>(window)->setParent(xdgSurface);
 		window->setProperty("output", QVariant::fromValue(output));
@@ -289,11 +318,28 @@ Compositor::Compositor(const QByteArray &socketName)
 		}, _private->lifetime);
 	});
 
+	if (!gpu) {
+		const auto filter = [](
+				const wl_client*,
+				const wl_global *global,
+				void*) {
+			const auto name = std::string_view(
+				wl_global_get_interface(global)->name);
+			return name != "wl_drm"
+				&& name != "zwp_linux_dmabuf_v1"
+				&& name != "wl_eglstream_display";
+		};
+		wl_display_set_global_filter(display(), filter, nullptr);
+	}
+
 	setSocketName(socketName);
 	create();
 }
 
 Compositor::~Compositor() {
+	for (const auto client : clients()) {
+		destroyClient(client);
+	}
 	for (const auto output : outputs()) {
 		delete output;
 	}

@@ -188,7 +188,7 @@ protected:
 	}
 
 	void paintEvent(QPaintEvent *) override {
-		Painter p(this);
+		QPainter p(this);
 		auto hq = PainterHighQualityEnabler(p);
 		const auto r = rect();
 
@@ -310,7 +310,7 @@ protected:
 	}
 
 	void paintEvent(QPaintEvent *) override {
-		Painter p(this);
+		QPainter p(this);
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.setBrush(st::windowBgOver);

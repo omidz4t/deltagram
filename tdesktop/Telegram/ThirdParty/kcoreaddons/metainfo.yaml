@@ -1,4 +1,3 @@
-maintainer: mpyne
 description: Addons to QtCore
 tier: 1
 type: functional
@@ -8,13 +7,13 @@ platforms:
     - name: Windows
     - name: macOS
     - name: Android
+    - name: iOS
 portingAid: false
 deprecated: false
 release: true
 libraries:
- - qmake: KCoreAddons
-   cmake: "KF5::CoreAddons"
-cmakename: KF5CoreAddons
+    - cmake: "KF6::CoreAddons"
+cmakename: KF6CoreAddons
 
 public_lib: true
 group: Frameworks

@@ -11,12 +11,12 @@
 
 #include <QByteArray>
 #include <QImage>
+#include <QImageIOHandler>
 #include <QImageIOPlugin>
 #include <QPointF>
 #include <QSize>
 #include <QVariant>
 #include <avif/avif.h>
-#include <qimageiohandler.h>
 
 class QAVIFHandler : public QImageIOHandler
 {
@@ -47,6 +47,7 @@ private:
     static QPointF CompatibleChromacity(qreal chrX, qreal chrY);
     bool ensureParsed() const;
     bool ensureOpened() const;
+    bool initDecoder(bool ignore_exif);
     bool ensureDecoder();
     bool decode_one_frame();
 

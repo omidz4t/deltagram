@@ -45,7 +45,7 @@
 #       (to stay above counters published by an earlier workflow).
 #   vars.CANARY_CPPGIR_MIRROR
 #       Optional git URL replacing https://gitlab.com/mnauw/cppgir.git
-#       for the Linux job's nested submodule clone. gitlab.com refuses
+#       for the build jobs' nested submodule clones. gitlab.com refuses
 #       (HTTP 403) the Depot runners this workflow uses; a mirror of
 #       that repository on github.com is the way around it.
 #   vars.CANARY_BOT_API_IMAGE
@@ -373,20 +373,21 @@ jobs:
 
       - name: Submodules.
         shell: bash
+        env:
+          CPPGIR_MIRROR: ${{ vars.CANARY_CPPGIR_MIRROR }}
         run: |
           # Separate from the clone on purpose: with submodules enabled
           # actions/checkout adds its own Authorization header on top of
           # the one above and GitHub rejects the duplicate. The submodules
           # are public repositories and need no credentials.
           #
-          # Not recursive: the only nested submodule any build needs is
-          # cmake/external/glib/cppgir, which cmake/external adds under
-          # if (LINUX) — so Windows and macOS never compile it. Skipping
-          # it keeps gitlab.com, which regularly answers 403 to cloud
-          # runners, out of these jobs; the other nested submodules are
-          # documentation (range-v3 gh-pages, libcbor doxygen-theme).
+          # Recursive, as on Linux, whose job explains the cppgir mirror.
+          if [ -n "$CPPGIR_MIRROR" ]; then
+            git config --global \
+              url."$CPPGIR_MIRROR".insteadOf https://gitlab.com/mnauw/cppgir.git
+          fi
           cd $TBUILD/$REPO_NAME
-          git submodule update --init --depth=1
+          git submodule update --init --recursive --depth=1
 
       - name: Read canary configuration.
         shell: bash
@@ -516,24 +517,9 @@ jobs:
         id: cache-libs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: |
-            ${{ env.LibrariesPath }}\*
-            !${{ env.LibrariesPath }}\cache_keys
-            !${{ env.LibrariesPath }}\[qQ]t[_-]*
-            ${{ env.LibrariesPath }}\cache_keys\*
-            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
-          key: ${{ runner.OS }}-x64-libs-v2rel-${{ env.CACHE_KEY }}
-          restore-keys: ${{ runner.OS }}-x64-libs-v2rel-
-
-      - name: Qt cache.
-        id: cache-qt
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            ${{ env.LibrariesPath }}\[qQ]t[_-]*
-            ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
-          key: ${{ runner.OS }}-x64-qtrel-${{ env.CACHE_KEY }}
-          restore-keys: ${{ runner.OS }}-x64-qtrel-
+          path: ${{ env.LibrariesPath }}
+          key: ${{ runner.OS }}-x64-rel-libs-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-x64-rel-libs-
 
       - name: Libraries.
         run: |
@@ -555,9 +541,23 @@ jobs:
           printf 'static const char *AlphaPrivateKey = "%s";\n' \
             "$(random_key)" > $TBUILD/DesktopPrivate/alpha_private.h
 
+      # tdesktop_rust/out/src/wallet_engine holds the UniFFI-generated
+      # wallet_engine.cpp, which cmake/external/wallet_engine compiles into
+      # the app: it is a build input, not a leftover, and matches none of
+      # the extensions kept below. The pattern names the generated layout
+      # and not the stage that produces it, the way the macOS job does, so
+      # renaming the stage cannot silently delete it again. The rest of the
+      # Rust tree (the cargo target above all) is still pruned.
+      #
+      # The tlottie, wallet-engine, tinyasr, tinylid, tmath and tmarkdown
+      # checkouts are kept for the same reason. None of them is built on its
+      # own, they are the sources the tdesktop_rust stage compiles, so a tree
+      # that lost them can restore a valid stage key and still fail to rebuild
+      # the stage. Their cargo target trees are still dropped, and -empty has
+      # to skip them too: an empty .rs file is a legal module.
       - name: Free up some disk space.
         shell: bash
-        run: find $LibrariesPath '(' '(' ! '(' -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' ')' -type f ')' -o -empty ')' -delete
+        run: find $LibrariesPath '(' '(' ! '(' -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*' -o '(' '(' -path '*/tlottie/*' -o -path '*/wallet-engine/*' -o -path '*/tinyasr/*' -o -path '*/tinylid/*' -o -path '*/tmath/*' -o -path '*/tmarkdown/*' ')' ! -path '*/target/*' ')' ')' -type f ')' -o '(' -empty ! -path '*/tlottie/*' ! -path '*/wallet-engine/*' ! -path '*/tinyasr/*' ! -path '*/tinylid/*' ! -path '*/tmath/*' ! -path '*/tmarkdown/*' ')' ')' -delete
 
       - name: Save ThirdParty cache.
         if: steps.cache-third-party.outputs.cache-hit != 'true'
@@ -570,22 +570,8 @@ jobs:
         if: steps.cache-libs.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: |
-            ${{ env.LibrariesPath }}\*
-            !${{ env.LibrariesPath }}\cache_keys
-            !${{ env.LibrariesPath }}\[qQ]t[_-]*
-            ${{ env.LibrariesPath }}\cache_keys\*
-            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          path: ${{ env.LibrariesPath }}
           key: ${{ steps.cache-libs.outputs.cache-primary-key }}
-
-      - name: Save Qt cache.
-        if: steps.cache-qt.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            ${{ env.LibrariesPath }}\[qQ]t[_-]*
-            ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
-          key: ${{ steps.cache-qt.outputs.cache-primary-key }}
 
       - name: Telegram Desktop build.
         run: |
@@ -651,11 +637,14 @@ jobs:
           export SM_CLIENT_CERT_FILE=/tmp/keylocker.p12
           smctl sign --keypair-alias "$SM_KEYPAIR_ALIAS" --input Telegram.exe
           smctl sign --keypair-alias "$SM_KEYPAIR_ALIAS" --input Updater.exe
-          # Both binaries are verified here, on the exact bytes that get
+          smctl sign --keypair-alias "$SM_KEYPAIR_ALIAS" --input modules/x64/TelegramWidgetHelper.exe
+          # Every binary is verified here, on the exact bytes that get
           # packed: Updater.exe travels only inside the update envelope,
           # the publish job can re-check just the portable's Telegram.exe.
-          signtool verify /pa /all Telegram.exe
-          signtool verify /pa /all Updater.exe
+          # Per command: smctl needs Git Bash to convert SM_CLIENT_CERT_FILE.
+          MSYS_NO_PATHCONV=1 signtool verify /pa /all Telegram.exe
+          MSYS_NO_PATHCONV=1 signtool verify /pa /all Updater.exe
+          MSYS_NO_PATHCONV=1 signtool verify /pa /all modules/x64/TelegramWidgetHelper.exe
           echo "signed=true" >> $GITHUB_OUTPUT
 
       - name: Azure login for update signing.
@@ -676,6 +665,7 @@ jobs:
           # while CI would grab whatever the runner's SDK ships. Canary
           # machines use the system compiler dll.
           ./Packer.exe -path Telegram.exe -path Updater.exe \
+            -path modules/x64/TelegramWidgetHelper.exe \
             -target win64 \
             -version $BASE \
             -channel canary-${{ needs.version.outputs.channel }} \
@@ -706,9 +696,10 @@ jobs:
           # folders from dropping it.
           PORTABLE=td-portable-win-x64-$CANARY_VERSION$CANARY_SUFFIX.zip
           rm -rf portable
-          mkdir -p portable/$CANARY_FOLDER/TelegramForcePortable
+          mkdir -p portable/$CANARY_FOLDER/TelegramForcePortable portable/$CANARY_FOLDER/modules/x64
           touch portable/$CANARY_FOLDER/TelegramForcePortable/.keep
           cp Telegram.exe portable/$CANARY_FOLDER/
+          cp modules/x64/TelegramWidgetHelper.exe portable/$CANARY_FOLDER/modules/x64/
           (cd portable && 7z a -mx9 ../$PORTABLE $CANARY_FOLDER/)
 
           mkdir -p artifact/update artifact/portable
@@ -760,11 +751,19 @@ jobs:
       - name: Clone.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # Not recursive, see the Windows job: nothing macOS compiles
-          # lives in a nested submodule, and recursing would clone
-          # cppgir from gitlab.com once per arch of this matrix.
           submodules: true
           path: ${{ env.REPO_NAME }}
+
+      - name: Nested submodules.
+        env:
+          CPPGIR_MIRROR: ${{ vars.CANARY_CPPGIR_MIRROR }}
+        run: |
+          # Recursive, as on Linux, whose job explains the cppgir mirror.
+          if [ -n "$CPPGIR_MIRROR" ]; then
+            git config --global \
+              url."$CPPGIR_MIRROR".insteadOf https://gitlab.com/mnauw/cppgir.git
+          fi
+          git -C $REPO_NAME submodule update --init --recursive --depth=1
 
       - name: Read canary configuration.
         run: |
@@ -838,8 +837,19 @@ jobs:
           printf 'static const char *AlphaPrivateKey = "%s";\n' \
             "$(random_key)" > DesktopPrivate/alpha_private.h
 
+      # local/src/wallet_engine holds the UniFFI-generated wallet_engine.cpp,
+      # which cmake/external/wallet_engine compiles into the app: it is a
+      # build input, not a leftover, and matches none of the extensions
+      # kept below.
+      #
+      # The tlottie, wallet-engine, tinyasr, tinylid, tmath and tmarkdown
+      # checkouts are kept for the same reason. None of them is built on its
+      # own, they are the sources the tdesktop_rust stage compiles, so a tree
+      # that lost them can restore a valid stage key and still fail to rebuild
+      # the stage. Their cargo target trees are still dropped, and -empty has
+      # to skip them too: an empty .rs file is a legal module.
       - name: Free up some disk space.
-        run: find Libraries '(' '(' ! '(' -name '*.a' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -name 'macos_toolchain.json' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -perm +111 ')' -type f ')' -o -empty ')' -delete
+        run: find Libraries '(' '(' ! '(' -name '*.a' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -name 'macos_toolchain.json' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/src/wallet_engine/*' -o '(' '(' -path '*/tlottie/*' -o -path '*/wallet-engine/*' -o -path '*/tinyasr/*' -o -path '*/tinylid/*' -o -path '*/tmath/*' -o -path '*/tmarkdown/*' ')' ! -path '*/target/*' ')' -o -perm +111 ')' -type f ')' -o '(' -empty ! -path '*/tlottie/*' ! -path '*/wallet-engine/*' ! -path '*/tinyasr/*' ! -path '*/tinylid/*' ! -path '*/tmath/*' ! -path '*/tmarkdown/*' ')' ')' -delete
 
       - name: Save Libraries cache.
         if: steps.cache-libs.outputs.cache-hit != 'true'
@@ -910,7 +920,7 @@ jobs:
           done
 
           # Stripped here: the universal app is lipo'd from these.
-          for BINARY in MacOS/Telegram Frameworks/Updater Helpers/crashpad_handler; do
+          for BINARY in MacOS/Telegram Frameworks/Updater Helpers/crashpad_handler Helpers/TelegramWidgetHelper; do
             strip Telegram.app/Contents/$BINARY
           done
 
@@ -973,13 +983,13 @@ jobs:
           fi
 
       - name: Download the x86_64 half.
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: canary-mac-build-x86_64
           path: ${{ env.REPO_NAME }}/out/Release/transport
 
       - name: Download the arm64 half.
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: canary-mac-build-arm64
           path: ${{ env.REPO_NAME }}/out/Release/transport
@@ -1008,7 +1018,7 @@ jobs:
 
           # Use the arm64 bundle as the template and include Intel-only
           # Swift runtimes below for older macOS versions.
-          BINARIES="MacOS/Telegram Frameworks/Updater Helpers/crashpad_handler"
+          BINARIES="MacOS/Telegram Frameworks/Updater Helpers/crashpad_handler Helpers/TelegramWidgetHelper"
           rm -rf Telegram.app
           cp -R Telegram.arm64.app Telegram.app
           for BINARY in $BINARIES; do
@@ -1060,6 +1070,9 @@ jobs:
               echo "::error::Publishing requires the signing certificate, unsigned apps never ship."
               exit 1
             fi
+            for BUNDLE in Telegram.x86_64.app Telegram.arm64.app Telegram.app; do
+              python3 ../../Telegram/build/sign_mac.py --check "$BUNDLE"
+            done
             echo "::warning::No signing certificate, leaving the apps unsigned."
             echo "signed=false" >> $GITHUB_OUTPUT
             exit 0
@@ -1074,8 +1087,8 @@ jobs:
             -s -k "$KEYCHAIN_PASSWORD" build.keychain
 
           for BUNDLE in Telegram.x86_64.app Telegram.arm64.app Telegram.app; do
-            codesign --force --deep --timestamp --options runtime \
-              --sign "$SIGN_IDENTITY" \
+            python3 ../../Telegram/build/sign_mac.py --timestamp --runtime \
+              --identity "$SIGN_IDENTITY" \
               --entitlements ../../Telegram/Telegram/Telegram.entitlements \
               "$BUNDLE"
             codesign --verify --deep --strict "$BUNDLE"
@@ -1193,11 +1206,9 @@ jobs:
         env:
           CPPGIR_MIRROR: ${{ vars.CANARY_CPPGIR_MIRROR }}
         run: |
-          # This platform is the only one that compiles cppgir
-          # (cmake/external adds glib under if (LINUX)), so it is the
-          # only job that clones from gitlab.com. Recursing here instead
-          # of in the checkout keeps the documentation-only nested
-          # submodules (range-v3 gh-pages, libcbor doxygen-theme) out.
+          # The build compiles, on this platform only, cppgir nested in
+          # cmake (cmake/external adds glib under if (LINUX)). Recursing
+          # here instead of in the checkout lets the mirror below apply.
           #
           # gitlab.com answers 403 to the Depot runners every job here
           # uses, while GitHub-hosted runners reach it fine, so the clone
@@ -1207,7 +1218,7 @@ jobs:
             git config --global \
               url."$CPPGIR_MIRROR".insteadOf https://gitlab.com/mnauw/cppgir.git
           fi
-          git -C cmake submodule update --init --recursive --depth=1
+          git submodule update --init --recursive --depth=1
 
       - name: Read canary configuration.
         run: |
@@ -1379,7 +1390,7 @@ jobs:
       - name: Pack v2 update.
         run: |
           cd out/Release
-          ./Packer -path Telegram -path Updater \
+          ./Packer -path Telegram -path Updater -path TelegramHelpers/TelegramWidgetHelper \
             -version ${{ needs.version.outputs.base }} \
             -channel canary-${{ needs.version.outputs.channel }} \
             -counter $CANARY_COUNTER \
@@ -1407,9 +1418,10 @@ jobs:
           # folders from dropping TelegramForcePortable.
           PORTABLE=td-portable-linux-x64-$CANARY_VERSION$CANARY_SUFFIX.tar.xz
           rm -rf portable
-          mkdir -p portable/$CANARY_FOLDER/TelegramForcePortable
+          mkdir -p portable/$CANARY_FOLDER/TelegramForcePortable portable/$CANARY_FOLDER/TelegramHelpers
           touch portable/$CANARY_FOLDER/TelegramForcePortable/.keep
           cp Telegram Updater portable/$CANARY_FOLDER/
+          cp TelegramHelpers/TelegramWidgetHelper portable/$CANARY_FOLDER/TelegramHelpers/
           tar -cJf $PORTABLE -C portable $CANARY_FOLDER
 
           mkdir -p artifact/update artifact/portable
@@ -1469,13 +1481,13 @@ jobs:
           fetch-depth: 0
 
       - name: Download the update.
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: canary-win64
           path: artifacts/update
 
       - name: Download the portable.
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: canary-win64-portable
           path: artifacts/portable
@@ -1484,8 +1496,8 @@ jobs:
         if: needs.version.outputs.unsigned != 'true'
         run: |
           # Publishing unsigned binaries is never allowed: this is a hard
-          # gate, not a warning. Both binaries inside the update envelope
-          # were verified with signtool right after signing in the build
+          # gate, not a warning. Every binary inside the update envelope
+          # was verified with signtool right after signing in the build
           # job; here the portable's Telegram.exe is re-checked as the
           # publish-side witness.
           sudo apt-get update && sudo apt-get install -y osslsigncode
@@ -1558,13 +1570,13 @@ jobs:
           fetch-depth: 0
 
       - name: Download the update.
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: canary-mac
           path: artifacts/update
 
       - name: Download the portable.
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: canary-mac-portable
           path: artifacts/portable
@@ -1646,13 +1658,13 @@ jobs:
           fetch-depth: 0
 
       - name: Download the update.
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: canary-linux
           path: artifacts/update
 
       - name: Download the portable.
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: canary-linux-portable
           path: artifacts/portable

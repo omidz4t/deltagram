@@ -1,5 +1,6 @@
 #!/bin/bash -eux
 # Copyright 2019 Google Inc.
+# SPDX-License-Identifier: Apache-2.0
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -15,10 +16,14 @@
 #
 ################################################################################
 
-mkdir build
-cd build
+mkdir oss_fuzz_build
+cd oss_fuzz_build
 # We disable libcbor's default sanitizers since we'll be configuring them ourselves via CFLAGS.
-cmake -D CMAKE_BUILD_TYPE=Debug -D CMAKE_INSTALL_PREFIX="$WORK" -D SANITIZE=OFF ..
+cmake -D CMAKE_BUILD_TYPE=Debug \
+      -D CMAKE_INSTALL_PREFIX="$WORK" \
+      -D SANITIZE=OFF \
+      -D CMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+      ..
 make "-j$(nproc)"
 make install
 

@@ -373,17 +373,13 @@ bool Widget::clear() {
 
 QList<QAccessible::Attribute> Widget::attributeKeys() const {
 	auto result = QList<QAccessible::Attribute>();
-	// Qt 6.9 from Nixpkgs 25.05 has no Attribute::Orientation. Qt 6.10 does.
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
 	if (rp()->accessibilityOrientation().has_value()) {
 		result.append(QAccessible::Attribute::Orientation);
 	}
-#endif
 	return result;
 }
 
 QVariant Widget::attributeValue(QAccessible::Attribute key) const {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
 	if (key == QAccessible::Attribute::Orientation) {
 		if (const auto orientation = rp()->accessibilityOrientation()) {
 			// Plain int by design: the UIA bridge reads this back with
@@ -392,9 +388,6 @@ QVariant Widget::attributeValue(QAccessible::Attribute key) const {
 			return int(*orientation);
 		}
 	}
-#else
-	Q_UNUSED(key);
-#endif
 	return QVariant();
 }
 

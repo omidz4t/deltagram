@@ -40,34 +40,25 @@ bool isUnixProcessId(const QString &procname)
     });
 }
 
-// Determine UNIX processes info by running ps(1)
-bool getUnixProcessInfo(qint64 procId, KProcessInfo &processInfo)
-{
-    KProcessList::KProcessInfoList plist = processInfoList();
-    auto foundInfo = std::find_if(plist.begin(),
-                                  plist.end(),
-                                  [&procId](const KProcessList::KProcessInfo &info) {
-        return procId == info.pid();
-    });
-    if (foundInfo != plist.end()) {
-        const auto &info = *foundInfo;
-        processInfo = KProcessInfo(info.pid(), info.command(), info.name(), info.user());
-        return true;
-    }
-    return false;
-}
-
 // Determine UNIX processes by running ps
 KProcessInfoList unixProcessListPS()
 {
     KProcessInfoList rc;
     QProcess psProcess;
     const QStringList args{
+#ifdef Q_OS_OPENBSD
+        QStringLiteral("-ww"),
+        QStringLiteral("-x"),
+#endif
         QStringLiteral("-e"),
         QStringLiteral("-o"),
 #ifdef Q_OS_MAC
         // command goes last, otherwise it is cut off
         QStringLiteral("pid state user comm command"),
+#elif defined(Q_OS_OPENBSD)
+        // On OpenBSD "login" is user who started the process in difference to
+        // Linux where it is the effective user "ename" name.
+        QStringLiteral("pid,state,login,comm,args"),
 #else
         QStringLiteral("pid,state,user,comm,cmd"),
 #endif
@@ -97,7 +88,7 @@ KProcessInfoList unixProcessListPS()
         const int endOfName = line.indexOf(blank, endOfUser + 1);
 
         if (endOfPid >= 0 && endOfState >= 0 && endOfUser >= 0) {
-            const qint64 pid = line.leftRef(endOfPid).toUInt();
+            const qint64 pid = QStringView(line).left(endOfPid).toUInt();
 
             QString user = line.mid(endOfState + 1, endOfUser - endOfState - 1);
             QString name = line.mid(endOfUser + 1, endOfName - endOfUser - 1);
@@ -164,22 +155,16 @@ bool getProcessInfo(const QString &procId, KProcessInfo &processInfo)
     return true;
 }
 
-bool isProcExists()
-{
-    static const bool procExists = QDir(QStringLiteral("/proc/")).exists();
-    return procExists;
-}
-
 } // unnamed namespace
 
 // Determine UNIX processes by reading "/proc". Default to ps if
 // it does not exist
 KProcessInfoList KProcessList::processInfoList()
 {
-    if (!isProcExists()) {
+    const QDir procDir(QStringLiteral("/proc/"));
+    if (!procDir.exists()) {
         return unixProcessListPS();
     }
-    const QDir procDir(QStringLiteral("/proc/"));
     const QStringList procIds = procDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
     KProcessInfoList rc;
     rc.reserve(procIds.size());
@@ -192,14 +177,14 @@ KProcessInfoList KProcessList::processInfoList()
     return rc;
 }
 
-// Determine UNIX process by reading "/proc" or ps(1)
+// Determine UNIX process by reading "/proc".
+//
+// TODO: Use ps if "/proc" does not exist or is bogus; use code
+//       from unixProcessListPS() but add a `-p pid` argument.
+//
 KProcessInfo KProcessList::processInfo(qint64 pid)
 {
     KProcessInfo processInfo;
-    if (isProcExists()) {
-        getProcessInfo(QString::number(pid), processInfo);
-    } else {
-        getUnixProcessInfo(pid, processInfo);
-    }
+    getProcessInfo(QString::number(pid), processInfo);
     return processInfo;
 }

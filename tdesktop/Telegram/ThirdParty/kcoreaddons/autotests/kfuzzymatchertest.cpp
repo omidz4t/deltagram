@@ -29,7 +29,7 @@ void KFuzzyMatcherTest::testMatchSimple_data()
     QTest::newRow("WithSep") << QStringLiteral("tf") << QStringLiteral("the_file") << true;
     QTest::newRow("Umlaut") << QStringLiteral("Häu") << QStringLiteral("Häuser") << true;
     QTest::newRow("Unmatched") << QStringLiteral("Name") << QStringLiteral("Nam") << false;
-    QTest::newRow("Empty Pattern") << QString("") << QStringLiteral("Nam") << true;
+    QTest::newRow("Empty Pattern") << QStringLiteral("") << QStringLiteral("Nam") << true;
 }
 
 void KFuzzyMatcherTest::testMatchSimple()
@@ -38,7 +38,7 @@ void KFuzzyMatcherTest::testMatchSimple()
     QFETCH(QString, inputstr);
     QFETCH(bool, expected);
 
-    QVERIFY(KFuzzyMatcher::matchSimple(pattern, inputstr) == expected);
+    QCOMPARE(KFuzzyMatcher::matchSimple(pattern, inputstr), expected);
 }
 
 void KFuzzyMatcherTest::testMatch_data()
@@ -112,9 +112,9 @@ void KFuzzyMatcherTest::testMatch_data()
                              QStringLiteral("Marath, Will of the Wild"),
                              QStringLiteral("Maralen of the Mornsong"),
                              QStringLiteral("Maralen of the Mornsong Avatar"),
-                             QStringLiteral("Marshal's Anthem"),
                              QStringLiteral("Marshaling the Troops"),
                              QStringLiteral("Marchesa, the Black Rose"),
+                             QStringLiteral("Marshal's Anthem"),
                              QStringLiteral("Mark for Death"),
                              QStringLiteral("Master Apothecary"),
                              QStringLiteral("Mazirek, Kraul Death Priest"),
@@ -122,9 +122,9 @@ void KFuzzyMatcherTest::testMatch_data()
                              QStringLiteral("Akroma, Angel of Wrath Avatar"),
                              QStringLiteral("Commander's Authority"),
                              QStringLiteral("Homeward Path"),
-                             QStringLiteral("Shaman of the Great Hunt"),
                              QStringLiteral("Halimar Wavewatch"),
                              QStringLiteral("Pyromancer's Swath"),
+                             QStringLiteral("Shaman of the Great Hunt"),
                              QStringLiteral("Silumgar, the Drifting Death")
                              }
                           << 17;
@@ -139,15 +139,15 @@ void KFuzzyMatcherTest::testMatch_data()
                                 QStringLiteral("BumpLLL"),
                               }
                           << QStringList{
+                             QStringLiteral("BumpLLL"),
                              QStringLiteral("SVisualLoggerLogsList.h"),
                              QStringLiteral("LeapFromLostAllan"),
-                             QStringLiteral("BumpLLL"),
                              QStringLiteral("StringHandlerLogList.txt"),
                              QStringLiteral("SimpleFileLogger.cpp"),
                              }
                           << 5;
 
-    QTest::newRow("pattern=") << QString("")
+    QTest::newRow("pattern=") << QStringLiteral("")
                           << QStringList{
                                 QStringLiteral("th"),
                                 QStringLiteral("ths"),
@@ -164,7 +164,7 @@ void KFuzzyMatcherTest::testMatch_data()
 
 static QStringList matchHelper(const QString &pattern, const QStringList &input)
 {
-    QVector<QPair<QString, int>> actual;
+    QList<QPair<QString, int>> actual;
     for (int i = 0; i < input.size(); ++i) {
         KFuzzyMatcher::Result res = KFuzzyMatcher::match(pattern, input.at(i));
         if (res.matched) {
@@ -203,16 +203,16 @@ void KFuzzyMatcherTest::testMatchedRanges_data()
     QTest::addColumn<QString>("string");
 
     using Range = QPair<int, int>;
-    QTest::addColumn<QVector<Range>>("expectedRanges");
+    QTest::addColumn<QList<Range>>("expectedRanges");
 
     QTest::addColumn<bool>("matchingOnly");
 
-    QTest::newRow("Emtpy") << QString("") << QString("") << QVector<Range>{} << true;
-    QTest::newRow("Hello") << QStringLiteral("Hlo") << QStringLiteral("Hello") << QVector<Range>{{0, 1}, {3, 2}} << true;
-    QTest::newRow("lll") << QStringLiteral("lll") << QStringLiteral("SVisualLoggerLogsList") << QVector<Range>{{7, 1}, {13, 1}, {17, 1}} << true;
-    QTest::newRow("Sort") << QStringLiteral("sort") << QStringLiteral("SorT") << QVector<Range>{{0, 4}} << true;
-    QTest::newRow("Unmatching") << QStringLiteral("git") << QStringLiteral("gti") << QVector<Range>{} << true;
-    QTest::newRow("UnmatchingWithAllMatches") << QStringLiteral("git") << QStringLiteral("gti") << QVector<Range>{{0, 1}, {2, 1}} << false;
+    QTest::newRow("Emtpy") << QStringLiteral("") << QStringLiteral("") << QList<Range>{} << true;
+    QTest::newRow("Hello") << QStringLiteral("Hlo") << QStringLiteral("Hello") << QList<Range>{{0, 1}, {3, 2}} << true;
+    QTest::newRow("lll") << QStringLiteral("lll") << QStringLiteral("SVisualLoggerLogsList") << QList<Range>{{7, 1}, {13, 1}, {17, 1}} << true;
+    QTest::newRow("Sort") << QStringLiteral("sort") << QStringLiteral("SorT") << QList<Range>{{0, 4}} << true;
+    QTest::newRow("Unmatching") << QStringLiteral("git") << QStringLiteral("gti") << QList<Range>{} << true;
+    QTest::newRow("UnmatchingWithAllMatches") << QStringLiteral("git") << QStringLiteral("gti") << QList<Range>{{0, 1}, {2, 1}} << false;
 }
 
 void KFuzzyMatcherTest::testMatchedRanges()
@@ -221,7 +221,7 @@ void KFuzzyMatcherTest::testMatchedRanges()
     QFETCH(QString, string);
     QFETCH(bool, matchingOnly);
     using Range = QPair<int, int>;
-    QFETCH(QVector<Range>, expectedRanges);
+    QFETCH(QList<Range>, expectedRanges);
 
     const auto matchMode = matchingOnly ? KFuzzyMatcher::RangeType::FullyMatched : KFuzzyMatcher::RangeType::All;
 

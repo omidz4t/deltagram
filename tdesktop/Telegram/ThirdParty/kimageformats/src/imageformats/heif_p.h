@@ -31,9 +31,15 @@ public:
     static bool isHeifDecoderAvailable();
     static bool isHeifEncoderAvailable();
     static bool isHej2DecoderAvailable();
+    static bool isHej2EncoderAvailable();
+    static bool isAVCIDecoderAvailable();
+    static bool isAVCIEncoderAvailable();
+    static bool isJPEGDecoderAvailable();
 
     static bool isSupportedBMFFType(const QByteArray &header);
     static bool isSupportedHEJ2(const QByteArray &header);
+    static bool isSupportedAVCI(const QByteArray &header);
+    static bool isSupportedJPEG(const QByteArray &header);
 
 private:
     bool ensureParsed() const;
@@ -48,17 +54,37 @@ private:
     ParseHeicState m_parseState;
     int m_quality;
     QImage m_current_image;
+    quint16 m_orientation;
 
     bool write_helper(const QImage &image);
 
+    /*!
+     * \brief heif_orientation_helper
+     * Read the transform_mirror and transform_rotation_ccw properties and set \a m_orientation
+     * \return True on success, otherwise false.
+     */
+    bool read_orientation_helper(void *heif_handle, const void *heif_ctx);
+
+    /*!
+     * \brief read_crop
+     * Read the crop information.
+     * \return True on success, otherwise false.
+     */
+    bool read_crop(void *heif_handle, const void *heif_ctx, const QSize &size, QRect &crop);
+
     static void startHeifLib();
     static void finishHeifLib();
+    static void queryHeifLib();
     static size_t m_initialized_count;
 
     static bool m_plugins_queried;
     static bool m_heif_decoder_available;
     static bool m_heif_encoder_available;
     static bool m_hej2_decoder_available;
+    static bool m_hej2_encoder_available;
+    static bool m_avci_decoder_available;
+    static bool m_avci_encoder_available;
+    static bool m_jpeg_decoder_available;
 
     static QMutex &getHEIFHandlerMutex();
 };

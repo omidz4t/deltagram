@@ -1,10 +1,15 @@
+/*
+ * SPDX-FileCopyrightText: 2014-2026 Pavel Kalvoda <me@pavelkalvoda.com>
+ * SPDX-License-Identifier: MIT
+ */
+
 #include "stream_expectations.h"
 
 struct test_assertion assertions_queue[MAX_QUEUE_ITEMS];
 int queue_size = 0;
 int current_expectation = 0;
 
-int clean_up_stream_assertions(void **state) {
+int clean_up_stream_assertions(void** state) {
   if (queue_size != current_expectation) {
     return 1;  // We have not matched all expectations correctly
   }
@@ -25,7 +30,7 @@ void assert_uint8_eq(uint8_t actual) {
       UINT8_EQ, (union test_expectation_data){.int8 = actual}};
 }
 
-void uint8_callback(void *_CBOR_UNUSED(_context), uint8_t actual) {
+void uint8_callback(void* _context _CBOR_UNUSED, uint8_t actual) {
   assert_true(current().expectation == UINT8_EQ);
   assert_true(current().data.int8 == actual);
   current_expectation++;
@@ -36,7 +41,7 @@ void assert_uint16_eq(uint16_t actual) {
       UINT16_EQ, (union test_expectation_data){.int16 = actual}};
 }
 
-void uint16_callback(void *_CBOR_UNUSED(_context), uint16_t actual) {
+void uint16_callback(void* _context _CBOR_UNUSED, uint16_t actual) {
   assert_true(current().expectation == UINT16_EQ);
   assert_true(current().data.int16 == actual);
   current_expectation++;
@@ -47,7 +52,7 @@ void assert_uint32_eq(uint32_t actual) {
       UINT32_EQ, (union test_expectation_data){.int32 = actual}};
 }
 
-void uint32_callback(void *_CBOR_UNUSED(_context), uint32_t actual) {
+void uint32_callback(void* _context _CBOR_UNUSED, uint32_t actual) {
   assert_true(current().expectation == UINT32_EQ);
   assert_true(current().data.int32 == actual);
   current_expectation++;
@@ -58,7 +63,7 @@ void assert_uint64_eq(uint64_t actual) {
       UINT64_EQ, (union test_expectation_data){.int64 = actual}};
 }
 
-void uint64_callback(void *_CBOR_UNUSED(_context), uint64_t actual) {
+void uint64_callback(void* _context _CBOR_UNUSED, uint64_t actual) {
   assert_true(current().expectation == UINT64_EQ);
   assert_true(current().data.int64 == actual);
   current_expectation++;
@@ -69,7 +74,7 @@ void assert_negint8_eq(uint8_t actual) {
       NEGINT8_EQ, (union test_expectation_data){.int8 = actual}};
 }
 
-void negint8_callback(void *_CBOR_UNUSED(_context), uint8_t actual) {
+void negint8_callback(void* _context _CBOR_UNUSED, uint8_t actual) {
   assert_true(current().expectation == NEGINT8_EQ);
   assert_true(current().data.int8 == actual);
   current_expectation++;
@@ -80,7 +85,7 @@ void assert_negint16_eq(uint16_t actual) {
       NEGINT16_EQ, (union test_expectation_data){.int16 = actual}};
 }
 
-void negint16_callback(void *_CBOR_UNUSED(_context), uint16_t actual) {
+void negint16_callback(void* _context _CBOR_UNUSED, uint16_t actual) {
   assert_true(current().expectation == NEGINT16_EQ);
   assert_true(current().data.int16 == actual);
   current_expectation++;
@@ -91,7 +96,7 @@ void assert_negint32_eq(uint32_t actual) {
       NEGINT32_EQ, (union test_expectation_data){.int32 = actual}};
 }
 
-void negint32_callback(void *_CBOR_UNUSED(_context), uint32_t actual) {
+void negint32_callback(void* _context _CBOR_UNUSED, uint32_t actual) {
   assert_true(current().expectation == NEGINT32_EQ);
   assert_true(current().data.int32 == actual);
   current_expectation++;
@@ -102,7 +107,7 @@ void assert_negint64_eq(uint64_t actual) {
       NEGINT64_EQ, (union test_expectation_data){.int64 = actual}};
 }
 
-void negint64_callback(void *_CBOR_UNUSED(_context), uint64_t actual) {
+void negint64_callback(void* _context _CBOR_UNUSED, uint64_t actual) {
   assert_true(current().expectation == NEGINT64_EQ);
   assert_true(current().data.int64 == actual);
   current_expectation++;
@@ -114,7 +119,7 @@ void assert_bstring_mem_eq(cbor_data address, size_t length) {
       (union test_expectation_data){.string = {address, length}}};
 }
 
-void byte_string_callback(void *_CBOR_UNUSED(_context), cbor_data address,
+void byte_string_callback(void* _context _CBOR_UNUSED, cbor_data address,
                           uint64_t length) {
   assert_true(current().expectation == BSTRING_MEM_EQ);
   assert_true(current().data.string.address == address);
@@ -127,7 +132,7 @@ void assert_bstring_indef_start(void) {
       (struct test_assertion){.expectation = BSTRING_INDEF_START};
 }
 
-void byte_string_start_callback(void *_CBOR_UNUSED(_context)) {
+void byte_string_start_callback(void* _context _CBOR_UNUSED) {
   assert_true(current().expectation == BSTRING_INDEF_START);
   current_expectation++;
 }
@@ -138,7 +143,7 @@ void assert_string_mem_eq(cbor_data address, size_t length) {
       (union test_expectation_data){.string = {address, length}}};
 }
 
-void string_callback(void *_CBOR_UNUSED(_context), cbor_data address,
+void string_callback(void* _context _CBOR_UNUSED, cbor_data address,
                      uint64_t length) {
   assert_true(current().expectation == STRING_MEM_EQ);
   assert_true(current().data.string.address == address);
@@ -151,7 +156,7 @@ void assert_string_indef_start(void) {
       (struct test_assertion){.expectation = STRING_INDEF_START};
 }
 
-void string_start_callback(void *_CBOR_UNUSED(_context)) {
+void string_start_callback(void* _context _CBOR_UNUSED) {
   assert_true(current().expectation == STRING_INDEF_START);
   current_expectation++;
 }
@@ -161,7 +166,7 @@ void assert_indef_break(void) {
       (struct test_assertion){.expectation = INDEF_BREAK};
 }
 
-void indef_break_callback(void *_CBOR_UNUSED(_context)) {
+void indef_break_callback(void* _context _CBOR_UNUSED) {
   assert_true(current().expectation == INDEF_BREAK);
   current_expectation++;
 }
@@ -171,7 +176,7 @@ void assert_array_start(size_t length) {
       (struct test_assertion){ARRAY_START, {.length = length}};
 }
 
-void array_start_callback(void *_CBOR_UNUSED(_context), uint64_t length) {
+void array_start_callback(void* _context _CBOR_UNUSED, uint64_t length) {
   assert_true(current().expectation == ARRAY_START);
   assert_true(current().data.length == length);
   current_expectation++;
@@ -182,7 +187,7 @@ void assert_indef_array_start(void) {
       (struct test_assertion){.expectation = ARRAY_INDEF_START};
 }
 
-void indef_array_start_callback(void *_CBOR_UNUSED(_context)) {
+void indef_array_start_callback(void* _context _CBOR_UNUSED) {
   assert_true(current().expectation == ARRAY_INDEF_START);
   current_expectation++;
 }
@@ -192,7 +197,7 @@ void assert_map_start(size_t length) {
       (struct test_assertion){MAP_START, {.length = length}};
 }
 
-void map_start_callback(void *_CBOR_UNUSED(_context), uint64_t length) {
+void map_start_callback(void* _context _CBOR_UNUSED, uint64_t length) {
   assert_true(current().expectation == MAP_START);
   assert_true(current().data.length == length);
   current_expectation++;
@@ -203,7 +208,7 @@ void assert_indef_map_start(void) {
       (struct test_assertion){.expectation = MAP_INDEF_START};
 }
 
-void indef_map_start_callback(void *_CBOR_UNUSED(_context)) {
+void indef_map_start_callback(void* _context _CBOR_UNUSED) {
   assert_true(current().expectation == MAP_INDEF_START);
   current_expectation++;
 }
@@ -213,7 +218,7 @@ void assert_tag_eq(uint64_t value) {
       (struct test_assertion){TAG_EQ, {.int64 = value}};
 }
 
-void tag_callback(void *_CBOR_UNUSED(_context), uint64_t value) {
+void tag_callback(void* _context _CBOR_UNUSED, uint64_t value) {
   assert_true(current().expectation == TAG_EQ);
   assert_true(current().data.int64 == value);
   current_expectation++;
@@ -224,7 +229,7 @@ void assert_half(float value) {
       (struct test_assertion){HALF_EQ, {.float2 = value}};
 }
 
-void half_callback(void *_CBOR_UNUSED(_context), float actual) {
+void half_callback(void* _context _CBOR_UNUSED, float actual) {
   assert_true(current().expectation == HALF_EQ);
   assert_true(current().data.float2 == actual);
   current_expectation++;
@@ -235,7 +240,7 @@ void assert_float(float value) {
       (struct test_assertion){FLOAT_EQ, {.float4 = value}};
 }
 
-void float_callback(void *_CBOR_UNUSED(_context), float actual) {
+void float_callback(void* _context _CBOR_UNUSED, float actual) {
   assert_true(current().expectation == FLOAT_EQ);
   assert_true(current().data.float4 == actual);
   current_expectation++;
@@ -246,7 +251,7 @@ void assert_double(double value) {
       (struct test_assertion){DOUBLE_EQ, {.float8 = value}};
 }
 
-void double_callback(void *_CBOR_UNUSED(_context), double actual) {
+void double_callback(void* _context _CBOR_UNUSED, double actual) {
   assert_true(current().expectation == DOUBLE_EQ);
   assert_true(current().data.float8 == actual);
   current_expectation++;
@@ -266,19 +271,30 @@ void assert_undef(void) {
       (struct test_assertion){.expectation = UNDEF};
 }
 
-void bool_callback(void *_CBOR_UNUSED(_context), bool actual) {
+void bool_callback(void* _context _CBOR_UNUSED, bool actual) {
   assert_true(current().expectation == BOOL_EQ);
   assert_true(current().data.boolean == actual);
   current_expectation++;
 }
 
-void null_callback(void *_CBOR_UNUSED(_context)) {
+void null_callback(void* _context _CBOR_UNUSED) {
   assert_true(current().expectation == NIL);
   current_expectation++;
 }
 
-void undef_callback(void *_CBOR_UNUSED(_context)) {
+void undef_callback(void* _context _CBOR_UNUSED) {
   assert_true(current().expectation == UNDEF);
+  current_expectation++;
+}
+
+void assert_simple_value(uint8_t value) {
+  assertions_queue[queue_size++] =
+      (struct test_assertion){SIMPLE_VALUE_EQ, {.int8 = value}};
+}
+
+void simple_value_callback(void* _context _CBOR_UNUSED, uint8_t actual) {
+  assert_true(current().expectation == SIMPLE_VALUE_EQ);
+  assert_true(current().data.int8 == actual);
   current_expectation++;
 }
 
@@ -314,7 +330,8 @@ const struct cbor_callbacks asserting_callbacks = {
     .undefined = &undef_callback,
     .boolean = &bool_callback,
     .null = &null_callback,
-    .indef_break = &indef_break_callback};
+    .indef_break = &indef_break_callback,
+    .simple_value = &simple_value_callback};
 
 struct cbor_decoder_result decode(cbor_data source, size_t source_size) {
   int last_expectation = current_expectation;

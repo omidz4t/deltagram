@@ -10,34 +10,25 @@
 #include "xcf_p.h"
 
 #include <QColorSpace>
-#include <QDebug>
 #include <QIODevice>
 #include <QImage>
-#include <QImageReader>
+#include <QList>
 #include <QLoggingCategory>
 #include <QPainter>
 #include <QStack>
-#include <QVector>
 #include <QtEndian>
 
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-// To test the plugin with OSS FUZZ (in 2023) you need to make it compatible with Qt 5.
-// The plugin has been made compatible with all Qt (5 and 6) versions supported by the KDE project.
-#define XCF_QT5_SUPPORT
-#endif
-
-#ifndef XCF_QT5_SUPPORT
-// Float images are not supported by Qt 5 and can be disabled in QT 6 to reduce memory usage.
-// Unfortunately enabling/disabling this define results in slightly different images, so leave the default if possible.
+// Float images can be disabled to reduce memory usage.
+// Unfortunately enabling/disabling this define results in slightly different images,
+// so leave the default if possible.
 #define USE_FLOAT_IMAGES // default uncommented
 
 // Let's set a "reasonable" maximum size
-#define MAX_IMAGE_WIDTH 300000
-#define MAX_IMAGE_HEIGHT 300000
-#else
-// While it is possible to have images larger than 32767 pixels, QPainter seems unable to go beyond this threshold using Qt 5.
-#define MAX_IMAGE_WIDTH 32767
-#define MAX_IMAGE_HEIGHT 32767
+#ifndef XCF_MAX_IMAGE_WIDTH
+#define XCF_MAX_IMAGE_WIDTH KIF_LARGE_IMAGE_PIXEL_LIMIT
+#endif
+#ifndef XCF_MAX_IMAGE_HEIGHT
+#define XCF_MAX_IMAGE_HEIGHT XCF_MAX_IMAGE_WIDTH
 #endif
 
 #ifdef USE_FLOAT_IMAGES
@@ -56,8 +47,6 @@ Q_LOGGING_CATEGORY(XCFPLUGIN, "kf.imageformats.plugins.xcf", QtWarningMsg)
 #define DISABLE_IMAGE_PROFILE // default uncommented (comment to use the conversion as intended by Martin)
 #define DISABLE_TILE_PROFILE_CONV // default uncommented (comment to use the conversion as intended by Martin)
 #define DISABLE_IMAGE_PROFILE_CONV // default uncommented (comment to use the conversion as intended by Martin)
-
-const float INCHESPERMETER = (100.0f / 2.54f);
 
 namespace
 {
@@ -116,7 +105,7 @@ struct RandomTable {
  * parallel processing on a tile-by-tile basis. Here, though,
  * we just read them in en-masse and store them in a matrix.
  */
-typedef QVector<QVector<QImage>> Tiles;
+typedef QList<QList<QImage>> Tiles;
 
 class XCFImageFormat
 {
@@ -498,7 +487,7 @@ public:
         qint32 tattoo; //!< (unique identifier?)
         quint32 unit; //!< Units of The GIMP (inch, mm, pica, etc...)
         qint32 num_colors = 0; //!< number of colors in an indexed image
-        QVector<QRgb> palette; //!< indexed image color palette
+        QList<QRgb> palette; //!< indexed image color palette
 
         int num_layers; //!< number of layers
         Layer layer; //!< most recently read layer
@@ -551,7 +540,7 @@ private:
     //! This table is used as a shared grayscale ramp to be set on grayscale
     //! images. This is because Qt does not differentiate between indexed and
     //! grayscale images.
-    static QVector<QRgb> grayTable;
+    static QList<QRgb> grayTable;
 
     //! This table provides the add_pixel saturation values (i.e. 250 + 250 = 255).
     // static int add_lut[256][256]; - this is so lame waste of 256k of memory
@@ -652,7 +641,7 @@ bool XCFImageFormat::random_table_initialized;
 
 constexpr RandomTable XCFImageFormat::randomTable;
 
-QVector<QRgb> XCFImageFormat::grayTable;
+QList<QRgb> XCFImageFormat::grayTable;
 
 bool XCFImageFormat::modeAffectsSourceAlpha(const quint32 type)
 {
@@ -850,8 +839,8 @@ bool XCFImageFormat::readXCFHeader(QDataStream &xcf_io, XCFImage::Header *header
         return false;
     }
 
-    if (header->width > MAX_IMAGE_WIDTH || header->height > MAX_IMAGE_HEIGHT) {
-        qCWarning(XCFPLUGIN) << "The maximum image size is limited to" << MAX_IMAGE_WIDTH << "x" << MAX_IMAGE_HEIGHT << "px";
+    if (header->width > XCF_MAX_IMAGE_WIDTH || header->height > XCF_MAX_IMAGE_HEIGHT) {
+        qCWarning(XCFPLUGIN) << "The maximum image size is limited to" << XCF_MAX_IMAGE_WIDTH << "x" << XCF_MAX_IMAGE_HEIGHT << "px";
         return false;
     }
 
@@ -906,7 +895,9 @@ bool XCFImageFormat::readXCF(QIODevice *device, QImage *outImage)
     while (!layer_offsets.isEmpty()) {
         qint64 layer_offset = layer_offsets.pop();
 
-        xcf_io.device()->seek(layer_offset);
+        if (!xcf_io.device()->seek(layer_offset)) {
+            return false;
+        }
 
         if (!loadLayer(xcf_io, xcf_image)) {
             return false;
@@ -966,7 +957,7 @@ bool XCFImageFormat::loadImageProperties(QDataStream &xcf_io, XCFImage &xcf_imag
         case PROP_PARASITES:
             while (!property.atEnd()) {
                 char *tag;
-                quint32 size;
+                qint64 size;
 
                 property.readBytes(tag, size);
 
@@ -999,7 +990,7 @@ bool XCFImageFormat::loadImageProperties(QDataStream &xcf_io, XCFImage &xcf_imag
                 return false;
             }
 
-            xcf_image.palette = QVector<QRgb>();
+            xcf_image.palette = QList<QRgb>();
             xcf_image.palette.reserve(xcf_image.num_colors);
 
             for (int i = 0; i < xcf_image.num_colors; i++) {
@@ -1170,7 +1161,9 @@ bool XCFImageFormat::loadLayer(QDataStream &xcf_io, XCFImage &xcf_image)
     if (!composeTiles(xcf_image)) {
         return false;
     }
-    xcf_io.device()->seek(layer.hierarchy_offset);
+    if (!xcf_io.device()->seek(layer.hierarchy_offset)) {
+        return false;
+    }
 
     // As tiles are loaded, they are copied into the layers tiles by
     // this routine. (loadMask(), below, uses a slightly different
@@ -1188,7 +1181,9 @@ bool XCFImageFormat::loadLayer(QDataStream &xcf_io, XCFImage &xcf_image)
             layer.apply_mask = 1;
         }
 
-        xcf_io.device()->seek(layer.mask_offset);
+        if (!xcf_io.device()->seek(layer.mask_offset)) {
+            return false;
+        }
 
         if (!loadMask(xcf_io, layer, xcf_image.header.precision)) {
             return false;
@@ -1307,21 +1302,22 @@ bool XCFImageFormat::loadLayerProperties(QDataStream &xcf_io, Layer &layer)
         case PROP_COMPOSITE_SPACE:
             property >> layer.compositeSpace;
             if (layer.compositeSpace < 0) {
-                layer.compositeSpace = GimpColorSpace(-layer.compositeSpace);
+                layer.compositeSpace = GimpColorSpace(layer.compositeSpace == std::numeric_limits<qint32>::lowest() ? 0 : -layer.compositeSpace);
             }
             break;
 
         case PROP_COMPOSITE_MODE:
             property >> layer.compositeMode;
             if (layer.compositeMode < 0) {
-                layer.compositeMode = XCFImageFormat::GimpCompositeMode(-layer.compositeMode);
+                layer.compositeMode =
+                    XCFImageFormat::GimpCompositeMode(layer.compositeMode == std::numeric_limits<qint32>::lowest() ? 0 : -layer.compositeMode);
             }
             break;
 
         case PROP_BLEND_SPACE:
             property >> layer.blendSpace;
-            if (layer.blendSpace) {
-                layer.blendSpace = GimpColorSpace(-layer.blendSpace);
+            if (layer.blendSpace < 0) {
+                layer.blendSpace = GimpColorSpace(layer.blendSpace == std::numeric_limits<qint32>::lowest() ? 0 : -layer.blendSpace);
             }
             break;
 
@@ -1367,8 +1363,8 @@ bool XCFImageFormat::composeTiles(XCFImage &xcf_image)
         qCWarning(XCFPLUGIN) << "On 32-bits programs the maximum layer size is limited to" << 16384 << "x" << 16384 << "px";
         return false;
     }
-    if (layer.width > MAX_IMAGE_WIDTH || layer.height > MAX_IMAGE_HEIGHT) {
-        qCWarning(XCFPLUGIN) << "The maximum layer size is limited to" << MAX_IMAGE_WIDTH << "x" << MAX_IMAGE_HEIGHT << "px";
+    if (layer.width > XCF_MAX_IMAGE_WIDTH || layer.height > XCF_MAX_IMAGE_HEIGHT) {
+        qCWarning(XCFPLUGIN) << "The maximum layer size is limited to" << XCF_MAX_IMAGE_WIDTH << "x" << XCF_MAX_IMAGE_HEIGHT << "px";
         return false;
     }
 
@@ -1377,22 +1373,19 @@ bool XCFImageFormat::composeTiles(XCFImage &xcf_image)
     // SANITY CHECK: Avoid to load XCF with a layer grater than 10 times the final image
     if (qint64(layer.width) * layer.height / 10 > qint64(xcf_image.header.width) * xcf_image.header.height) {
         if (qint64(layer.width) * layer.height > 16384 * 16384) { // large layers only
-            qCWarning(XCFPLUGIN) << "Euristic sanity check: the image may be corrupted!";
+            qCWarning(XCFPLUGIN) << "Heuristic sanity check: the image may be corrupted!";
             return false;
         }
     }
 
-#ifndef XCF_QT5_SUPPORT
-    // Qt 6 image allocation limit calculation: we have to check the limit here because the image is splitted in
-    // tiles of 64x64 pixels. The required memory to build the image is at least doubled because tiles are loaded
+    // The required memory to build the image is at least doubled because tiles are loaded
     // and then the final image is created by copying the tiles inside it.
     // NOTE: on Windows to open a 10GiB image the plugin uses 28GiB of RAM
-    qint64 channels = 1 + (layer.type == RGB_GIMAGE ? 2 : 0) + (layer.type == RGBA_GIMAGE ? 3 : 0);
-    if (qint64(layer.width) * qint64(layer.height) * channels * 2ll / 1024ll / 1024ll > QImageReader::allocationLimit()) {
-        qCDebug(XCFPLUGIN) << "Rejecting image as it exceeds the current allocation limit of" << QImageReader::allocationLimit() << "megabytes";
+    const qint64 channels = 1 + (layer.type == RGB_GIMAGE ? 2 : 0) + (layer.type == RGBA_GIMAGE ? 3 : 0);
+    if (!checkImageSize(layer.width, layer.height, channels * 2)) {
+        qCDebug(XCFPLUGIN) << "Rejecting image as it exceeds the current allocation limit.";
         return false;
     }
-#endif
 
     layer.image_tiles.resize(layer.nrows);
 
@@ -1435,6 +1428,7 @@ bool XCFImageFormat::composeTiles(XCFImage &xcf_image)
                     return false;
                 }
                 layer.image_tiles[j][i].setColorCount(0);
+                layer.image_tiles[j][i].fill(0);
                 break;
 
             case GRAY_GIMAGE:
@@ -1443,15 +1437,17 @@ bool XCFImageFormat::composeTiles(XCFImage &xcf_image)
                     return false;
                 }
                 layer.image_tiles[j][i].setColorCount(256);
+                layer.image_tiles[j][i].fill(0);
                 setGrayPalette(layer.image_tiles[j][i]);
                 break;
 
             case GRAYA_GIMAGE:
                 layer.image_tiles[j][i] = QImage(tile_width, tile_height, QImage::Format_Indexed8);
-                layer.image_tiles[j][i].setColorCount(256);
                 if (layer.image_tiles[j][i].isNull()) {
                     return false;
                 }
+                layer.image_tiles[j][i].setColorCount(256);
+                layer.image_tiles[j][i].fill(0);
                 setGrayPalette(layer.image_tiles[j][i]);
 
                 layer.alpha_tiles[j][i] = QImage(tile_width, tile_height, QImage::Format_Indexed8);
@@ -1459,15 +1455,17 @@ bool XCFImageFormat::composeTiles(XCFImage &xcf_image)
                     return false;
                 }
                 layer.alpha_tiles[j][i].setColorCount(256);
+                layer.alpha_tiles[j][i].fill(0);
                 setGrayPalette(layer.alpha_tiles[j][i]);
                 break;
 
             case INDEXED_GIMAGE:
                 layer.image_tiles[j][i] = QImage(tile_width, tile_height, QImage::Format_Indexed8);
-                layer.image_tiles[j][i].setColorCount(xcf_image.num_colors);
                 if (layer.image_tiles[j][i].isNull()) {
                     return false;
                 }
+                layer.image_tiles[j][i].setColorCount(xcf_image.num_colors);
+                layer.image_tiles[j][i].fill(0);
                 setPalette(xcf_image, layer.image_tiles[j][i]);
                 break;
 
@@ -1477,6 +1475,7 @@ bool XCFImageFormat::composeTiles(XCFImage &xcf_image)
                     return false;
                 }
                 layer.image_tiles[j][i].setColorCount(xcf_image.num_colors);
+                layer.image_tiles[j][i].fill(0);
                 setPalette(xcf_image, layer.image_tiles[j][i]);
 
                 layer.alpha_tiles[j][i] = QImage(tile_width, tile_height, QImage::Format_Indexed8);
@@ -1484,6 +1483,7 @@ bool XCFImageFormat::composeTiles(XCFImage &xcf_image)
                     return false;
                 }
                 layer.alpha_tiles[j][i].setColorCount(256);
+                layer.alpha_tiles[j][i].fill(0);
                 setGrayPalette(layer.alpha_tiles[j][i]);
             }
             if (layer.type != GRAYA_GIMAGE && layer.image_tiles[j][i].format() != format) {
@@ -1521,10 +1521,11 @@ bool XCFImageFormat::composeTiles(XCFImage &xcf_image)
 #endif
             if (layer.mask_offset != 0) {
                 layer.mask_tiles[j][i] = QImage(tile_width, tile_height, QImage::Format_Indexed8);
-                layer.mask_tiles[j][i].setColorCount(256);
                 if (layer.mask_tiles[j][i].isNull()) {
                     return false;
                 }
+                layer.mask_tiles[j][i].setColorCount(256);
+                layer.mask_tiles[j][i].fill(0);
                 setGrayPalette(layer.mask_tiles[j][i]);
             }
         }
@@ -1560,7 +1561,7 @@ void XCFImageFormat::setPalette(XCFImage &xcf_image, QImage &image)
 {
     Q_ASSERT(xcf_image.num_colors == xcf_image.palette.size());
 
-    image.setColorTable(xcf_image.palette);
+    image.setColorTable(truncTo8BitColorTable(xcf_image.palette));
 }
 
 /*!
@@ -1598,7 +1599,7 @@ void XCFImageFormat::setImageParasites(const XCFImage &xcf_image, QImage &image)
         //    comments may also be present in the "gimp-metadata" parasite.
         if (key == QStringLiteral("gimp-comment")) {
             value.replace('\0', QByteArray());
-            image.setText(QStringLiteral("Comment"), QString::fromUtf8(value));
+            image.setText(QStringLiteral(META_KEY_COMMENT), QString::fromUtf8(value));
             continue;
         }
 
@@ -1609,7 +1610,7 @@ void XCFImageFormat::setImageParasites(const XCFImage &xcf_image, QImage &image)
             // NOTE: I arbitrary defined the metadata "XML:org.gimp.xml" because it seems
             //       a GIMP proprietary XML format (no xmlns defined)
             value.replace('\0', QByteArray());
-            image.setText(QStringLiteral("XML:org.gimp.xml"), QString::fromUtf8(value));
+            image.setText(QStringLiteral(META_KEY_XML_GIMP), QString::fromUtf8(value));
             continue;
         }
 
@@ -1625,7 +1626,7 @@ void XCFImageFormat::setImageParasites(const XCFImage &xcf_image, QImage &image)
             //       XMP packet is found (e.g. when reading a PNG saved by Photoshop).
             //       I reused the same key because some programs could search for it.
             value.replace('\0', QByteArray());
-            image.setText(QStringLiteral("XML:com.adobe.xmp"), QString::fromUtf8(value));
+            image.setText(QStringLiteral(META_KEY_XMP_ADOBE), QString::fromUtf8(value));
             continue;
         }
 #endif
@@ -1684,7 +1685,7 @@ bool XCFImageFormat::assignImageBytes(Layer &layer, uint i, uint j, const GimpPr
 #ifdef USE_FLOAT_IMAGES
                 if (precision < GimpPrecision::GIMP_PRECISION_HALF_LINEAR) {
                     for (int x = 0; x < width; x++) {
-                        auto src = (const quint16 *)tile;
+                        auto src = reinterpret_cast<const quint16 *>(tile);
                         *dataPtr++ = qFromBigEndian<quint16>(src[0]) / 257;
                         if (alphaPtr) {
                             *alphaPtr++ = qFromBigEndian<quint16>(src[1]) / 257;
@@ -1695,7 +1696,7 @@ bool XCFImageFormat::assignImageBytes(Layer &layer, uint i, uint j, const GimpPr
                     }
                 } else {
                     for (int x = 0; x < width; x++) {
-                        auto src = (const float *)tile;
+                        auto src = reinterpret_cast<const float *>(tile);
                         *dataPtr++ = qFromBigEndian<float>(src[0]) * 255;
                         if (alphaPtr) {
                             *alphaPtr++ = qFromBigEndian<float>(src[1]) * 255;
@@ -1721,7 +1722,7 @@ bool XCFImageFormat::assignImageBytes(Layer &layer, uint i, uint j, const GimpPr
 #ifdef USE_FLOAT_IMAGES
                 if (precision < GimpPrecision::GIMP_PRECISION_HALF_LINEAR) {
                     for (int x = 0; x < width; x++) {
-                        auto src = (const quint16 *)tile;
+                        auto src = reinterpret_cast<const quint16 *>(tile);
                         *dataPtr++ = qFromBigEndian<quint16>(src[0]) / 257;
                         if (alphaPtr)
                             *alphaPtr++ = qFromBigEndian<quint16>(src[1]) / 257;
@@ -1729,7 +1730,7 @@ bool XCFImageFormat::assignImageBytes(Layer &layer, uint i, uint j, const GimpPr
                     }
                 } else {
                     for (int x = 0; x < width; x++) {
-                        auto src = (const qfloat16 *)tile;
+                        auto src = reinterpret_cast<const qfloat16 *>(tile);
                         *dataPtr++ = qFromBigEndian<qfloat16>(src[0]) * 255;
                         if (alphaPtr)
                             *alphaPtr++ = qFromBigEndian<qfloat16>(src[1]) * 255;
@@ -1738,7 +1739,7 @@ bool XCFImageFormat::assignImageBytes(Layer &layer, uint i, uint j, const GimpPr
                 }
 #else
                 for (int x = 0; x < width; x++) {
-                    auto src = (const quint16 *)tile;
+                    auto src = reinterpret_cast<const quint16 *>(tile);
                     *dataPtr++ = qFromBigEndian<quint16>(src[0]) / 257;
                     if (alphaPtr)
                         *alphaPtr++ = qFromBigEndian<quint16>(src[1]) / 257;
@@ -1778,9 +1779,9 @@ bool XCFImageFormat::assignImageBytes(Layer &layer, uint i, uint j, const GimpPr
         break;
     case QImage::Format_RGBX64:
         for (int y = 0; y < height; y++) {
-            quint16 *dataPtr = (quint16 *)image.scanLine(y);
+            quint16 *dataPtr = reinterpret_cast<quint16 *>(image.scanLine(y));
             const size_t bpl = width * sizeof(QRgba64);
-            const quint16 *src = (const quint16 *)(tile + y * bpl);
+            const quint16 *src = reinterpret_cast<const quint16 *>(tile + y * bpl);
             for (int x = 0; x < width * 4; x += 4) {
                 dataPtr[x + 0] = qFromBigEndian(src[x + 0]);
                 dataPtr[x + 1] = qFromBigEndian(src[x + 1]);
@@ -1792,18 +1793,32 @@ bool XCFImageFormat::assignImageBytes(Layer &layer, uint i, uint j, const GimpPr
 #ifdef USE_FLOAT_IMAGES
     case QImage::Format_RGBX16FPx4:
         for (int y = 0; y < height; y++) {
-            qfloat16 *dataPtr = (qfloat16 *)image.scanLine(y);
-            const qfloat16 *src = (const qfloat16 *)(tile + y * width * sizeof(QRgbaFloat16));
+            qfloat16 *dataPtr = reinterpret_cast<qfloat16 *>(image.scanLine(y));
+            const qfloat16 *src = reinterpret_cast<const qfloat16 *>(tile + y * width * sizeof(QRgbaFloat16));
             for (int x = 0; x < width * 4; x += 4) {
                 dataPtr[x + 0] = qFromBigEndian(src[x + 0]);
                 dataPtr[x + 1] = qFromBigEndian(src[x + 1]);
                 dataPtr[x + 2] = qFromBigEndian(src[x + 2]);
                 dataPtr[x + 3] = qfloat16(1);
+                if (!dataPtr[x + 0].isFinite() || !dataPtr[x + 1].isFinite() || !dataPtr[x + 2].isFinite()) {
+                    return false;
+                }
             }
         }
         break;
     case QImage::Format_RGBA16FPx4:
-        static_assert(sizeof(QRgbaFloat16) == sizeof(QRgba64), "Different sizes for float and int 16 bit pixels");
+        for (int y = 0; y < height; y++) {
+            const size_t bpl = width * sizeof(QRgbaFloat16);
+            qFromBigEndian<qint16>(tile + y * bpl, width * 4, image.scanLine(y));
+
+            const qfloat16 *dataPtr = reinterpret_cast<qfloat16 *>(image.scanLine(y));
+            for (int x = 0; x < width * 4; ++x) {
+                if (!dataPtr[x].isFinite()) {
+                    return false;
+                }
+            }
+        }
+        break;
 #endif
     case QImage::Format_RGBA64:
         for (int y = 0; y < height; y++) {
@@ -1816,17 +1831,27 @@ bool XCFImageFormat::assignImageBytes(Layer &layer, uint i, uint j, const GimpPr
         for (int y = 0; y < height; y++) {
             const size_t bpl = width * sizeof(QRgbaFloat32);
             qFromBigEndian<qint32>(tile + y * bpl, width * 4, image.scanLine(y));
+
+            const float *dataPtr = reinterpret_cast<float *>(image.scanLine(y));
+            for (int x = 0; x < width * 4; ++x) {
+                if (!std::isfinite(dataPtr[x])) {
+                    return false;
+                }
+            }
         }
         break;
     case QImage::Format_RGBX32FPx4:
         for (int y = 0; y < height; y++) {
-            float *dataPtr = (float *)image.scanLine(y);
-            const float *src = (const float *)(tile + y * width * sizeof(QRgbaFloat32));
+            float *dataPtr = reinterpret_cast<float *>(image.scanLine(y));
+            const float *src = reinterpret_cast<const float *>(tile + y * width * sizeof(QRgbaFloat32));
             for (int x = 0; x < width * 4; x += 4) {
                 dataPtr[x + 0] = qFromBigEndian(src[x + 0]);
                 dataPtr[x + 1] = qFromBigEndian(src[x + 1]);
                 dataPtr[x + 2] = qFromBigEndian(src[x + 2]);
                 dataPtr[x + 3] = 1.f;
+                if (!std::isfinite(dataPtr[x + 0]) || !std::isfinite(dataPtr[x + 1]) || !std::isfinite(dataPtr[x + 2])) {
+                    return false;
+                }
             }
         }
         break;
@@ -1947,12 +1972,15 @@ bool XCFImageFormat::loadHierarchy(QDataStream &xcf_io, Layer &layer, const Gimp
 
     qint64 saved_pos = xcf_io.device()->pos();
 
-    xcf_io.device()->seek(offset);
+    if (!xcf_io.device()->seek(offset)) {
+        return false;
+    }
     if (!loadLevel(xcf_io, layer, bpp, precision)) {
         return false;
     }
-
-    xcf_io.device()->seek(saved_pos);
+    if (!xcf_io.device()->seek(saved_pos)) {
+        return false;
+    }
     return true;
 }
 
@@ -1961,7 +1989,7 @@ static bool convertFloatTo16Bit(uchar *output, quint64 outputSize, uchar *input)
 {
     SourceFormat *source = (SourceFormat *)(input);
     for (quint64 offset = 0; offset < outputSize; offset++) {
-        ((uint16_t *)output)[offset] = qToBigEndian(quint16(qBound(0., qFromBigEndian<SourceFormat>(source[offset]) * 65535. + 0.5, 65535.)));
+        (reinterpret_cast<uint16_t *>(output))[offset] = qToBigEndian(quint16(qBound(0., qFromBigEndian<SourceFormat>(source[offset]) * 65535. + 0.5, 65535.)));
     }
     return true;
 }
@@ -2031,9 +2059,10 @@ bool XCFImageFormat::loadLevel(QDataStream &xcf_io, Layer &layer, qint32 bpp, co
 
     const uint blockSize = TILE_WIDTH * TILE_HEIGHT * bpp * 1.5;
 
-    QVector<uchar> buffer;
+    QList<uchar> buffer;
     if (needConvert) {
         buffer.resize(blockSize * (bpp == 2 ? 2 : 1));
+        buffer.fill(uchar());
     }
     for (uint j = 0; j < layer.nrows; j++) {
         for (uint i = 0; i < layer.ncols; i++) {
@@ -2055,7 +2084,9 @@ bool XCFImageFormat::loadLevel(QDataStream &xcf_io, Layer &layer, qint32 bpp, co
                 offset2 = offset + blockSize;
             }
 
-            xcf_io.device()->seek(offset);
+            if (!xcf_io.device()->seek(offset)) {
+                return false;
+            }
             qint64 bytesParsed = 0;
 
             switch (layer.compression) {
@@ -2116,9 +2147,9 @@ bool XCFImageFormat::loadLevel(QDataStream &xcf_io, Layer &layer, qint32 bpp, co
                 case GIMP_PRECISION_U32_LINEAR:
                 case GIMP_PRECISION_U32_NON_LINEAR:
                 case GIMP_PRECISION_U32_PERCEPTUAL: {
-                    quint32 *source = (quint32 *)(buffer.data());
+                    quint32 *source = reinterpret_cast<quint32 *>(buffer.data());
                     for (quint64 offset = 0, len = buffer.size() / sizeof(quint32); offset < len; ++offset) {
-                        ((quint16 *)layer.tile)[offset] = qToBigEndian<quint16>(qFromBigEndian(source[offset]) / 65537);
+                        (reinterpret_cast<quint16 *>(layer.tile))[offset] = qToBigEndian<quint16>(qFromBigEndian(source[offset]) / 65537);
                     }
                     break;
                 }
@@ -2142,9 +2173,9 @@ bool XCFImageFormat::loadLevel(QDataStream &xcf_io, Layer &layer, qint32 bpp, co
                 case GIMP_PRECISION_DOUBLE_LINEAR:
                 case GIMP_PRECISION_DOUBLE_NON_LINEAR:
                 case GIMP_PRECISION_DOUBLE_PERCEPTUAL: {
-                    double *source = (double *)(buffer.data());
+                    double *source = reinterpret_cast<double *>(buffer.data());
                     for (quint64 offset = 0, len = buffer.size() / sizeof(double); offset < len; ++offset) {
-                        ((float *)layer.tile)[offset] = qToBigEndian<float>(float(qFromBigEndian(source[offset])));
+                        (reinterpret_cast<float *>(layer.tile))[offset] = qToBigEndian<float>(float(qFromBigEndian(source[offset])));
                     }
                     break;
                 }
@@ -2162,7 +2193,9 @@ bool XCFImageFormat::loadLevel(QDataStream &xcf_io, Layer &layer, qint32 bpp, co
                 return false;
             }
 
-            xcf_io.device()->seek(saved_pos);
+            if (!xcf_io.device()->seek(saved_pos)) {
+                return false;
+            }
             offset = readOffsetPtr(xcf_io);
 
             if (offset < 0) {
@@ -2202,7 +2235,9 @@ bool XCFImageFormat::loadMask(QDataStream &xcf_io, Layer &layer, const GimpPreci
         return false;
     }
 
-    xcf_io.device()->seek(hierarchy_offset);
+    if (!xcf_io.device()->seek(hierarchy_offset)) {
+        return false;
+    }
     layer.assignBytes = assignMaskBytes;
 
     if (!loadHierarchy(xcf_io, layer, precision)) {
@@ -2489,12 +2524,12 @@ bool XCFImageFormat::assignMaskBytes(Layer &layer, uint i, uint j, const GimpPre
         if (bpc == 4) {
             if (precision < GimpPrecision::GIMP_PRECISION_HALF_LINEAR) {
                 for (int x = 0; x < width; x++) {
-                    *dataPtr++ = qFromBigEndian<quint16>(*(const quint16 *)tile) / 257;
+                    *dataPtr++ = qFromBigEndian<quint16>(*reinterpret_cast<const quint16 *>(tile)) / 257;
                     tile += sizeof(quint16); // was converted to 16 bits in loadLevel()
                 }
             } else {
                 for (int x = 0; x < width; x++) {
-                    *dataPtr++ = qFromBigEndian<float>(*(const float *)tile) * 255;
+                    *dataPtr++ = qFromBigEndian<float>(*reinterpret_cast<const float *>(tile)) * 255;
                     tile += sizeof(QRgb); // yeah! see loadTileRLE()
                 }
             }
@@ -2502,12 +2537,12 @@ bool XCFImageFormat::assignMaskBytes(Layer &layer, uint i, uint j, const GimpPre
             // when not converted, the step of a
             if (precision < GimpPrecision::GIMP_PRECISION_HALF_LINEAR) {
                 for (int x = 0; x < width; x++) {
-                    *dataPtr++ = qFromBigEndian<quint16>(*(const quint16 *)tile) / 257;
+                    *dataPtr++ = qFromBigEndian<quint16>(*reinterpret_cast<const quint16 *>(tile)) / 257;
                     tile += sizeof(QRgb); // yeah! see loadTileRLE()
                 }
             } else {
                 for (int x = 0; x < width; x++) {
-                    *dataPtr++ = qFromBigEndian<qfloat16>(*(const qfloat16 *)tile) * 255;
+                    *dataPtr++ = qFromBigEndian<qfloat16>(*reinterpret_cast<const qfloat16 *>(tile)) * 255;
                     tile += sizeof(QRgb); // yeah! see loadTileRLE()
                 }
             }
@@ -2515,12 +2550,12 @@ bool XCFImageFormat::assignMaskBytes(Layer &layer, uint i, uint j, const GimpPre
 #else
         if (bpc == 2) {
             for (int x = 0; x < width; x++) {
-                *dataPtr++ = qFromBigEndian<quint16>(*(const quint16 *)tile) / 257;
+                *dataPtr++ = qFromBigEndian<quint16>(*reinterpret_cast<const quint16 *>(tile)) / 257;
                 tile += sizeof(QRgb); // yeah! see loadTileRLE() / loadLevel()
             }
         } else if (bpc == 4) {
             for (int x = 0; x < width; x++) {
-                *dataPtr++ = qFromBigEndian<quint16>(*(const quint16 *)tile) / 257;
+                *dataPtr++ = qFromBigEndian<quint16>(*reinterpret_cast<const quint16 *>(tile)) / 257;
                 tile += sizeof(quint16); // was converted to 16 bits in loadLevel()
             }
         }
@@ -2708,17 +2743,13 @@ bool XCFImageFormat::initializeImage(XCFImage &xcf_image)
     }
 #endif
 
-    if (xcf_image.x_resolution > 0 && xcf_image.y_resolution > 0) {
-        const float dpmx = xcf_image.x_resolution * INCHESPERMETER;
-        if (dpmx > float(std::numeric_limits<int>::max())) {
-            return false;
-        }
-        const float dpmy = xcf_image.y_resolution * INCHESPERMETER;
-        if (dpmy > float(std::numeric_limits<int>::max())) {
-            return false;
-        }
-        image.setDotsPerMeterX((int)dpmx);
-        image.setDotsPerMeterY((int)dpmy);
+    const qint32 dpmx = dpi2ppm(xcf_image.x_resolution);
+    if (dpmx > 0) {
+        image.setDotsPerMeterX(dpmx);
+    }
+    const qint32 dpmy = dpi2ppm(xcf_image.y_resolution);
+    if (dpmy > 0) {
+        image.setDotsPerMeterY(dpmy);
     }
     return true;
 }
@@ -2796,8 +2827,7 @@ void XCFImageFormat::copyLayerToImage(XCFImage &xcf_image)
                 QPainter painter(&image);
                 painter.setOpacity(layer.opacity / 255.0);
                 painter.setCompositionMode(QPainter::CompositionMode_Source);
-                if (x + layer.x_offset < MAX_IMAGE_WIDTH &&
-                    y + layer.y_offset < MAX_IMAGE_HEIGHT) {
+                if (x + layer.x_offset < XCF_MAX_IMAGE_WIDTH && y + layer.y_offset < XCF_MAX_IMAGE_HEIGHT) {
                     painter.drawImage(x + layer.x_offset, y + layer.y_offset, layer.image_tiles[j][i]);
                 }
                 continue;
@@ -3198,9 +3228,8 @@ void XCFImageFormat::mergeLayerIntoImage(XCFImage &xcf_image)
                 for (uint i = 0; i < layer.ncols; i++) {
                     qint32 x = qint32(i * TILE_WIDTH);
 
-                    QImage &tile = layer.image_tiles[j][i];
-                    if (x + layer.x_offset < MAX_IMAGE_WIDTH &&
-                        y + layer.y_offset < MAX_IMAGE_HEIGHT) {
+                    const QImage &tile = layer.image_tiles[j][i];
+                    if (x + layer.x_offset < XCF_MAX_IMAGE_WIDTH && y + layer.y_offset < XCF_MAX_IMAGE_HEIGHT) {
                         painter.drawImage(x + layer.x_offset, y + layer.y_offset, tile);
                     }
                 }
@@ -3251,8 +3280,7 @@ void XCFImageFormat::mergeLayerIntoImage(XCFImage &xcf_image)
                 QPainter painter(&image);
                 painter.setOpacity(layer.opacity / 255.0);
                 painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-                if (x + layer.x_offset < MAX_IMAGE_WIDTH &&
-                    y + layer.y_offset < MAX_IMAGE_HEIGHT) {
+                if (x + layer.x_offset < XCF_MAX_IMAGE_WIDTH && y + layer.y_offset < XCF_MAX_IMAGE_HEIGHT) {
                     painter.drawImage(x + layer.x_offset, y + layer.y_offset, layer.image_tiles[j][i]);
                 }
                 continue;
@@ -4231,66 +4259,45 @@ bool XCFHandler::canRead(QIODevice *device)
     }
 
     const qint64 oldPos = device->pos();
-    if (!device->isSequential()) {
-        QDataStream ds(device);
-        XCFImageFormat::XCFImage::Header header;
-        bool failed = !XCFImageFormat::readXCFHeader(ds, &header);
-        ds.setDevice(nullptr);
-        device->seek(oldPos);
-        if (failed) {
-            return false;
-        }
 
-        switch (header.precision) {
-        case XCFImageFormat::GIMP_PRECISION_HALF_LINEAR:
-        case XCFImageFormat::GIMP_PRECISION_HALF_NON_LINEAR:
-        case XCFImageFormat::GIMP_PRECISION_HALF_PERCEPTUAL:
-        case XCFImageFormat::GIMP_PRECISION_FLOAT_LINEAR:
-        case XCFImageFormat::GIMP_PRECISION_FLOAT_NON_LINEAR:
-        case XCFImageFormat::GIMP_PRECISION_FLOAT_PERCEPTUAL:
-        case XCFImageFormat::GIMP_PRECISION_U8_LINEAR:
-        case XCFImageFormat::GIMP_PRECISION_U8_NON_LINEAR:
-        case XCFImageFormat::GIMP_PRECISION_U8_PERCEPTUAL:
-        case XCFImageFormat::GIMP_PRECISION_U16_LINEAR:
-        case XCFImageFormat::GIMP_PRECISION_U16_NON_LINEAR:
-        case XCFImageFormat::GIMP_PRECISION_U16_PERCEPTUAL:
-        case XCFImageFormat::GIMP_PRECISION_U32_LINEAR:
-        case XCFImageFormat::GIMP_PRECISION_U32_NON_LINEAR:
-        case XCFImageFormat::GIMP_PRECISION_U32_PERCEPTUAL:
-            break;
-        case XCFImageFormat::GIMP_PRECISION_DOUBLE_LINEAR:
-        case XCFImageFormat::GIMP_PRECISION_DOUBLE_NON_LINEAR:
-        case XCFImageFormat::GIMP_PRECISION_DOUBLE_PERCEPTUAL:
-        default:
-            qCDebug(XCFPLUGIN) << "unsupported precision" << header.precision;
-            return false;
-        }
+    QDataStream ds(device);
+    XCFImageFormat::XCFImage::Header header;
+    bool failed = !XCFImageFormat::readXCFHeader(ds, &header);
+    ds.setDevice(nullptr);
 
-        return true;
+    if (!device->seek(oldPos)) {
+        return false;
     }
-
-    char head[8];
-    qint64 readBytes = device->read(head, sizeof(head));
-    if (readBytes != sizeof(head)) {
-        if (device->isSequential()) {
-            while (readBytes > 0) {
-                device->ungetChar(head[readBytes-- - 1]);
-            }
-        } else {
-            device->seek(oldPos);
-        }
+    if (failed) {
         return false;
     }
 
-    if (device->isSequential()) {
-        while (readBytes > 0) {
-            device->ungetChar(head[readBytes-- - 1]);
-        }
-    } else {
-        device->seek(oldPos);
+    switch (header.precision) {
+    case XCFImageFormat::GIMP_PRECISION_HALF_LINEAR:
+    case XCFImageFormat::GIMP_PRECISION_HALF_NON_LINEAR:
+    case XCFImageFormat::GIMP_PRECISION_HALF_PERCEPTUAL:
+    case XCFImageFormat::GIMP_PRECISION_FLOAT_LINEAR:
+    case XCFImageFormat::GIMP_PRECISION_FLOAT_NON_LINEAR:
+    case XCFImageFormat::GIMP_PRECISION_FLOAT_PERCEPTUAL:
+    case XCFImageFormat::GIMP_PRECISION_U8_LINEAR:
+    case XCFImageFormat::GIMP_PRECISION_U8_NON_LINEAR:
+    case XCFImageFormat::GIMP_PRECISION_U8_PERCEPTUAL:
+    case XCFImageFormat::GIMP_PRECISION_U16_LINEAR:
+    case XCFImageFormat::GIMP_PRECISION_U16_NON_LINEAR:
+    case XCFImageFormat::GIMP_PRECISION_U16_PERCEPTUAL:
+    case XCFImageFormat::GIMP_PRECISION_U32_LINEAR:
+    case XCFImageFormat::GIMP_PRECISION_U32_NON_LINEAR:
+    case XCFImageFormat::GIMP_PRECISION_U32_PERCEPTUAL:
+        break;
+    case XCFImageFormat::GIMP_PRECISION_DOUBLE_LINEAR:
+    case XCFImageFormat::GIMP_PRECISION_DOUBLE_NON_LINEAR:
+    case XCFImageFormat::GIMP_PRECISION_DOUBLE_PERCEPTUAL:
+    default:
+        qCDebug(XCFPLUGIN) << "unsupported precision" << header.precision;
+        return false;
     }
 
-    return qstrncmp(head, "gimp xcf", 8) == 0;
+    return true;
 }
 
 QImageIOPlugin::Capabilities XCFPlugin::capabilities(QIODevice *device, const QByteArray &format) const

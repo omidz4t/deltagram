@@ -6,41 +6,15 @@
 */
 
 #include "ktexttohtml.h"
+#include "kemoticonsparser_p.h"
 #include "ktexttohtml_p.h"
-#include "ktexttohtmlemoticonsinterface.h"
 
 #include <QCoreApplication>
 #include <QFile>
-#include <QPluginLoader>
 #include <QRegularExpression>
 #include <QStringList>
 
 #include <limits.h>
-
-static KTextToHTMLEmoticonsInterface *s_emoticonsInterface = nullptr;
-
-static void loadEmoticonsPlugin()
-{
-    static bool triedLoadPlugin = false;
-    if (!triedLoadPlugin) {
-        triedLoadPlugin = true;
-
-        // Check if QGuiApplication::platformName property exists. This is a
-        // hackish way of determining whether we are running QGuiApplication,
-        // because we cannot load the FrameworkIntegration plugin into a
-        // QCoreApplication, as it would crash immediately
-        if (qApp->metaObject()->indexOfProperty("platformName") > -1) {
-            QPluginLoader lib(QStringLiteral("kf" QT_STRINGIFY(QT_VERSION_MAJOR) "/KEmoticonsIntegrationPlugin"));
-            QObject *rootObj = lib.instance();
-            if (rootObj) {
-                s_emoticonsInterface = rootObj->property(KTEXTTOHTMLEMOTICONS_PROPERTY).value<KTextToHTMLEmoticonsInterface *>();
-            }
-        }
-    }
-    if (!s_emoticonsInterface) {
-        s_emoticonsInterface = new KTextToHTMLEmoticonsDummy();
-    }
-}
 
 KTextToHTMLHelper::KTextToHTMLHelper(const QString &plainText, int pos, int maxUrlLen, int maxAddressLen)
     : mText(plainText)
@@ -48,14 +22,6 @@ KTextToHTMLHelper::KTextToHTMLHelper(const QString &plainText, int pos, int maxU
     , mMaxAddressLen(maxAddressLen)
     , mPos(pos)
 {
-}
-
-KTextToHTMLEmoticonsInterface *KTextToHTMLHelper::emoticonsInterface() const
-{
-    if (!s_emoticonsInterface) {
-        loadEmoticonsPlugin();
-    }
-    return s_emoticonsInterface;
 }
 
 QString KTextToHTMLHelper::getEmailAddress()
@@ -137,7 +103,7 @@ QString KTextToHTMLHelper::getPhoneNumber()
 
     // this isn't 100% accurate, we filter stuff below that is too hard to capture with a regexp
     static const QRegularExpression telPattern(QStringLiteral(R"([+0](( |( ?[/-] ?)?)\(?\d+\)?+){6,30})"));
-    const auto match = telPattern.match(mText, mPos, QRegularExpression::NormalMatch, QRegularExpression::AnchoredMatchOption);
+    const auto match = telPattern.match(mText, mPos, QRegularExpression::NormalMatch, QRegularExpression::AnchorAtOffsetMatchOption);
     if (match.hasMatch()) {
         QStringView matchedText = match.capturedView();
         // check for maximum number of digits (15), see https://en.wikipedia.org/wiki/Telephone_numbering_plan
@@ -351,6 +317,13 @@ QString KTextToHTMLHelper::getUrl(bool *badurl)
                     return QString();
                 }
                 if (mText.at(mPos) == QLatin1Char('"')) {
+                    // URL ending with " such as: file:///srv/http" are not valid, see BUG:507952
+                    if (beforeUrl != QLatin1Char('"')) {
+                        if (badurl) {
+                            *badurl = true;
+                        }
+                        return QString();
+                    }
                     previousCharIsADoubleQuote = true;
                 } else {
                     previousCharIsADoubleQuote = false;
@@ -381,12 +354,30 @@ QString KTextToHTMLHelper::getUrl(bool *badurl)
     //       a dot to finish the sentence. That would lead the parser to include the dot in the url,
     //       even though that is not wanted. So work around that here.
     //       Most real-life URLs hopefully don't end with dots or commas.
-    const QString wordBoundaries = QStringLiteral(".,:!?)>");
+    QString wordBoundaries = QStringLiteral(".,:!?>");
+    bool hasOpenParenthese = url.contains(QLatin1Char('('));
+    if (!hasOpenParenthese) {
+        wordBoundaries += QLatin1Char(')');
+    }
+
     if (url.length() > 1) {
         do {
-            if (wordBoundaries.contains(url.at(url.length() - 1))) {
+            const QChar charact{url.at(url.length() - 1)};
+            if (wordBoundaries.contains(charact)) {
                 url.chop(1);
                 --mPos;
+            } else if (hasOpenParenthese && (charact == QLatin1Char(')'))) {
+                if (url.length() > 2) {
+                    if (url.at(url.length() - 2) == QLatin1Char(')')) {
+                        url.chop(1);
+                        --mPos;
+                        hasOpenParenthese = false;
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
             } else {
                 break;
             }
@@ -407,9 +398,9 @@ QString KTextToHTMLHelper::highlightedText()
         return QString();
     }
 
-    QRegularExpression re(QStringLiteral("\\%1([^\\s|^\\%1].*[^\\s|^\\%1])\\%1").arg(ch));
-    re.setPatternOptions(QRegularExpression::InvertedGreedinessOption);
-    const auto match = re.match(mText, mPos, QRegularExpression::NormalMatch, QRegularExpression::AnchoredMatchOption);
+    const QRegularExpression re(QStringLiteral("\\%1([^\\s|^\\%1].*[^\\s|^\\%1])\\%1").arg(ch), QRegularExpression::InvertedGreedinessOption);
+    const auto match =
+        re.match(mText, mPos, QRegularExpression::NormalMatch, QRegularExpression::AnchorAtOffsetMatchOption); // clazy:exclude=use-static-qregularexpression
 
     if (match.hasMatch()) {
         if (match.capturedStart() == mPos) {
@@ -419,15 +410,16 @@ QString KTextToHTMLHelper::highlightedText()
                 return QString();
             }
             mPos += length - 1;
+            const QString captured = match.capturedView(1).toString().toHtmlEscaped();
             switch (ch.toLatin1()) {
             case '*':
-                return QLatin1String("<b>*") + match.capturedView(1) + QLatin1String("*</b>");
+                return QLatin1String("<b>*") + captured + QLatin1String("*</b>");
             case '_':
-                return QLatin1String("<u>_") + match.capturedView(1) + QLatin1String("_</u>");
+                return QLatin1String("<u>_") + captured + QLatin1String("_</u>");
             case '/':
-                return QLatin1String("<i>/") + match.capturedView(1) + QLatin1String("/</i>");
+                return QLatin1String("<i>/") + captured + QLatin1String("/</i>");
             case '-':
-                return QLatin1String("<s>-") + match.capturedView(1) + QLatin1String("-</s>");
+                return QLatin1String("<s>-") + captured + QLatin1String("-</s>");
             }
         }
     }
@@ -576,17 +568,10 @@ QString KTextToHTML::convertToHtml(const QString &plainText, const KTextToHTML::
     }
 
     if (flags & ReplaceSmileys) {
-        const QStringList exclude = {QStringLiteral("(c)"), QStringLiteral("(C)"), QStringLiteral("&gt;:-("), QStringLiteral("&gt;:("), QStringLiteral("(B)"),
-                                     QStringLiteral("(b)"), QStringLiteral("(P)"), QStringLiteral("(p)"),     QStringLiteral("(O)"),    QStringLiteral("(o)"),
-                                     QStringLiteral("(D)"), QStringLiteral("(d)"), QStringLiteral("(E)"),     QStringLiteral("(e)"),    QStringLiteral("(K)"),
-                                     QStringLiteral("(k)"), QStringLiteral("(I)"), QStringLiteral("(i)"),     QStringLiteral("(L)"),    QStringLiteral("(l)"),
-                                     QStringLiteral("(8)"), QStringLiteral("(T)"), QStringLiteral("(t)"),     QStringLiteral("(G)"),    QStringLiteral("(g)"),
-                                     QStringLiteral("(F)"), QStringLiteral("(f)"), QStringLiteral("(H)"),     QStringLiteral("8)"),     QStringLiteral("(N)"),
-                                     QStringLiteral("(n)"), QStringLiteral("(Y)"), QStringLiteral("(y)"),     QStringLiteral("(U)"),    QStringLiteral("(u)"),
-                                     QStringLiteral("(W)"), QStringLiteral("(w)"), QStringLiteral("(6)")};
-
-        result = helper.emoticonsInterface()->parseEmoticons(result, true, exclude);
+        result = KEmoticonsParser::parseEmoticons(result);
     }
 
     return result;
 }
+
+#include "moc_ktexttohtml.cpp"
