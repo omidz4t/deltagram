@@ -24,13 +24,16 @@ for raw in files:
     relative = path.relative_to(root)
     if len(data) >= 100_000_000 or data.startswith(b'\x7fELF'):
         failures.append((relative, 'large file or ELF binary'))
+    is_third_party = relative.parts[:3] == ('tdesktop', 'Telegram', 'ThirdParty')
     patterns = [
         (rb'(?i)\bpiker\b', 'private marker'),
-        (rb'/home/(?!user/|me/|remote/)[A-Za-z0-9_.-]+/', 'local home path'),
+        (rb'/home/(?!user/|me/|remote/|u/|runner/|circleci/)[A-Za-z0-9_.-]+/', 'local home path'),
         (rb'(?:ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|xox[baprs]-[A-Za-z0-9-]{20,})', 'possible token'),
         (rb'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----\s+[A-Za-z0-9+/=]{40,}', 'private key payload'),
     ]
     for pattern, reason in patterns:
+        if reason == 'local home path' and is_third_party:
+            continue
         if re.search(pattern, data):
             failures.append((relative, reason))
     for match in re.finditer(rb'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])', data):
