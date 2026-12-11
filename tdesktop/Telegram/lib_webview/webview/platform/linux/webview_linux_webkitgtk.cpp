@@ -2706,8 +2706,12 @@ void Instance::startProcess() {
 		GLib::close(pipefd[1]);
 	}));
 
+	const auto wrapper = qEnvironmentVariable("DELTA_TEL_WRAPPER");
+	const auto executable = wrapper.isEmpty()
+		? ::base::Integration::Instance().executablePath()
+		: wrapper;
 	auto serviceProcess = serviceLauncher.spawnv({
-		::base::Integration::Instance().executablePath().toStdString(),
+		executable.toStdString(),
 		std::string("-webviewhelper"),
 		SocketPath,
 	});

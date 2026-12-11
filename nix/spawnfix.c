@@ -37,7 +37,11 @@ static char **rewrite(const char *loader, char *const argv[]) {
 	}
 	char *libdir = malloc(strlen(dir) + (host ? strlen(host) : 0) + 2);
 	char *telegram = malloc(strlen(dir) + 16);
-	if (!libdir || !telegram) {
+	char *webkitfix = malloc(strlen(dir) + 20);
+	if (!libdir || !telegram || !webkitfix) {
+		free(libdir);
+		free(telegram);
+		free(webkitfix);
 		return NULL;
 	}
 	if (host) {
@@ -46,19 +50,30 @@ static char **rewrite(const char *loader, char *const argv[]) {
 		sprintf(libdir, "%s", dir);
 	}
 	sprintf(telegram, "%s/../Telegram", dir);
+	sprintf(webkitfix, "%s/libwebkitfix.so", dir);
+	int has_webkitfix = !access(webkitfix, R_OK);
 
 	int extra = 0;
 	while (argv[2 + extra]) {
 		++extra;
 	}
-	char **next = calloc((size_t)extra + 8, sizeof(char *));
+	char **next = calloc((size_t)extra + 10, sizeof(char *));
 	if (!next) {
+		free(libdir);
+		free(telegram);
+		free(webkitfix);
 		return NULL;
 	}
 	int i = 0;
 	next[i++] = (char *)loader;
 	next[i++] = "--library-path";
 	next[i++] = libdir;
+	if (has_webkitfix) {
+		next[i++] = "--preload";
+		next[i++] = webkitfix;
+	} else {
+		free(webkitfix);
+	}
 	next[i++] = "--argv0";
 	next[i++] = "webviewhelper";
 	next[i++] = telegram;
