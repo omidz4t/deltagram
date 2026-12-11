@@ -908,8 +908,8 @@ QHash<QString, PendingUpload> PendingUploads;
 }
 
 [[nodiscard]] MTPMessageReactions ReactionsFromJson(const QJsonObject &data) {
-	const auto list = data.value(u"reactions"_q).toObject()
-		.value(u"reactions"_q).toArray();
+	const auto reactionsObj = data.value(u"reactions"_q).toObject();
+	const auto list = reactionsObj.value(u"reactions"_q).toArray();
 	auto counts = QVector<MTPReactionCount>();
 	for (const auto &value : list) {
 		const auto one = value.toObject();
@@ -930,8 +930,12 @@ QHash<QString, PendingUpload> PendingUploads;
 	if (counts.isEmpty()) {
 		return MTPMessageReactions();
 	}
+	const auto canSeeList = !reactionsObj.value(u"reactionsByContact"_q)
+		.toObject().isEmpty();
 	return MTP_messageReactions(
-		MTP_flags(0), // The donor reactor-list RPC is not a Core capability.
+		MTP_flags(canSeeList
+			? MTPDmessageReactions::Flag::f_can_see_list
+			: MTPDmessageReactions::Flags(0)),
 		MTP_vector<MTPReactionCount>(counts),
 		MTPVector<MTPMessagePeerReaction>(),
 		MTPVector<MTPMessageReactor>());
@@ -2595,8 +2599,210 @@ public:
 			return answerContacts(instance, requestId, reader);
 		case mtpc_messages_deleteMessages:
 			return answerDelete(instance, requestId, reader);
+		case mtpc_messages_getMessageReactionsList:
+			return answerMessageReactionsList(instance, requestId, reader);
 		}
 		fail(instance, requestId, u"DELTA_NOT_SUPPORTED"_q);
+	}
+
+	void answerMessageReactionsList(
+			not_null<MTP::Instance*> instance,
+			mtpRequestId requestId,
+			WordReader &reader) {
+		const auto flags = reader.u32();
+		[[maybe_unused]] const auto peerUser = ReadInputPeerUser(reader);
+		const auto msgId = reader.i32();
+		auto filterEmoji = QString();
+		auto unsupportedFilter = false;
+		if (flags & 1) {
+			const auto reactionType = reader.u32();
+			if (reactionType == mtpc_reactionEmoji) {
+				filterEmoji = reader.string();
+			} else if (reactionType == mtpc_reactionCustomEmoji) {
+				[[maybe_unused]] const auto docId = reader.i64();
+				unsupportedFilter = true;
+			} else if (reactionType == mtpc_reactionPaid) {
+				unsupportedFilter = true;
+			} else if (reactionType != mtpc_reactionEmpty) {
+				return fail(instance, requestId, u"DELTA_BAD_REQUEST"_q);
+			}
+		}
+		const auto offset = (flags & 2) ? reader.string() : QString();
+		const auto limit = reader.i32();
+		if (!reader.ok() || msgId <= 0) {
+			return fail(instance, requestId, u"DELTA_BAD_REQUEST"_q);
+		}
+		const auto replyEmpty = [=] {
+			const auto boxed = MTPmessages_MessageReactionsList(
+				MTP_messages_messageReactionsList(
+					MTP_flags(MTPDmessages_messageReactionsList::Flags(0)),
+					MTP_int(0),
+					MTP_vector<MTPMessagePeerReaction>(),
+					MTP_vector<MTPChat>(),
+					MTP_vector<MTPUser>(),
+					MTPstring()));
+			this->reply(instance, requestId, [=](mtpBuffer &to) {
+				boxed.write(to);
+			});
+		};
+		if (unsupportedFilter) {
+			return replyEmpty();
+		}
+		const auto guard = _alive;
+		const auto epoch = _dialogsEpoch;
+		const auto accountId = _accountId;
+		call(
+			u"get_message_reactions"_q,
+			{ accountId, msgId },
+			[=](QJsonObject reply) {
+				if (guard.expired()) {
+					return;
+				}
+				if (epoch != _dialogsEpoch) {
+					return fail(instance, requestId, u"DELTA_ACCOUNT_CHANGED"_q);
+				}
+				if (HasError(reply) || !reply.value(u"result"_q).isObject()) {
+					return replyEmpty();
+				}
+				struct Entry {
+					int contactId = 0;
+					QString emoji;
+				};
+				auto entries = std::vector<Entry>();
+				const auto byContact = reply.value(u"result"_q).toObject()
+					.value(u"reactionsByContact"_q).toObject();
+				for (auto i = byContact.constBegin(); i != byContact.constEnd(); ++i) {
+					auto ok = false;
+					const auto cid = i.key().toInt(&ok);
+					if (!ok || cid <= 0) {
+						continue;
+					}
+					for (const auto &value : i.value().toArray()) {
+						const auto emoji = value.toString();
+						if (emoji.isEmpty()) {
+							continue;
+						}
+						if (!filterEmoji.isEmpty() && emoji != filterEmoji) {
+							continue;
+						}
+						entries.push_back({ cid, emoji });
+					}
+				}
+				std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+					const auto aSelf = (a.contactId == 1);
+					const auto bSelf = (b.contactId == 1);
+					if (aSelf != bSelf) {
+						return aSelf;
+					}
+					if (a.contactId != b.contactId) {
+						return a.contactId < b.contactId;
+					}
+					return a.emoji < b.emoji;
+				});
+				const auto totalCount = int(entries.size());
+				if (totalCount == 0) {
+					return replyEmpty();
+				}
+				auto offsetOk = false;
+				const auto parsedOffset = offset.toInt(&offsetOk);
+				const auto start = std::clamp(
+					offsetOk ? parsedOffset : 0,
+					0,
+					totalCount);
+				const auto pageLimit = (limit > 0) ? limit : 50;
+				const auto end = std::min(totalCount, start + pageLimit);
+				const auto nextOffset = (end < totalCount)
+					? QString::number(end)
+					: QString();
+
+				auto slice = std::vector<Entry>(
+					entries.begin() + start,
+					entries.begin() + end);
+				auto contactIds = QJsonArray();
+				auto seenContacts = QSet<int>();
+				for (const auto &entry : slice) {
+					if (entry.contactId > 1 && !seenContacts.contains(entry.contactId)) {
+						seenContacts.insert(entry.contactId);
+						contactIds.append(entry.contactId);
+					}
+				}
+
+				const auto finish = [=](const QJsonObject &contactsMap) {
+					auto users = QVector<MTPUser>();
+					auto seenUsers = QSet<uint64>();
+					auto reactions = QVector<MTPMessagePeerReaction>();
+					reactions.reserve(int(slice.size()));
+					for (const auto &entry : slice) {
+						const auto isSelf = (entry.contactId == 1);
+						const auto userId = isSelf
+							? uint64(kSelfUserId)
+							: (kContactUserIdBase + uint64(entry.contactId));
+						if (!seenUsers.contains(userId)) {
+							seenUsers.insert(userId);
+							if (isSelf) {
+								users.push_back(selfUser());
+							} else {
+								const auto c = contactsMap.value(
+									QString::number(entry.contactId)).toObject();
+								auto name = c.value(u"displayName"_q).toString().trimmed();
+								const auto addr = c.value(u"address"_q).toString().trimmed();
+								if (name.isEmpty()) name = addr;
+								if (name.isEmpty()) name = u"Unknown"_q;
+								ContactRow row;
+								row.id = entry.contactId;
+								row.name = name;
+								row.address = addr;
+								row.avatar = c.value(u"profileImage"_q).toString();
+								row.lastSeen = c.value(u"lastSeen"_q).toVariant().toLongLong();
+								SenderContacts.insert(userId, row);
+								users.push_back(MakeUser(userId, name, false, row.avatar));
+							}
+						}
+						const auto reactionFlags = isSelf
+							? MTPDmessagePeerReaction::Flag::f_my
+							: MTPDmessagePeerReaction::Flags(0);
+						reactions.push_back(MTP_messagePeerReaction(
+							MTP_flags(reactionFlags),
+							MTP_peerUser(MTP_long(userId)),
+							MTP_int(0),
+							MTP_reactionEmoji(MTP_string(entry.emoji))));
+					}
+					using ListFlag = MTPDmessages_messageReactionsList::Flag;
+					const auto boxed = MTPmessages_MessageReactionsList(
+						MTP_messages_messageReactionsList(
+							MTP_flags(nextOffset.isEmpty()
+								? MTPDmessages_messageReactionsList::Flags(0)
+								: ListFlag::f_next_offset),
+							MTP_int(totalCount),
+							MTP_vector<MTPMessagePeerReaction>(reactions),
+							MTP_vector<MTPChat>(),
+							MTP_vector<MTPUser>(users),
+							nextOffset.isEmpty()
+								? MTPstring()
+								: MTP_string(nextOffset)));
+					this->reply(instance, requestId, [=](mtpBuffer &to) {
+						boxed.write(to);
+					});
+				};
+
+				if (contactIds.isEmpty()) {
+					return finish(QJsonObject());
+				}
+				call(
+					u"get_contacts_by_ids"_q,
+					{ accountId, contactIds },
+					[=](QJsonObject contactsReply) {
+						if (guard.expired()) {
+							return;
+						}
+						if (epoch != _dialogsEpoch) {
+							return fail(instance, requestId, u"DELTA_ACCOUNT_CHANGED"_q);
+						}
+						finish(HasError(contactsReply)
+							? QJsonObject()
+							: contactsReply.value(u"result"_q).toObject());
+					});
+			});
 	}
 
 	void answerDelete(

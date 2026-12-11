@@ -1130,7 +1130,7 @@ QTextCharFormat PrepareEmojiFormat(EmojiPtr emoji, int emojiHeight) {
 	result.setProperty(kStandardEmojiWidth, double(width) / factor);
 	result.setProperty(kStandardEmojiHeight, double(size) / factor);
 	result.setProperty(kStandardEmojiUrl, emoji->toUrl());
-	result.setVerticalAlignment(QTextCharFormat::AlignTop);
+	result.setVerticalAlignment(QTextCharFormat::AlignNormal);
 	return result;
 }
 
@@ -1886,7 +1886,7 @@ void InsertEmojiAtCursor(QTextCursor cursor, EmojiPtr emoji) {
 	const auto height = QFontMetrics(currentFormat.font()).height();
 	auto format = PrepareEmojiFormat(emoji, height);
 	ApplyTagFormat(format, currentFormat);
-	format.setVerticalAlignment(QTextCharFormat::AlignTop);
+	format.setVerticalAlignment(QTextCharFormat::AlignNormal);
 	cursor.insertText(kObjectReplacement, format);
 }
 
@@ -2362,9 +2362,10 @@ void InputField::updatePalette() {
 					kTagProperty,
 					updatedFormat.property(kTagProperty));
 				if (format.isImageFormat()
-					|| IsStandardEmojiFormat(format)
 					|| format.objectType() == kCustomEmojiFormat) {
 					format.setVerticalAlignment(QTextCharFormat::AlignTop);
+				} else if (IsStandardEmojiFormat(format)) {
+					format.setVerticalAlignment(QTextCharFormat::AlignNormal);
 				}
 				cursor.setPosition(fragment.position());
 				cursor.setPosition(till, QTextCursor::KeepAnchor);
@@ -5434,7 +5435,9 @@ void InputField::commitInstantReplacement(
 	if (format.isImageFormat()
 		|| IsStandardEmojiFormat(format)
 		|| format.objectType() == kCustomEmojiFormat) {
-		format.setVerticalAlignment(QTextCharFormat::AlignTop);
+		format.setVerticalAlignment(IsStandardEmojiFormat(format)
+			? QTextCharFormat::AlignNormal
+			: QTextCharFormat::AlignTop);
 		format.setProperty(kTagProperty, TagWithoutInstantViewMath(
 			format.property(kTagProperty).toString()));
 	}

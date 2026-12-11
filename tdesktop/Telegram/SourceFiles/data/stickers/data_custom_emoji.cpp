@@ -1075,6 +1075,52 @@ void InsertCustomEmoji(
 		Ui::InputField::CustomEmojiLink(SerializeCustomEmojiId(document)));
 }
 
+class SimpleReactionEmoji final : public Ui::Text::CustomEmoji {
+public:
+	SimpleReactionEmoji(QString text, EmojiPtr emoji)
+	: _text(std::move(text))
+	, _emoji(emoji) {
+	}
+
+	int width() override {
+		return Ui::Text::AdjustCustomEmojiSize(
+			Ui::Emoji::GetSizeNormal() / style::DevicePixelRatio());
+	}
+	QString entityData() override {
+		return u"default:"_q + _text;
+	}
+	void paint(QPainter &p, const Context &context) override {
+		if (_emoji) {
+			Ui::Emoji::Draw(
+				p,
+				_emoji,
+				Ui::Emoji::GetSizeNormal(),
+				context.position.x(),
+				context.position.y());
+		} else {
+			const auto size = width();
+			p.setPen(context.textColor);
+			p.drawText(
+				QRect(context.position, QSize(size, size)),
+				Qt::AlignCenter,
+				_text);
+		}
+	}
+	void unload() override {
+	}
+	bool ready() override {
+		return true;
+	}
+	bool readyInDefaultState() override {
+		return true;
+	}
+
+private:
+	QString _text;
+	EmojiPtr _emoji = nullptr;
+
+};
+
 Ui::Text::CustomEmojiFactory ReactedMenuFactory(
 		not_null<Main::Session*> session) {
 	return [owner = &session->data()](
@@ -1104,6 +1150,11 @@ Ui::Text::CustomEmojiFactory ReactedMenuFactory(
 							tag,
 							size),
 						QPoint(skip, skip)));
+			}
+			if (!emoji.isEmpty()) {
+				return std::make_unique<SimpleReactionEmoji>(
+					emoji,
+					Ui::Emoji::Find(emoji));
 			}
 		}
 		return owner->customEmojiManager().create(data, context.repaint);

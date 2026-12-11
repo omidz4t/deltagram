@@ -3917,7 +3917,9 @@ void HistoryItem::toggleReaction(
 	} else if (!_reactions) {
 		_reactions = std::make_unique<Data::MessageReactions>(this);
 		const auto canViewReactions = !isDiscussionPost()
-			&& (_history->peer->isChat() || _history->peer->isMegagroup());
+			&& (_history->peer->isChat()
+				|| _history->peer->isMegagroup()
+				|| Delta::UsesCoreBackend(&_history->session()));
 		if (canViewReactions) {
 			_flags |= MessageFlag::CanViewReactions;
 		}

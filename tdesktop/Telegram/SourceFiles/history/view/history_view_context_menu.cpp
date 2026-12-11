@@ -2779,7 +2779,7 @@ void AddWhoReactedAction(
 	if (!menu->empty()) {
 		menu->addSeparator(&st::expandedMenuSeparator);
 	}
-	if (item->history()->peer->isUser()) {
+	if (item->history()->peer->isUser() && !item->canViewReactions()) {
 		AddWhenEditedForwardedAuthorActionHelper(
 			menu,
 			item,
