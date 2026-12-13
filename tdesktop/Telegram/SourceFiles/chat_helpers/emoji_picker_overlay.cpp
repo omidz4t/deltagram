@@ -53,6 +53,7 @@ public:
 	Strip(QWidget *parent, not_null<EmojiPickerOverlay*> owner);
 
 	void refresh();
+	void paint(QPainter &p);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -257,6 +258,10 @@ void EmojiPickerOverlay::Strip::updateHover(int index) {
 void EmojiPickerOverlay::Strip::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	auto hq = PainterHighQualityEnabler(p);
+	paint(p);
+}
+
+void EmojiPickerOverlay::Strip::paint(QPainter &p) {
 	for (auto i = 0; i != int(_cells.size()); ++i) {
 		const auto &cell = _cells[i];
 		const auto selected = _owner->_selectedList.end()
@@ -438,8 +443,6 @@ EmojiPickerOverlay::EmojiPickerOverlay(
 , _allowExpand(descriptor.allowExpand)
 , _selectedList(std::move(descriptor.initialSelected))
 , _shadow(st::stickersEmojiPickerBoxShadow) {
-	_allForGrid = BuildAllEmojis();
-
 	_about = std::make_unique<Ui::FlatLabel>(
 		this,
 		_aboutText,
@@ -469,18 +472,6 @@ EmojiPickerOverlay::EmojiPickerOverlay(
 			const auto y = (_expandButton->height() - icon.height()) / 2;
 			icon.paint(p, x, y, _expandButton->width());
 		}, _expandButton->lifetime());
-
-		_scroll = std::make_unique<Ui::ScrollArea>(
-			this,
-			st::stickersEmojiPickerScroll);
-		_scroll->setFrameStyle(QFrame::NoFrame);
-		_scroll->hide();
-		const auto gridPtr = _scroll->setOwnedWidget(
-			object_ptr<Grid>(_scroll.get(), this));
-		_grid = gridPtr.data();
-		_grid->setEmojis(_allForGrid);
-
-		setupSearch();
 	}
 
 	_selectedVar = _selectedList;
@@ -524,6 +515,20 @@ const std::vector<EmojiPtr> &EmojiPickerOverlay::selected() const {
 rpl::producer<std::vector<EmojiPtr>>
 EmojiPickerOverlay::selectedValue() const {
 	return _selectedVar.value();
+}
+
+void EmojiPickerOverlay::setupExpandedContent() {
+	_allForGrid = BuildAllEmojis();
+	_scroll = std::make_unique<Ui::ScrollArea>(
+		this,
+		st::stickersEmojiPickerScroll);
+	_scroll->setFrameStyle(QFrame::NoFrame);
+	_scroll->hide();
+	const auto gridPtr = _scroll->setOwnedWidget(
+		object_ptr<Grid>(_scroll.get(), this));
+	_grid = gridPtr.data();
+	_grid->setEmojis(_allForGrid);
+	setupSearch();
 }
 
 void EmojiPickerOverlay::setupSearch() {
@@ -582,6 +587,9 @@ void EmojiPickerOverlay::setExpanded(bool expanded) {
 	if (!_allowExpand || _expanded.current() == expanded) {
 		return;
 	}
+	if (expanded && !_scroll) {
+		setupExpandedContent();
+	}
 	startExpandAnimation(expanded);
 	_expanded = expanded;
 	if (_expandButton) {
@@ -634,6 +642,27 @@ rpl::producer<bool> EmojiPickerOverlay::expandedValue() const {
 	return _expanded.value();
 }
 
+void EmojiPickerOverlay::setMenuAppearance(
+		bool appearing,
+		float64 progress,
+		float64 opacity) {
+	if (_menuAppearing == appearing
+		&& _menuAppearProgress == progress
+		&& _menuAppearOpacity == opacity) {
+		return;
+	}
+	if (_menuAppearing != appearing) {
+		_menuAppearing = appearing;
+		_strip->setVisible(!appearing);
+		if (_expandButton) {
+			_expandButton->setVisible(!appearing);
+		}
+	}
+	_menuAppearProgress = progress;
+	_menuAppearOpacity = opacity;
+	update();
+}
+
 int EmojiPickerOverlay::collapsedHeight() const {
 	const auto &pad = st::stickersEmojiPickerPadding;
 	const auto aboutH = _about ? _about->height() : 0;
@@ -651,8 +680,19 @@ void EmojiPickerOverlay::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	auto hq = PainterHighQualityEnabler(p);
 	const auto progress = currentExpandValue();
-	const auto shown = bubbleShownRect();
+	auto shown = bubbleShownRect();
 	const auto radius = st::stickersEmojiPickerExpandedRadius;
+	if (_menuAppearing) {
+		const auto &pad = st::stickersEmojiPickerPadding;
+		const auto startWidth = pad.left()
+			+ st::stickersEmojiPickerItemSize
+			+ pad.right();
+		shown.setWidth(anim::interpolate(
+			std::min(startWidth, shown.width()),
+			shown.width(),
+			_menuAppearProgress));
+		p.setOpacity(_menuAppearOpacity);
+	}
 
 	_shadow.paint(p, shown, radius);
 	p.setPen(Qt::NoPen);
@@ -661,6 +701,13 @@ void EmojiPickerOverlay::paintEvent(QPaintEvent *e) {
 
 	if (progress < 1.) {
 		paintTailBubble(p, shown, 1. - progress);
+	}
+	if (_menuAppearing) {
+		const auto clip = shown.marginsRemoved({
+			0, 0, st::stickersEmojiPickerPadding.right(), 0 });
+		p.setClipRect(_strip->geometry().intersected(clip));
+		p.translate(_strip->pos());
+		_strip->paint(p);
 	}
 }
 

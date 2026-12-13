@@ -52,6 +52,7 @@ public:
 	void setExpanded(bool expanded);
 	[[nodiscard]] bool expanded() const;
 	[[nodiscard]] rpl::producer<bool> expandedValue() const;
+	void setMenuAppearance(bool appearing, float64 progress, float64 opacity);
 
 	[[nodiscard]] int collapsedHeight() const;
 	[[nodiscard]] int expandedHeight() const;
@@ -70,6 +71,7 @@ private:
 	class Grid;
 
 	void relayout();
+	void setupExpandedContent();
 	void toggleEmoji(EmojiPtr emoji, bool fromGrid);
 	void notifySelectionChanged();
 	void setupSearch();
@@ -92,6 +94,9 @@ private:
 	std::vector<EmojiPtr> _allForGrid;
 	std::vector<QString> _query;
 	bool _nothingFound = false;
+	bool _menuAppearing = false;
+	float64 _menuAppearProgress = 1.;
+	float64 _menuAppearOpacity = 1.;
 
 	std::vector<EmojiPtr> _selectedList;
 	rpl::variable<std::vector<EmojiPtr>> _selectedVar;

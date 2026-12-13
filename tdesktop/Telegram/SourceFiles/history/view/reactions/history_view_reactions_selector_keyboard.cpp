@@ -250,16 +250,41 @@ AttachSelectorResult AttachSelectorToMenu(
 			}
 		}, picker->lifetime());
 		picker->expandedValue() | rpl::on_next([=](bool expanded) {
-			const auto height = expanded ? picker->totalExpandedHeight() : picker->totalCollapsedHeight();
+			const auto height = expanded
+				? picker->totalExpandedHeight()
+				: picker->totalCollapsedHeight();
+			const auto bubbleHeight = expanded
+				? picker->expandedHeight()
+				: picker->collapsedHeight();
+			const auto gap = st::reactStripExtend.top() - st::reactStripHeight;
+			const auto menuTop = picker->shadowExtent().top() + bubbleHeight + gap;
 			menu->setForceWidth(compactWidth);
-			menu->setAdditionalMenuPadding({ 0, height, extraWidth, 0 }, {});
+			menu->setAdditionalMenuPadding({ 0, menuTop, extraWidth, 0 }, {});
 			if (!menu->prepareGeometryFor(desiredPosition)) {
 				menu->hideMenu();
 				return;
 			}
 			picker->setGeometry(0, 0, menu->width(), height);
+			// Keep the shadow from extending into the menu's action area.
+			picker->setMask(QRect(0, 0, picker->width(), menuTop));
 			picker->show();
 			picker->raise();
+		}, picker->lifetime());
+		menu->showStateValue(
+		) | rpl::on_next([=](Ui::PopupMenu::ShowState state) {
+			using Origin = Ui::PanelAnimation::Origin;
+			const auto origin = menu->preparedOrigin();
+			const auto growsUp = (origin == Origin::BottomLeft)
+				|| (origin == Origin::BottomRight);
+			const auto shift = (state.appearing && growsUp)
+				? (menu->inner().height() - state.appearingHeight)
+				: 0;
+			picker->move(0, shift);
+			picker->setMenuAppearance(
+				state.appearing,
+				state.widthProgress * state.heightProgress,
+				state.opacity);
+			picker->setVisible(!state.toggling);
 		}, picker->lifetime());
 		Ui::Platform::FixPopupMenuNativeEmojiPopup(menu);
 		return AttachSelectorResult::Attached;
