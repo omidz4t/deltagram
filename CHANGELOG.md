@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: 9c574ebaff21a3e90f38417033100f9d9f02e29b -->
+<!-- release-commit: 50fda730e03328f37bf323bd1748e6dd11082705 -->
+
+## 0.9.1 (2026-12-13)
+
+### Bug Fixes
+- **chat**: open reactions with the message context menu ([50fda73](https://github.com/omidz4t/deltagram/commit/50fda730e03328f37bf323bd1748e6dd11082705))
 
 ## 0.9.0 (2026-12-11)
 

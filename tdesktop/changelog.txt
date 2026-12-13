@@ -1,3 +1,7 @@
+0.9.1 (13.12.26)
+
+- chat: open reactions with the message context menu
+
 0.9.0 (11.12.26)
 
 - sync upstream tdesktop v7.5.2, profiles sidebar, and UI/perf fixes
