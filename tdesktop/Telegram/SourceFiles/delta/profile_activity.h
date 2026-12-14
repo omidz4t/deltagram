@@ -4,6 +4,7 @@
 
 #include <QMap>
 #include <memory>
+#include <optional>
 
 namespace Delta {
 
@@ -12,9 +13,10 @@ public:
 	using Changed = std::function<void()>;
 	using Error = std::function<void(QString)>;
 	ProfileActivity(AccountInventoryRequest request, Changed changed, Error error);
-	void start();
 	void refreshProfiles();
 	void handleEvent(const QJsonObject &envelope);
+	void togglePaused(int account, Error done);
+	[[nodiscard]] bool paused(int account) const;
 	[[nodiscard]] int unread(int account) const;
 	[[nodiscard]] int totalUnread() const;
 
@@ -24,7 +26,11 @@ private:
 		int unread = 0;
 		bool loading = false;
 		bool dirty = false;
+		std::optional<bool> paused;
+		bool changingIo = false;
 	};
+	void loadPauseSetting(int account);
+	void setIo(int account, bool paused, Error done);
 	void refresh(int account);
 	void fail(QString error);
 	void call(QString method, QJsonArray params, DeltaRpc::Callback done);

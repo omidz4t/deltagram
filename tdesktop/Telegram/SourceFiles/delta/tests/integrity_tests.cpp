@@ -123,10 +123,19 @@ struct ActivityFixture {
 		done({{error ? u"error"_s : u"result"_s, value}});
 		return true;
 	}
-	bool inventory(QJsonArray ids) {
+	bool inventory(QJsonArray ids, int paused = 0) {
 		if (!reply(u"get_all_account_ids"_s, ids)) return false;
 		for (const auto &id : ids) {
 			if (!reply(u"is_configured"_s, true, id.toInt())) return false;
+		}
+		for (const auto &id : ids) {
+			const auto account = id.toInt();
+			const auto off = account == paused;
+			const auto empty = QJsonValue(QJsonValue::Null);
+			if (reply(u"get_config"_s, off ? QJsonValue(u"1"_s) : empty, account)
+				&& !reply(off ? u"stop_io"_s : u"start_io"_s, empty, account)) {
+				return false;
+			}
 		}
 		return true;
 	}
@@ -995,12 +1004,16 @@ private slots:
 
 	void profileActivityBackgroundStartup() {
 		auto fixture = ActivityFixture();
-		fixture.activity->start();
-		QVERIFY(fixture.reply(u"start_io_for_all_accounts"_s, QJsonValue(QJsonValue::Null)));
+		fixture.activity->refreshProfiles();
+		const auto ok = QJsonValue(QJsonValue::Null);
 		QVERIFY(fixture.reply(u"get_all_account_ids"_s, QJsonArray{1, 2, 3}));
 		QVERIFY(fixture.reply(u"is_configured"_s, false, 3));
 		QVERIFY(fixture.reply(u"is_configured"_s, true, 2));
 		QVERIFY(fixture.reply(u"is_configured"_s, true, 1));
+		QVERIFY(fixture.reply(u"get_config"_s, ok, 1));
+		QVERIFY(fixture.reply(u"get_config"_s, ok, 2));
+		QVERIFY(fixture.reply(u"start_io"_s, ok, 1));
+		QVERIFY(fixture.reply(u"start_io"_s, ok, 2));
 		QVERIFY(fixture.reply(u"get_fresh_msgs"_s, QJsonArray{41, 42}, 1));
 		QVERIFY(fixture.reply(u"get_fresh_msgs"_s, QJsonArray{41}, 2));
 		QCOMPARE(fixture.activity->unread(1), 2);
@@ -1101,16 +1114,59 @@ private slots:
 
 	void profileActivityStartFailureAndAccountsEvent() {
 		auto fixture = ActivityFixture();
-		fixture.activity->start();
-		QVERIFY(fixture.reply(u"start_io_for_all_accounts"_s, false));
+		fixture.activity->refreshProfiles();
+		QVERIFY(fixture.reply(u"get_all_account_ids"_s, QJsonArray{2}));
+		QVERIFY(fixture.reply(u"is_configured"_s, true, 2));
+		QVERIFY(fixture.reply(u"get_config"_s, QJsonValue(QJsonValue::Null), 2));
+		QVERIFY(fixture.reply(u"start_io"_s, false, 2));
 		QCOMPARE(fixture.errors.size(), 1);
+		fixture.event(0, u"AccountsChanged"_s);
 		QVERIFY(fixture.inventory({}));
 		fixture.event(0, u"AccountsChanged"_s);
-		QVERIFY(fixture.reply(u"start_io_for_all_accounts"_s, QJsonValue(QJsonValue::Null)));
 		QVERIFY(fixture.inventory({2}));
 		QVERIFY(fixture.reply(u"get_fresh_msgs"_s, QJsonArray{41}, 2));
 		QCOMPARE(fixture.activity->totalUnread(), 1);
 		fixture.activity->handleEvent({{u"event"_s, QJsonObject{{u"kind"_s, u"IncomingMsg"_s}}}});
+		QVERIFY(fixture.pending.empty());
+	}
+
+	void profileActivityPauseAndResume() {
+		auto fixture = ActivityFixture();
+		const auto ok = QJsonValue(QJsonValue::Null);
+		fixture.activity->refreshProfiles();
+		QVERIFY(fixture.inventory({1, 2}, 1));
+		QVERIFY(fixture.activity->paused(1));
+		QVERIFY(!fixture.activity->paused(2));
+		QVERIFY(fixture.reply(u"get_fresh_msgs"_s, QJsonArray{41}, 2));
+		fixture.event(1, u"IncomingMsg"_s);
+		QVERIFY(fixture.pending.empty());
+
+		auto result = QString();
+		const auto done = [&](QString error) { result = std::move(error); };
+		fixture.activity->togglePaused(2, done);
+		QVERIFY(fixture.reply(u"set_config"_s, u"rejected"_s, 2, true));
+		QVERIFY(!result.isEmpty());
+		QVERIFY(!fixture.activity->paused(2));
+		QCOMPARE(fixture.activity->totalUnread(), 1);
+		QVERIFY(fixture.pending.empty());
+
+		fixture.activity->togglePaused(2, done);
+		QCOMPARE(fixture.pending.front().params[2], QJsonValue(u"1"_s));
+		QVERIFY(fixture.reply(u"set_config"_s, ok, 2));
+		QVERIFY(fixture.reply(u"stop_io"_s, ok, 2));
+		QVERIFY(result.isEmpty());
+		QVERIFY(fixture.activity->paused(2));
+		QCOMPARE(fixture.activity->totalUnread(), 0);
+
+		fixture.activity->togglePaused(1, done);
+		QVERIFY(fixture.pending.front().params[2].isNull());
+		QVERIFY(fixture.reply(u"set_config"_s, ok, 1));
+		QVERIFY(fixture.reply(u"start_io"_s, ok, 1));
+		QVERIFY(fixture.reply(u"get_fresh_msgs"_s, QJsonArray{42, 43}, 1));
+		QVERIFY(result.isEmpty());
+		QVERIFY(!fixture.activity->paused(1));
+		QVERIFY(fixture.activity->paused(2));
+		QCOMPARE(fixture.activity->totalUnread(), 2);
 		QVERIFY(fixture.pending.empty());
 	}
 

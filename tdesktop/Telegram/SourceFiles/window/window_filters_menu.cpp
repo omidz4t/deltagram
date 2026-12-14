@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "delta/account_backend.h"
 #include "delta/delta_bridge.h"
+#include "delta/profile_pause.h"
 #include "data/data_changes.h"
 #include "main/main_domain.h"
 #include "window/window_controller.h"
@@ -203,6 +204,12 @@ public:
 			_unreadCount = count;
 			refreshBadge();
 		}, lifetime());
+		Delta::ProfilePausedValue(accountId) | rpl::on_next([=](bool paused) {
+			_paused = paused;
+			_grayAvatar = paused ? Delta::GrayProfileAvatar(_avatar) : QImage();
+			refreshTooltip();
+			update();
+		}, lifetime());
 		Delta::LoadProfileConfig(accountId, u"is_muted"_q, crl::guard(this, [=](QString val, QString) {
 			_muted = (val == u"1"_q);
 			refreshBadge();
@@ -213,6 +220,7 @@ public:
 	}
 	[[nodiscard]] int accountId() const { return _accountId; }
 	[[nodiscard]] bool muted() const { return _muted; }
+	[[nodiscard]] bool paused() const { return _paused; }
 	[[nodiscard]] QString label() const { return _label; }
 	void setMuted(bool muted) {
 		if (_muted != muted) {
@@ -232,6 +240,9 @@ public:
 		const auto title = _label.isEmpty()
 			? _name
 			: u"%1 (%2)"_q.arg(_name, _label);
+		if (_paused) {
+			return u"%1, off"_q.arg(title);
+		}
 		return _unreadCount ? u"%1, %2 unread messages"_q.arg(title).arg(_unreadCount) : title;
 	}
 private:
@@ -268,11 +279,12 @@ private:
 			(height() - kProfileAvatarSize) / 2,
 			kProfileAvatarSize,
 			kProfileAvatarSize);
-		if (!_avatar.isNull()) {
-			p.drawImage(avatar.topLeft(), _avatar);
+		const auto &image = _paused ? _grayAvatar : _avatar;
+		if (!image.isNull()) {
+			p.drawImage(avatar.topLeft(), image);
 		} else {
 			p.setPen(Qt::NoPen);
-			p.setBrush(_color);
+			p.setBrush(_paused ? QColor(128, 128, 128) : _color);
 			p.drawEllipse(avatar);
 			p.setPen(Qt::white);
 			p.setFont(st::semiboldFont);
@@ -283,9 +295,11 @@ private:
 	QString _name;
 	QString _label;
 	QImage _avatar;
+	QImage _grayAvatar;
 	QColor _color;
 	bool _active = false;
 	bool _muted = false;
+	bool _paused = false;
 	int _unreadCount = 0;
 	Ui::UnreadBadge _unreadBadge;
 	Fn<void(QPoint)> _contextMenu;
@@ -674,6 +688,7 @@ void FiltersMenu::refreshProfiles() {
 					name,
 					selected,
 					isFirst,
+					button->paused(),
 					button->muted(),
 					button->label());
 			});
@@ -1186,6 +1201,7 @@ void FiltersMenu::showProfileMenu(
 		QString name,
 		bool selected,
 		bool isFirst,
+		bool paused,
 		bool muted,
 		QString label) {
 	if (_popupMenu) {
@@ -1210,6 +1226,17 @@ void FiltersMenu::showProfileMenu(
 		}
 		return nullptr;
 	};
+
+	addAction(
+		Delta::ProfilePowerLabel(paused),
+		crl::guard(&_outer, [=] {
+			Delta::ToggleProfilePaused(accountId, crl::guard(&_outer, [=](QString error) {
+				if (!error.isEmpty()) {
+					_session->show(Ui::MakeInformBox(error));
+				}
+			}));
+		}),
+		&st::menuIconPowerUsage);
 
 	addAction(
 		muted ? u"Unmute Notifications"_q : u"Mute Notifications"_q,

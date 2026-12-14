@@ -3,6 +3,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 */
 #include "delta/delta_boxes.h"
 #include "delta/profile_return.h"
+#include "delta/profile_pause.h"
 
 #include "boxes/abstract_box.h"
 #include "boxes/peer_list_box.h"
@@ -4003,6 +4004,20 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 			, _entry(entry) {
 				resize(st::boxWidth, st::defaultPeerListItem.height);
 				setPointerCursor(true);
+				if (_entry.isCore) {
+					ProfileUnreadCountValue(_entry.coreId) | rpl::on_next([=](int count) {
+						_entry.unreadCount = count;
+						update();
+					}, lifetime());
+					ProfilePausedValue(_entry.coreId) | rpl::on_next([=](bool paused) {
+						_paused = paused;
+						_grayAvatar = paused
+							? GrayProfileAvatar(_entry.avatarImage)
+							: QImage();
+						setAccessibleName(paused ? u"%1, off"_q.arg(_entry.name) : _entry.name);
+						update();
+					}, lifetime());
+				}
 			}
 
 			void setSelected(bool selected) {
@@ -4012,21 +4027,12 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 				}
 			}
 
-			void setUnreadCount(int count) {
-				if (_entry.unreadCount != count) {
-					_entry.unreadCount = count;
-					update();
-				}
-			}
-
-			[[nodiscard]] bool isCoreId(int coreId) const {
-				return _entry.isCore && _entry.coreId == coreId;
-			}
-
 			void setContextActions(
+					Fn<void()> togglePaused,
 					Fn<void()> moveToTop,
 					Fn<void()> openSettings,
 					Fn<void()> remove) {
+				_togglePaused = std::move(togglePaused);
 				_moveToTop = std::move(moveToTop);
 				_openSettings = std::move(openSettings);
 				_remove = std::move(remove);
@@ -4040,6 +4046,12 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 				_popup = base::make_unique_q<Ui::PopupMenu>(
 					this,
 					st::popupMenuWithIcons);
+				if (_togglePaused) {
+					_popup->addAction(
+						ProfilePowerLabel(_paused),
+						_togglePaused,
+						&st::menuIconPowerUsage);
+				}
 				if (_moveToTop) {
 					_popup->addAction(
 						u"Move to top"_q,
@@ -4079,8 +4091,9 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 				clip.addEllipse(QRectF(avatarRect));
 				p.save();
 				p.setClipPath(clip);
-				if (!_entry.avatarImage.isNull()) {
-					p.drawImage(avatarRect, _entry.avatarImage);
+				const auto &avatar = _paused ? _grayAvatar : _entry.avatarImage;
+				if (!avatar.isNull()) {
+					p.drawImage(avatarRect, avatar);
 				} else if (_entry.tgAccount && _entry.tgAccount->sessionExists()) {
 					const auto user = _entry.tgAccount->session().user();
 					if (const auto cloud = user->userpicCloudImage(_tgView)) {
@@ -4092,21 +4105,22 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 						p.drawText(avatarRect, Qt::AlignCenter, _entry.initial);
 					}
 				} else {
-					p.fillRect(avatarRect, _entry.color);
+					p.fillRect(avatarRect, _paused ? QColor(128, 128, 128) : _entry.color);
 					p.setPen(Qt::white);
 					p.setFont(st::semiboldFont);
 					p.drawText(avatarRect, Qt::AlignCenter, _entry.initial);
 				}
 				p.restore();
 
-				if (_entry.active) {
+				if (_entry.active && !_paused) {
 					p.setPen(QPen(st::windowActiveTextFg->c, 2));
 					p.setBrush(Qt::NoBrush);
 					p.drawEllipse(QRectF(avatarRect).adjusted(1, 1, -1, -1));
 				}
 
 				const auto textLeft = padX + avatarSize + 12;
-				const auto activeBadgeW = _entry.active ? 48 : 0;
+				const auto status = _paused ? u"Off"_q : (_entry.active ? u"Active"_q : QString());
+				const auto statusWidth = status.isEmpty() ? 0 : 48;
 				const auto unreadStr = (_entry.unreadCount > 999)
 					? u"999+"_q
 					: (_entry.unreadCount > 0 ? QString::number(_entry.unreadCount) : QString());
@@ -4114,8 +4128,8 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 					? 0
 					: std::max(20, st::dialogsUnreadFont->width(unreadStr) + 12);
 				auto rightControlsW = 0;
-				if (activeBadgeW > 0) {
-					rightControlsW += activeBadgeW + 8;
+				if (statusWidth > 0) {
+					rightControlsW += statusWidth + 8;
 				}
 				if (unreadBadgeW > 0) {
 					rightControlsW += unreadBadgeW + 8;
@@ -4123,7 +4137,7 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 				const auto textRight = width() - padX - rightControlsW;
 				const auto availW = std::max(0, textRight - textLeft);
 
-				p.setPen(st::windowFg);
+				p.setPen(_paused ? st::windowSubTextFg : st::windowFg);
 				p.setFont(st::semiboldFont);
 				const auto nameStr = st::semiboldFont->elided(_entry.name, availW);
 				if (_entry.subtitle.isEmpty()) {
@@ -4149,22 +4163,23 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 				}
 
 				auto rightX = width() - padX;
-				if (_entry.active) {
+				if (statusWidth > 0) {
 					const auto pillH = 20;
 					const auto pillRect = QRect(
-						rightX - activeBadgeW,
+						rightX - statusWidth,
 						(height() - pillH) / 2,
-						activeBadgeW,
+						statusWidth,
 						pillH);
-					auto bg = st::windowActiveTextFg->c;
+					const auto fg = _paused ? st::windowSubTextFg : st::windowActiveTextFg;
+					auto bg = fg->c;
 					bg.setAlpha(36);
 					p.setPen(Qt::NoPen);
 					p.setBrush(bg);
 					p.drawRoundedRect(pillRect, 6, 6);
-					p.setPen(st::windowActiveTextFg);
+					p.setPen(fg);
 					p.setFont(st::boxTextFont);
-					p.drawText(pillRect, Qt::AlignCenter, u"Active"_q);
-					rightX -= activeBadgeW + 8;
+					p.drawText(pillRect, Qt::AlignCenter, status);
+					rightX -= statusWidth + 8;
 				}
 
 				if (unreadBadgeW > 0) {
@@ -4186,7 +4201,10 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 		private:
 			Entry _entry;
 			mutable Ui::PeerUserpicView _tgView;
+			QImage _grayAvatar;
 			bool _selected = false;
+			bool _paused = false;
+			Fn<void()> _togglePaused;
 			Fn<void()> _moveToTop;
 			Fn<void()> _openSettings;
 			Fn<void()> _remove;
@@ -4202,7 +4220,6 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 			QPointer<Ui::VerticalLayout> listHost;
 			QPointer<Ui::InputField> search;
 			QJsonArray coreAccounts;
-			QHash<int, int> unreadByCoreId;
 			Fn<void()> refreshProfiles;
 		};
 		const auto state = box->lifetime().make_state<State>();
@@ -4344,6 +4361,15 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 						const auto name = entry.name;
 						row->setContextActions(
 							[=] {
+								ToggleProfilePaused(id, crl::guard(box, [=](QString error) {
+									if (!error.isEmpty()) {
+										if (const auto strong = weakController.get()) {
+											strong->showToast(error);
+										}
+									}
+								}));
+							},
+							[=] {
 								const auto strong = weakController.get();
 								if (!strong) {
 									return;
@@ -4383,7 +4409,7 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 								}));
 							});
 					} else {
-						row->setContextActions(nullptr, openSettings, nullptr);
+						row->setContextActions(nullptr, nullptr, openSettings, nullptr);
 					}
 					state->rows.push_back(row);
 				}
@@ -4421,7 +4447,6 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 				e.avatarPath = account.value(u"profileImage"_q).toString();
 				e.avatarImage = loadRectPhoto(e.avatarPath, 36);
 				e.active = coreIsActive && account.value(u"selected"_q).toBool();
-				e.unreadCount = state->unreadByCoreId.value(e.coreId, 0);
 				e.searchBlob = e.name + u' ' + e.subtitle + u" core delta"_q;
 				state->all.push_back(std::move(e));
 			}
@@ -4451,40 +4476,6 @@ void ShowAccountSwitcher(not_null<Window::SessionController*> controller) {
 			}
 
 			rebuildVisible();
-
-			if (const auto rpc = SharedRpc()) {
-				for (const auto &entry : state->all) {
-					if (!entry.isCore || entry.coreId <= 0) {
-						continue;
-					}
-					const auto cid = entry.coreId;
-					rpc->call(
-						u"get_fresh_msgs"_q,
-						{ cid },
-						crl::guard(box, [=](QJsonObject reply) {
-							if (reply.contains(u"error"_q)) {
-								return;
-							}
-							const auto count = reply.value(u"result"_q).toArray().size();
-							state->unreadByCoreId.insert(cid, count);
-							for (auto &e : state->all) {
-								if (e.isCore && e.coreId == cid) {
-									e.unreadCount = count;
-								}
-							}
-							for (auto &e : state->visible) {
-								if (e.isCore && e.coreId == cid) {
-									e.unreadCount = count;
-								}
-							}
-							for (const auto &row : state->rows) {
-								if (row && row->isCoreId(cid)) {
-									row->setUnreadCount(count);
-								}
-							}
-						}));
-				}
-			}
 		};
 
 		search->changes() | rpl::on_next([=] {

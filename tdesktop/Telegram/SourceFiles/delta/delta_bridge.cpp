@@ -8,6 +8,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "delta/delta_webxdc.h"
 #include "delta/compose_queue_sender.h"
 #include "delta/profile_activity.h"
+#include "delta/profile_pause.h"
 #include "delta/chat_mute.h"
 #include "delta/incoming_notification.h"
 #include "delta/send_permission.h"
@@ -2157,7 +2158,7 @@ public:
 		Core::App().notifications().resetSession(_session);
 		noticeSavedReplies();
 		const auto guard = _alive;
-		_profileActivity->start();
+		_profileActivity->refreshProfiles();
 		_rpc->setEventHandler([=](QJsonObject event) {
 			if (!guard.expired() && HasError(event)) {
 				_connectivity = 1000;
@@ -2437,11 +2438,12 @@ public:
 
 	void refreshConnectivity() {
 		const auto guard = _alive;
+		const auto account = _accountId;
 		call(
 			u"get_connectivity"_q,
-			{ _accountId },
+			{ account },
 			[=](QJsonObject reply) {
-				if (guard.expired() || HasError(reply)) {
+				if (guard.expired() || account != _accountId || HasError(reply)) {
 					return;
 				}
 				_connectivity = reply.value(u"result"_q).toInt();
@@ -3638,7 +3640,7 @@ public:
 				QString avatar;
 				QColor color;
 				QString error;
-				int left = 6;
+				int left = 5;
 			};
 			const auto self = std::make_shared<Self>();
 			const auto finish = [=] {
@@ -3657,10 +3659,6 @@ public:
 				done(self->error);
 			};
 			ensureSelfChat([=](int) {
-				finish();
-			});
-			call(u"start_io"_q, { accountId }, [=](QJsonObject reply) {
-				if (HasError(reply)) self->error = ErrorText(reply);
 				finish();
 			});
 			call(u"list_transports"_q, { accountId }, [=](QJsonObject reply) {
@@ -8132,6 +8130,28 @@ rpl::producer<int> ProfileUnreadCountValue(int accountId) {
 	return ProfileActivityRevision.value() | rpl::map([=] {
 		return GlobalBridge ? GlobalBridge->_profileActivity->unread(accountId) : 0;
 	}) | rpl::distinct_until_changed();
+}
+
+rpl::producer<bool> ProfilePausedValue(int accountId) {
+	return ProfileActivityRevision.value() | rpl::map([=] {
+		return GlobalBridge && GlobalBridge->_profileActivity->paused(accountId);
+	}) | rpl::distinct_until_changed();
+}
+
+void ToggleProfilePaused(int accountId, Fn<void(QString)> done) {
+	if (!GlobalBridge) {
+		done(u"Delta Chat is not running."_q);
+		return;
+	}
+	const auto bridge = GlobalBridge;
+	bridge->_profileActivity->togglePaused(accountId, [
+		bridge, accountId, done = std::move(done)
+	](QString error) {
+		if (accountId == bridge->_accountId) {
+			bridge->refreshConnectivity();
+		}
+		done(std::move(error));
+	});
 }
 
 int TotalProfileUnreadCount() {

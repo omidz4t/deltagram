@@ -80,6 +80,7 @@ private:
 		QString name,
 		bool selected,
 		bool isFirst,
+		bool paused,
 		bool muted,
 		QString label);
 	void scrollToButton(not_null<Ui::RpWidget*> widget);

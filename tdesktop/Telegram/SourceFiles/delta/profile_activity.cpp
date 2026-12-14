@@ -7,6 +7,15 @@
 using namespace Qt::StringLiterals;
 
 namespace Delta {
+namespace {
+
+const auto kPausedKey = u"ui.deltagram.profile-sync-paused"_s;
+
+bool IsSuccess(const QJsonObject &reply) {
+	return !reply.contains(u"error"_s) && reply.value(u"result"_s).isNull();
+}
+
+} // namespace
 
 ProfileActivity::ProfileActivity(AccountInventoryRequest request, Changed changed, Error error)
 : _request(std::move(request))
@@ -27,14 +36,76 @@ void ProfileActivity::fail(QString error) {
 	if (_error) _error(std::move(error));
 }
 
-void ProfileActivity::start() {
-	call(u"start_io_for_all_accounts"_s, {}, [=, this](QJsonObject reply) {
-		if (reply.contains(u"error"_s) || !reply.contains(u"result"_s)
-			|| !reply.value(u"result"_s).isNull()) {
-			fail(u"Background messaging could not start for all profiles. Restart Deltagram to reconnect."_s);
+void ProfileActivity::loadPauseSetting(int account) {
+	auto &state = _accounts[account];
+	if (state.changingIo) return;
+	state.changingIo = true;
+	const auto generation = state.generation;
+	call(u"get_config"_s, { account, kPausedKey }, [=, this](QJsonObject reply) {
+		auto i = _accounts.find(account);
+		if (i == _accounts.end() || i->generation != generation) return;
+		const auto value = reply.value(u"result"_s);
+		if (reply.contains(u"error"_s)
+			|| (!value.isNull() && value != QJsonValue(u"1"_s))) {
+			i->changingIo = false;
+			fail(u"Could not read the profile’s sync setting."_s);
+			return;
 		}
+		i->paused = !value.isNull();
+		if (*i->paused) {
+			if (_changed) _changed();
+		}
+		setIo(account, *i->paused, [this](QString error) {
+			if (!error.isEmpty()) fail(std::move(error));
+		});
 	});
-	refreshProfiles();
+}
+
+void ProfileActivity::setIo(int account, bool paused, Error done) {
+	const auto generation = _accounts[account].generation;
+	call(paused ? u"stop_io"_s : u"start_io"_s, { account }, [=, this](QJsonObject reply) {
+		auto i = _accounts.find(account);
+		if (i == _accounts.end() || i->generation != generation) {
+			done(u"The profile is no longer available."_s);
+			return;
+		}
+		i->changingIo = false;
+		const auto success = IsSuccess(reply);
+		if (!paused && success) refresh(account);
+		done(success
+			? QString()
+			: u"Could not apply the profile’s sync setting. Restart Deltagram to apply the saved setting."_s);
+	});
+}
+
+void ProfileActivity::togglePaused(int account, Error done) {
+	auto i = _accounts.find(account);
+	if (i == _accounts.end() || !i->paused || i->changingIo) {
+		done(u"The profile’s sync setting is unavailable or still loading. Try again shortly."_s);
+		return;
+	}
+	const auto next = !*i->paused;
+	const auto generation = i->generation;
+	i->changingIo = true;
+	// Save first so a restart never reconnects a profile that was just turned off.
+	call(u"set_config"_s, { account, kPausedKey,
+		next ? QJsonValue(u"1"_s) : QJsonValue(QJsonValue::Null) }, [=, this](QJsonObject reply) {
+		auto i = _accounts.find(account);
+		if (i == _accounts.end() || i->generation != generation) {
+			done(u"The profile is no longer available."_s);
+			return;
+		}
+		if (!IsSuccess(reply)) {
+			i->changingIo = false;
+			done(u"Could not save the profile’s sync setting."_s);
+			return;
+		}
+		i->paused = next;
+		i->unread = 0;
+		i->dirty = false;
+		if (_changed) _changed();
+		setIo(account, next, done);
+	});
 }
 
 void ProfileActivity::refreshProfiles() {
@@ -53,7 +124,11 @@ void ProfileActivity::refreshProfiles() {
 		}
 		for (const auto id : inventory.configured) {
 			if (!_accounts.contains(id)) _accounts.insert(id, State{ ++_generation });
-			refresh(id);
+			if (_accounts[id].paused.has_value()) {
+				refresh(id);
+			} else {
+				loadPauseSetting(id);
+			}
 		}
 		if (removed && _changed) _changed();
 	});
@@ -61,7 +136,7 @@ void ProfileActivity::refreshProfiles() {
 
 void ProfileActivity::refresh(int account) {
 	auto i = _accounts.find(account);
-	if (i == _accounts.end()) return;
+	if (i == _accounts.end() || i->paused != false) return;
 	if (i->loading) { i->dirty = true; return; }
 	i->loading = true;
 	const auto generation = i->generation;
@@ -69,6 +144,7 @@ void ProfileActivity::refresh(int account) {
 		auto i = _accounts.find(account);
 		if (i == _accounts.end() || i->generation != generation) return;
 		i->loading = false;
+		if (i->paused != false) return;
 		if (std::exchange(i->dirty, false)) { refresh(account); return; }
 		const auto value = reply.value(u"result"_s);
 		auto valid = !reply.contains(u"error"_s) && value.isArray();
@@ -93,8 +169,10 @@ void ProfileActivity::refresh(int account) {
 void ProfileActivity::handleEvent(const QJsonObject &envelope) {
 	const auto event = envelope.value(u"event"_s).toObject();
 	const auto kind = event.value(u"kind"_s).toString();
-	if (kind == u"AccountsChanged"_s) { start(); return; }
-	if (kind == u"AccountsItemChanged"_s) { refreshProfiles(); return; }
+	if (kind == u"AccountsChanged"_s || kind == u"AccountsItemChanged"_s) {
+		refreshProfiles();
+		return;
+	}
 	if (kind != u"IncomingMsg"_s && kind != u"IncomingMsgBunch"_s
 		&& kind != u"MsgsNoticed"_s && kind != u"MsgRead"_s
 		&& kind != u"MsgDeleted"_s && kind != u"MsgsChanged"_s
@@ -110,6 +188,11 @@ void ProfileActivity::handleEvent(const QJsonObject &envelope) {
 int ProfileActivity::unread(int account) const {
 	const auto i = _accounts.constFind(account);
 	return i == _accounts.cend() ? 0 : i->unread;
+}
+
+bool ProfileActivity::paused(int account) const {
+	const auto i = _accounts.constFind(account);
+	return i != _accounts.cend() && i->paused == true;
 }
 
 int ProfileActivity::totalUnread() const {

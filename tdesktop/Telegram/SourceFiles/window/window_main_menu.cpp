@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "delta/delta_boxes.h"
 #include "delta/delta_bridge.h"
 #include "delta/delta_core_manager.h"
+#include "delta/profile_pause.h"
 #include "delta/unread_aggregation.h"
 #include "settings/sections/settings_advanced.h"
 #include "ui/image/image_prepare.h"
@@ -186,15 +187,25 @@ public:
 			setAccessibleName(accessibilityName());
 			update();
 		}, lifetime());
+		Delta::ProfilePausedValue(accountId) | rpl::on_next([=](bool paused) {
+			_paused = paused;
+			_grayPhoto = paused ? Delta::GrayProfileAvatar(_photo) : QImage();
+			setAccessibleName(accessibilityName());
+			update();
+		}, lifetime());
 		rpl::combine(sizeValue(), _unreadBadge.sizeValue()) | rpl::on_next([=] {
 			_unreadBadge.moveToRight(st::deltaProfileBadgeSkip, (height() - _unreadBadge.height()) / 2);
 		}, lifetime());
 	}
 	QString accessibilityName() override {
+		if (_paused) {
+			return u"%1, off"_q.arg(_title);
+		}
 		return _unreadCount ? u"%1, %2 unread messages"_q.arg(_title).arg(_unreadCount) : _title;
 	}
 
-	void setMenuActions(Fn<void()> moveToTop, Fn<void()> remove) {
+	void setMenuActions(Fn<void()> togglePaused, Fn<void()> moveToTop, Fn<void()> remove) {
+		_togglePaused = std::move(togglePaused);
 		_moveToTop = std::move(moveToTop);
 		_remove = std::move(remove);
 	}
@@ -202,6 +213,7 @@ public:
 protected:
 	void contextMenuEvent(QContextMenuEvent *e) override {
 		_popup = base::make_unique_q<Ui::PopupMenu>(this);
+		_popup->addAction(Delta::ProfilePowerLabel(_paused), _togglePaused);
 		_popup->addAction(u"Move to top"_q, _moveToTop);
 		_popup->addAction(u"Delete profile"_q, _remove);
 		_popup->popup(e->globalPos());
@@ -213,11 +225,12 @@ protected:
 		p.setRenderHint(QPainter::Antialiasing);
 		const auto x = st::mainMenuButton.iconLeft;
 		const auto y = (height() - kProfilePhoto) / 2;
-		if (!_photo.isNull()) {
-			p.drawImage(QRect(x, y, kProfilePhoto, kProfilePhoto), _photo);
+		const auto &photo = _paused ? _grayPhoto : _photo;
+		if (!photo.isNull()) {
+			p.drawImage(QRect(x, y, kProfilePhoto, kProfilePhoto), photo);
 		} else {
 			p.setPen(Qt::NoPen);
-			p.setBrush(_color);
+			p.setBrush(_paused ? QColor(128, 128, 128) : _color);
 			p.drawEllipse(x, y, kProfilePhoto, kProfilePhoto);
 			p.setPen(Qt::white);
 			p.setFont(st::semiboldFont);
@@ -229,7 +242,7 @@ protected:
 		const auto textLeft = x + kProfilePhoto + 12;
 		const auto textWidth = width() - textLeft - st::deltaProfileBadgeSkip
 			- (_unreadCount ? _unreadBadge.width() + st::deltaProfileBadgeSkip : 0);
-		p.setPen(st::windowFg);
+		p.setPen(_paused ? st::windowSubTextFg : st::windowFg);
 		p.setFont(st::semiboldFont);
 		if (_subtitle.isEmpty()) {
 			p.drawText(
@@ -258,11 +271,14 @@ private:
 	QString _title;
 	QString _subtitle;
 	QImage _photo;
+	QImage _grayPhoto;
 	QColor _color;
 	QString _initial;
 	int _height = 0;
 	int _unreadCount = 0;
+	bool _paused = false;
 	Ui::UnreadBadge _unreadBadge;
+	Fn<void()> _togglePaused;
 	Fn<void()> _moveToTop;
 	Fn<void()> _remove;
 	base::unique_qptr<Ui::PopupMenu> _popup;
@@ -922,6 +938,14 @@ void MainMenu::fillProfiles() {
 				}));
 			});
 			row->setMenuActions(
+				[=] {
+					const auto controller = _controller;
+					Delta::ToggleProfilePaused(id, crl::guard(controller, [=](QString error) {
+						if (!error.isEmpty()) {
+							controller->show(Ui::MakeInformBox(error));
+						}
+					}));
+				},
 				[=] {
 					const auto controller = _controller;
 					const auto menu = base::make_weak(this);

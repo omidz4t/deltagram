@@ -619,19 +619,12 @@ void DeltaOnboarding::openShell(int accountId) {
 	}
 	_handedOver = true;
 	updateSetupLock();
-	const auto startIo = [=] {
-		struct OpenState {
-			bool ioDone = false;
-			bool configDone = false;
-			bool failed = false;
-			QString name;
-		};
-		const auto state = std::make_shared<OpenState>();
-		const auto maybeFinish = [=] {
-			if (state->failed || !state->ioDone || !state->configDone) {
+	const auto openProfile = [=] {
+		call(u"get_config"_q, { accountId, u"displayname"_q }, [=](QJsonObject config) {
+			if (HasError(config)) {
+				failOpen(RpcError(config));
 				return;
 			}
-			Delta::ProfileSetupNoteOpened(_setupTable, accountId);
 			const auto otherOwns = Delta::Active()
 				&& (!_account->sessionExists()
 					|| !Delta::OwnsSession(&_account->session()));
@@ -644,6 +637,8 @@ void DeltaOnboarding::openShell(int accountId) {
 				failOpen(Delta::CoreSessionStartErrorText(startCheck));
 				return;
 			}
+			Delta::ProfileSetupNoteOpened(_setupTable, accountId);
+			const auto name = config.value(u"result"_q).toString();
 			const auto rpc = std::shared_ptr<DeltaRpc>(_rpc);
 			_rpc = nullptr;
 			rpc->setParent(nullptr);
@@ -651,47 +646,21 @@ void DeltaOnboarding::openShell(int accountId) {
 				_account,
 				rpc,
 				accountId,
-				state->name.isEmpty() ? u"Me"_q : state->name);
-		};
-		call(u"start_io"_q, {accountId}, [=](QJsonObject reply) {
-			if (state->failed) {
-				return;
-			}
-			if (HasError(reply)) {
-				state->failed = true;
-				failOpen(RpcError(reply));
-				return;
-			}
-			state->ioDone = true;
-			maybeFinish();
-		});
-		call(u"get_config"_q, {accountId, u"displayname"_q}, [=](QJsonObject config) {
-			if (state->failed) {
-				return;
-			}
-			if (HasError(config)) {
-				state->failed = true;
-				failOpen(RpcError(config));
-				return;
-			}
-			state->name = config.value(u"result"_q).toString();
-			state->configDone = true;
-			maybeFinish();
+				name.isEmpty() ? u"Me"_q : name);
 		});
 	};
-	// WHY: Open retry must select the same known id; a failed select_account
-	// cannot fall through to start_io on whatever profile is current.
+	// WHY: Open retry must select the same known id before handing over the session.
 	if (_startup.knownAccountId == accountId) {
-		call(u"select_account"_q, {accountId}, [=](QJsonObject reply) {
+		call(u"select_account"_q, { accountId }, [=](QJsonObject reply) {
 			if (HasError(reply)) {
 				failOpen(RpcError(reply));
 				return;
 			}
-			startIo();
+			openProfile();
 		});
 		return;
 	}
-	startIo();
+	openProfile();
 }
 
 void DeltaOnboarding::keyPressEvent(QKeyEvent *e) {
