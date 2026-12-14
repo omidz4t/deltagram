@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: 50fda730e03328f37bf323bd1748e6dd11082705 -->
+<!-- release-commit: 23cd84620ef09d6696cc29cd1180ff0a486d65b3 -->
+
+## 0.10.0 (2026-12-14)
+
+### Features
+- **profiles**: pause sync for individual Chatmail profiles ([23cd846](https://github.com/omidz4t/deltagram/commit/23cd84620ef09d6696cc29cd1180ff0a486d65b3))
 
 ## 0.9.1 (2026-12-13)
 

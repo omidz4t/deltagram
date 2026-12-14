@@ -1,3 +1,7 @@
+0.10.0 (14.12.26)
+
+- profiles: pause sync for individual Chatmail profiles
+
 0.9.1 (13.12.26)
 
 - chat: open reactions with the message context menu

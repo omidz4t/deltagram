@@ -1,7 +1,7 @@
-AppVersion         9001
-AppVersionStrMajor 0.9
-AppVersionStrSmall 0.9.1
-AppVersionStr      0.9.1
+AppVersion         10000
+AppVersionStrMajor 0.10
+AppVersionStrSmall 0.10.0
+AppVersionStr      0.10.0
 BetaChannel        1
 AlphaVersion       0
-AppVersionOriginal 0.9.1.beta
+AppVersionOriginal 0.10.0.beta
