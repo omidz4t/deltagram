@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: 23cd84620ef09d6696cc29cd1180ff0a486d65b3 -->
+<!-- release-commit: b88a433298e50bd6882b8483c4d1bdd398e77feb -->
+
+## 0.11.0 (2026-12-15)
+
+### Features
+- **profiles**: add Madmail and proxy setup to onboarding ([b88a433](https://github.com/omidz4t/deltagram/commit/b88a433298e50bd6882b8483c4d1bdd398e77feb))
 
 ## 0.10.0 (2026-12-14)
 
