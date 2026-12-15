@@ -1,6 +1,15 @@
 # Changelog
 
-<!-- release-commit: b88a433298e50bd6882b8483c4d1bdd398e77feb -->
+<!-- release-commit: 4a2bc872712fcfdf42e95755bb594a4055796548 -->
+
+## 0.12.0 (2026-12-15)
+
+### Features
+- **chat**: improve Webxdc info messages, chat list summaries, and reaction updates ([9a37a0d](https://github.com/omidz4t/deltagram/commit/9a37a0dffcb37352f571d7a335f37226678416ec))
+
+### Bug Fixes
+- **linux**: bundle and enable xdgdesktopportal platform theme ([5db0183](https://github.com/omidz4t/deltagram/commit/5db01839da2a165fd7aac725ad82321187afa9f8))
+- **voice**: fix short waveforms, preview painting, and ripple safety ([9600691](https://github.com/omidz4t/deltagram/commit/96006919c0199a0f73802a17c4311c12754250c8))
 
 ## 0.11.0 (2026-12-15)
 

@@ -1,3 +1,9 @@
+0.12.0 (15.12.26)
+
+- linux: bundle and enable xdgdesktopportal platform theme
+- voice: fix short waveforms, preview painting, and ripple safety
+- chat: improve Webxdc info messages, chat list summaries, and reaction updates
+
 0.11.0 (15.12.26)
 
 - profiles: add Madmail and proxy setup to onboarding
