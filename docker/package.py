@@ -29,6 +29,7 @@ appdir_stamp = pathlib.Path('/build/.appdir-ready')
 if (os.environ.get('DELTA_FAST_SQUASHFS') == '1' and appdir_stamp.is_file() and app.is_dir()
         and (app / 'deltachat-rpc-server').is_file()
         and (app / 'telegram-plugins/tls/libqopensslbackend.so').is_file()
+        and (app / 'telegram-plugins/platformthemes/libqxdgdesktopportal.so').is_file()
         and not (lib / 'rpc-rt').exists()):
     print('Fast packaging: updating app binaries in cached /build/AppDir')
     stale = app / '.runtime-ready'

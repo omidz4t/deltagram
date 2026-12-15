@@ -134,6 +134,9 @@ int Launcher::exec() {
 		}
 	}
 
+	if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORMTHEME")) {
+		qputenv("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
+	}
 	return Core::Launcher::exec();
 }
 

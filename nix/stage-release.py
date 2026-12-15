@@ -13,6 +13,7 @@ DATA = Path(os.environ.get("DELTA_TEL_DATA", ROOT / "data"))
 RELEASE = Path(os.environ.get("RELEASE_DIR", DATA / "tdesktop-release"))
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", DATA / "cargo-target"))
 DEST = DATA / "release-stage"
+FILE_PICKER_PLUGIN = Path("telegram-plugins/platformthemes/libqxdgdesktopportal.so")
 _HELPER = importlib.util.spec_from_file_location(
     "build_provenance", Path(__file__).with_name("build-provenance.py"))
 PROVENANCE = importlib.util.module_from_spec(_HELPER)
@@ -69,6 +70,7 @@ def stage(allow_test_api=False, fast=False):
             raise SystemExit(f"Missing release input: {required}. Build the release first.")
     lib = DEST / "telegram-lib"
     if (fast and (DEST / ".staged-ready").is_file() and lib.is_dir()
+            and (DEST / FILE_PICKER_PLUGIN).is_file()
             and (DEST / "deltachat-rpc-server").is_file() and not (lib / "rpc-rt").exists()):
         copy(gui, DEST / "Telegram")
         copy(RELEASE / "bin/deltagram.version", DEST / "deltagram.version")
@@ -108,7 +110,7 @@ def stage(allow_test_api=False, fast=False):
     plugin_roots = [plugins] + [Path(p) for p in os.environ.get(
         "DELTA_TEL_EXTRA_QT_PLUGIN_ROOTS", "").split(":") if p]
     for plugin_root in plugin_roots:
-        for category in ("platforms", "platforminputcontexts", "xcbglintegrations",
+        for category in ("platforms", "platformthemes", "platforminputcontexts", "xcbglintegrations",
                          "wayland-shell-integration", "wayland-decoration-client",
                          "wayland-graphics-integration-client",
                          "imageformats", "iconengines", "styles", "multimedia", "tls"):
@@ -116,8 +118,12 @@ def stage(allow_test_api=False, fast=False):
                 # Use one camera backend rather than bundling a second media stack.
                 if category == "multimedia" and plugin.name != "libffmpegmediaplugin.so":
                     continue
+                if category == "platformthemes" and plugin.name != FILE_PICKER_PLUGIN.name:
+                    continue
                 copy(plugin, DEST / "telegram-plugins" / category / plugin.name)
                 dependencies(plugin, lib)
+    if not (DEST / FILE_PICKER_PLUGIN).is_file():
+        raise SystemExit("Required Qt desktop portal plugin missing")
     if not (DEST / "telegram-plugins/multimedia/libffmpegmediaplugin.so").is_file():
         raise SystemExit("Required Qt camera backend missing")
     if not (DEST / "telegram-plugins/tls/libqopensslbackend.so").is_file():
