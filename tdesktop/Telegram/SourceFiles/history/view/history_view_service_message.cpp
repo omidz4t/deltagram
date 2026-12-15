@@ -11,7 +11,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_channel.h"
 #include "data/data_chat.h"
 #include "data/data_forum_topic.h"
+#include "data/data_session.h"
 #include "data/data_todo_list.h"
+#include "delta/delta_bridge.h"
+#include "delta/delta_webxdc.h"
 #include "history/view/media/history_view_media.h"
 #include "history/view/reactions/history_view_reactions.h"
 #include "history/view/history_view_cursor_state.h"
@@ -21,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_item_helpers.h"
 #include "info/profile/info_profile_cover.h"
 #include "lang/lang_keys.h"
+#include "main/main_session.h"
 #include "mainwidget.h"
 #include "menu/menu_ttl_validator.h"
 #include "ui/chat/chat_style.h"
@@ -29,6 +33,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/painter.h"
 #include "ui/power_saving.h"
 #include "ui/ui_utility.h"
+#include "window/window_session_controller.h"
 
 #include "styles/style_chat.h"
 #include "styles/style_info.h"
@@ -438,6 +443,25 @@ Service::Service(
 	Element *replacing)
 : Element(delegate, data, replacing, Flag::ServiceMessage) {
 	setupReactions(replacing);
+	if (Delta::HasWebxdcInfoLink(data)) {
+		_webxdcIcon = Delta::WebxdcNotificationIcon(data);
+		const auto id = data->fullId();
+		const auto sessionId = history()->session().uniqueId();
+		const auto account = Delta::CaptureAccountGuard();
+		_webxdcLink = std::make_shared<LambdaClickHandler>([=](ClickContext context) {
+			const auto controller = ExtractController(context);
+			if (context.button != Qt::LeftButton
+				|| !controller
+				|| controller->session().uniqueId() != sessionId
+				|| !account
+				|| !account()) {
+				return;
+			}
+			if (const auto item = controller->session().data().message(id)) {
+				Delta::OpenWebxdcItem(controller, item);
+			}
+		});
+	}
 }
 
 void Service::clickHandlerPressedChanged(
@@ -480,6 +504,32 @@ QRect Service::countGeometry() const {
 	auto margins = st::msgServiceMargin;
 	margins.setTop(marginTop());
 	return result.marginsRemoved(margins);
+}
+
+int Service::webxdcIconSpace() const {
+	return _webxdcIcon.isNull()
+		? 0
+		: st::msgServiceFont->height + style::ConvertScale(5);
+}
+
+QRect Service::webxdcBubble(QRect available) const {
+	const auto padding = st::msgServicePadding;
+	const auto horizontal = padding.left() + padding.right();
+	const auto width = std::min(
+		text().maxWidth() + webxdcIconSpace() + horizontal,
+		available.width());
+	return QRect(
+		available.left() + (available.width() - width) / 2,
+		available.top(),
+		width,
+		available.height());
+}
+
+QRect Service::webxdcTextRect(QRect bubble) const {
+	auto result = bubble - st::msgServicePadding;
+	const auto icon = webxdcIconSpace();
+	result.adjust((result.width() > icon) ? icon : 0, 0, 0, 0);
+	return result;
 }
 
 void Service::animateReaction(Ui::ReactionFlyAnimationArgs &&args) {
@@ -528,6 +578,10 @@ QSize Service::performCountCurrentSize(int newWidth) {
 				- st::msgServicePadding.left()
 				- st::msgServicePadding.right(),
 			0);
+		const auto icon = webxdcIconSpace();
+		if (nwidth > icon) {
+			nwidth -= icon;
+		}
 		newHeight += (contentWidth >= maxWidth())
 			? minHeight()
 			: textHeightFor(nwidth);
@@ -575,7 +629,10 @@ QSize Service::performCountOptimalSize() {
 			return { media->maxWidth(), media->minHeight() };
 		}
 	}
-	auto maxWidth = text().maxWidth() + st::msgServicePadding.left() + st::msgServicePadding.right();
+	auto maxWidth = text().maxWidth()
+		+ webxdcIconSpace()
+		+ st::msgServicePadding.left()
+		+ st::msgServicePadding.right();
 	auto minHeight = text().minHeight();
 	return { maxWidth, minHeight };
 }
@@ -700,18 +757,37 @@ void Service::draw(QPainter &p, PaintContext context) const {
 
 	if (!onlyMedia) {
 		const auto mediaSkip = mediaDisplayed ? (st::msgServiceMargin.top() + media->height()) : 0;
-		const auto trect = QRect(g.left(), g.top(), g.width(), g.height() - mediaSkip)
-			- st::msgServicePadding;
-
-		p.translate(0, g.top() - st::msgServiceMargin.top());
-		ServiceMessagePainter::PaintComplexBubble(
-			p,
-			context.st,
-			g.left(),
-			g.width(),
-			text(),
-			trect);
-		p.translate(0, -g.top() + st::msgServiceMargin.top());
+		const auto area = QRect(g.left(), g.top(), g.width(), g.height() - mediaSkip);
+		auto trect = area - st::msgServicePadding;
+		if (_webxdcLink) {
+			const auto bubble = webxdcBubble(area);
+			ServiceMessagePainter::PaintBubble(p, context.st, bubble);
+			const auto content = bubble - st::msgServicePadding;
+			trect = webxdcTextRect(bubble);
+			if (trect.left() > content.left()) {
+				const auto side = st::msgServiceFont->height;
+				const auto size = _webxdcIcon.size().scaled(
+					side,
+					side,
+					Qt::KeepAspectRatio);
+				const auto icon = QRect(
+					content.left() + (side - size.width()) / 2,
+					content.top() + (content.height() - size.height()) / 2,
+					size.width(),
+					size.height());
+				p.drawImage(icon, _webxdcIcon);
+			}
+		} else {
+			p.translate(0, g.top() - st::msgServiceMargin.top());
+			ServiceMessagePainter::PaintComplexBubble(
+				p,
+				context.st,
+				g.left(),
+				g.width(),
+				text(),
+				trect);
+			p.translate(0, -g.top() + st::msgServiceMargin.top());
+		}
 
 		p.setBrush(Qt::NoBrush);
 		p.setPen(st->msgServiceFg());
@@ -863,7 +939,10 @@ TextState Service::textState(QPoint point, StateRequest request) const {
 		+ g.height()
 		+ st::msgServiceMargin.top();
 	const auto mediaPoint = point - QPoint(mediaLeft, mediaTop);
-	auto trect = g.marginsAdded(-st::msgServicePadding);
+	const auto webxdc = _webxdcLink ? webxdcBubble(g) : QRect();
+	const auto trect = _webxdcLink
+		? webxdcTextRect(webxdc)
+		: g.marginsAdded(-st::msgServicePadding);
 	if (trect.contains(point)) {
 		auto textRequest = request.forText();
 		textRequest.align = style::al_center;
@@ -919,6 +998,9 @@ TextState Service::textState(QPoint point, StateRequest request) const {
 	} else if (item->Has<HistoryServiceGramTransfer>()
 		&& point.y() >= trect.y() + trect.height()) {
 		SetTextStatePosition(&result, text().length(), false);
+	}
+	if (webxdc.contains(point)) {
+		result.link = _webxdcLink;
 	}
 	return result;
 }

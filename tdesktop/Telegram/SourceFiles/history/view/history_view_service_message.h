@@ -66,9 +66,15 @@ public:
 
 private:
 	[[nodiscard]] QRect countGeometry() const override;
+	[[nodiscard]] int webxdcIconSpace() const;
+	[[nodiscard]] QRect webxdcBubble(QRect available) const;
+	[[nodiscard]] QRect webxdcTextRect(QRect bubble) const;
 
 	QSize performCountOptimalSize() override;
 	QSize performCountCurrentSize(int newWidth) override;
+
+	QImage _webxdcIcon;
+	ClickHandlerPtr _webxdcLink;
 
 };
 

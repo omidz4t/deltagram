@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "dialogs/ui/dialogs_message_view.h"
 
 #include "core/ui_integration.h"
+#include "delta/chat_list_summary.h"
 #include "dialogs/ui/dialogs_layout.h"
 #include "dialogs/ui/dialogs_topics_view.h"
 #include "dialogs/dialogs_three_state_icon.h"
@@ -193,14 +194,19 @@ void MessageView::prepare(
 	options.existing = &_imagesCache;
 	options.ignoreTopic = true;
 	options.spoilerLoginCode = true;
-	auto preview = item->toPreview(options);
+	const auto history = item->history();
+	const auto summary = (this == &history->lastItemDialogsView())
+		? Delta::ChatListSummary(item)
+		: QString();
+	auto preview = summary.isEmpty()
+		? item->toPreview(options)
+		: ItemPreview{ .text = st::wrap_rtl(TextWithEntities{ summary }) };
 	_leftIcon = (preview.icon == ItemPreview::Icon::ForwardedMessage)
 		? &st::dialogsMiniForward
 		: (preview.icon == ItemPreview::Icon::ReplyToStory)
 		? &st::dialogsMiniReplyStory
 		: nullptr;
 	const auto hasImages = !preview.images.empty();
-	const auto history = item->history();
 	auto context = Core::TextContext({
 		.session = &history->session(),
 		.repaint = customEmojiRepaint,

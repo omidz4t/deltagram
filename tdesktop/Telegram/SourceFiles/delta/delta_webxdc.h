@@ -5,14 +5,20 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 
 #include "base/basic_types.h"
 
+#include <QImage>
 #include <QJsonArray>
 #include <QString>
+
+class HistoryItem;
 
 namespace Window {
 class SessionController;
 } // namespace Window
 
 namespace Delta {
+
+[[nodiscard]] bool HasWebxdcInfoLink(not_null<HistoryItem*> item);
+[[nodiscard]] QImage WebxdcNotificationIcon(not_null<HistoryItem*> item);
 
 void OpenWebxdc(
 	not_null<Window::SessionController*> controller,

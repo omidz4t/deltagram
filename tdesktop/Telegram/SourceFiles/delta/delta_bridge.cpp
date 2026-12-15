@@ -10,6 +10,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "delta/profile_activity.h"
 #include "delta/profile_pause.h"
 #include "delta/chat_mute.h"
+#include "delta/chat_list_summary.h"
 #include "delta/incoming_notification.h"
 #include "delta/send_permission.h"
 #include "delta/contact_request_actions.h"
@@ -51,7 +52,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "dialogs/dialogs_row.h"
 #include "history/history.h"
 #include "history/history_item.h"
-#include "history/history_item.h"
+#include "history/history_item_helpers.h"
 #include "main/backend_session_identity.h"
 #include "main/backend_startup.h"
 #include "main/main_account.h"
@@ -262,6 +263,16 @@ QHash<int, int> CoreSummaryStatuses;
 QHash<int, QJsonObject> WebxdcInfos;
 QHash<int, QString> WebxdcIcons;
 QSet<int> WebxdcFetching;
+QSet<int> WebxdcIconFetching;
+std::map<int, std::set<FullMsgId>> WebxdcIconWaiters;
+
+[[nodiscard]] bool IsWebxdcInfo(const QJsonObject &data) {
+	return data.value(u"systemMessageType"_q).toString() == u"WebxdcInfoMessage"_q;
+}
+
+[[nodiscard]] int WebxdcInfoParent(const QJsonObject &data) {
+	return IsWebxdcInfo(data) ? data.value(u"parentId"_q).toInt() : 0;
+}
 
 [[nodiscard]] QString FormatWebxdcCardText(
 		const QJsonObject &info,
@@ -1054,6 +1065,12 @@ QHash<QString, PendingUpload> PendingUploads;
 		data.value(u"isEdited"_q).toBool());
 }
 
+[[nodiscard]] QString SummaryTextFromChatListItem(const QJsonObject &item) {
+	const auto sender = item.value(u"summaryText1"_q).toString();
+	const auto text = item.value(u"summaryText2"_q).toString();
+	return (sender.isEmpty() ? text : sender + u": "_q + text).left(160);
+}
+
 [[nodiscard]] MTPMessage MakePreviewMessageFromChatListItem(
 		int peerUser,
 		const QJsonObject &item) {
@@ -1063,21 +1080,15 @@ QHash<QString, PendingUpload> PendingUploads;
 	const auto status = item.value(u"summaryStatus"_q).toInt();
 	const auto out = item.value(u"isSelfTalk"_q).toBool()
 		|| (status >= 20 && status <= 28);
-	const auto s1 = item.value(u"summaryText1"_q).toString();
-	const auto s2 = item.value(u"summaryText2"_q).toString();
 	if (item.value(u"lastMessageType"_q).toString() == u"Call"_q) {
 		return MakeCallServiceMessage(
 			id,
 			peerUser,
 			out,
-			QJsonObject{ { u"text"_q, s2 } },
+			QJsonObject{ { u"text"_q, item.value(u"summaryText2"_q) } },
 			date);
 	}
-	auto text = s1.isEmpty() ? s2 : (s1 + u": "_q + s2);
-	if (text.size() > 160) {
-		text = text.left(160);
-	}
-	return MakeMessage(id, peerUser, out, text, date, MTP_messageMediaEmpty());
+	return MakeMessage(id, peerUser, out, SummaryTextFromChatListItem(item), date);
 }
 
 [[nodiscard]] MTPDialog MakeDialog(
@@ -1325,6 +1336,8 @@ public:
 			WebxdcInfos.clear();
 			WebxdcIcons.clear();
 			WebxdcFetching.clear();
+			WebxdcIconFetching.clear();
+			WebxdcIconWaiters.clear();
 			CoreChatTypes.clear();
 		}
 	}
@@ -2504,13 +2517,16 @@ public:
 			int userId,
 			const QJsonObject &data) {
 		const auto built = MessageFromJson(userId, data);
-		if (built.type() == mtpc_message) {
+		if (built.type() == mtpc_message || IsWebxdcInfo(data)) {
 			const auto msgId = data.value(u"id"_q).toInt();
 			if (msgId > 0) {
 				if (const auto existing = _session->data().message(
 						peerFromUser(UserId(userId)),
 						MsgId(msgId))) {
-					_session->data().updateExistingMessage(built.c_message());
+					if (built.type() == mtpc_message) {
+						existing->updateReactions(built.c_message().vreactions());
+						_session->data().updateExistingMessage(built.c_message());
+					}
 					ApplyMessageData(existing);
 				}
 			}
@@ -3507,6 +3523,7 @@ public:
 		_pendingContactBlocks.clear();
 		_pendingContactRequests.clear();
 		_knownListedChats.clear();
+		_chatListSummaries.clear();
 		++_dialogsRevision;
 		_names.clear();
 		_avatars.clear();
@@ -3541,6 +3558,8 @@ public:
 		WebxdcInfos.clear();
 		WebxdcIcons.clear();
 		WebxdcFetching.clear();
+		WebxdcIconFetching.clear();
+		WebxdcIconWaiters.clear();
 		PhotoFiles.clear();
 		DocumentFiles.clear();
 		AvatarFiles.clear();
@@ -5130,6 +5149,8 @@ private:
 				WebxdcInfos.remove(msgId);
 				WebxdcIcons.remove(msgId);
 				WebxdcFetching.remove(msgId);
+				WebxdcIconFetching.remove(msgId);
+				WebxdcIconWaiters.erase(msgId);
 			}
 			_reload.start();
 			return;
@@ -5223,7 +5244,8 @@ private:
 
 public:
 	void fetchWebxdcInfo(int msgId, bool force = false) {
-		if (msgId <= 0 || (!force && (WebxdcInfos.contains(msgId) || WebxdcFetching.contains(msgId)))) {
+		if (msgId <= 0
+			|| (!force && (WebxdcInfos.contains(msgId) || WebxdcFetching.contains(msgId)))) {
 			return;
 		}
 		WebxdcFetching.insert(msgId);
@@ -5234,8 +5256,14 @@ public:
 			u"get_webxdc_info"_q,
 			{ accountId, msgId },
 			[=](QJsonObject reply) {
+				if (guard.expired() || epoch != _dialogsEpoch) {
+					return;
+				}
 				WebxdcFetching.remove(msgId);
-				if (guard.expired() || epoch != _dialogsEpoch || HasError(reply)) {
+				if (HasError(reply)) {
+					if (!WebxdcIconFetching.contains(msgId)) {
+						WebxdcIconWaiters.erase(msgId);
+					}
 					return;
 				}
 				const auto info = reply.value(u"result"_q).toObject();
@@ -5261,12 +5289,20 @@ public:
 				};
 				refreshItem();
 				const auto iconName = info.value(u"icon"_q).toString();
-				if (!iconName.isEmpty() && !WebxdcIcons.contains(msgId)) {
+				if (WebxdcIconFetching.contains(msgId)) {
+					return;
+				} else if (!iconName.isEmpty() && !WebxdcIcons.contains(msgId)) {
+					WebxdcIconFetching.insert(msgId);
 					call(
 						u"get_webxdc_blob"_q,
 						{ accountId, msgId, iconName },
 						[=](QJsonObject blobReply) {
-							if (guard.expired() || epoch != _dialogsEpoch || HasError(blobReply)) {
+							if (guard.expired() || epoch != _dialogsEpoch) {
+								return;
+							}
+							WebxdcIconFetching.remove(msgId);
+							auto waiters = WebxdcIconWaiters.extract(msgId);
+							if (HasError(blobReply)) {
 								return;
 							}
 							const auto raw = QByteArray::fromBase64(
@@ -5285,6 +5321,14 @@ public:
 								f.write(raw);
 								f.close();
 								WebxdcIcons.insert(msgId, iconPath);
+								if (!waiters.empty()) {
+									for (const auto &id : waiters.mapped()) {
+										if (const auto item = _session->data().message(id)) {
+											_session->data().requestItemViewRefresh(item);
+										}
+									}
+									_session->data().sendHistoryChangeNotifications();
+								}
 								const auto data = CoreMessages.value(msgId);
 								const auto chatId = data.value(u"chatId"_q).toInt();
 								if (chatId > 0) {
@@ -5292,6 +5336,8 @@ public:
 								}
 							}
 						});
+				} else {
+					WebxdcIconWaiters.erase(msgId);
 				}
 			});
 	}
@@ -5828,6 +5874,7 @@ private:
 		int chatId = 0;
 		QString name;
 		int lastMessageId = 0;
+		std::optional<QString> summaryText;
 		int fresh = 0;
 		int firstUnread = 0;
 		bool pinned = false;
@@ -5956,6 +6003,7 @@ private:
 			}
 			for (const auto oldId : removed) {
 				_knownListedChats.remove(oldId);
+				_chatListSummaries.erase(peerFromUser(UserId(peerUserForChat(oldId))));
 			}
 			// Queue only brand-new chats or chats whose archived status flipped
 			for (const auto id : allNow) {
@@ -6065,6 +6113,9 @@ private:
 				if (summaryStatus == 19) {
 					draftChats.push_back(entry.chatId);
 				} else {
+					entry.summaryText = item.value(u"lastMessageType"_q).toString() == u"Call"_q
+						? QString()
+						: SummaryTextFromChatListItem(item);
 					if (summaryStatus >= 20 && summaryStatus <= 28) {
 						const auto prevStatus = CoreSummaryStatuses.value(entry.lastMessageId);
 						CoreSummaryStatuses.insert(entry.lastMessageId, summaryStatus);
@@ -6177,6 +6228,28 @@ private:
 		for (const auto &entry : entries) {
 			if (entry.previewFailed) continue;
 			const auto userId = peerUserForChat(entry.chatId);
+			const auto peerId = peerFromUser(UserId(userId));
+			if (entry.summaryText || !entry.lastMessageId) {
+				const auto msgId = MsgId(entry.lastMessageId);
+				const auto text = entry.summaryText.value_or(QString());
+				const auto existing = _chatListSummaries.find(peerId);
+				const auto before = (existing != _chatListSummaries.end())
+					? existing->second
+					: ChatListSummaryData();
+				const auto after = text.isEmpty()
+					? ChatListSummaryData()
+					: ChatListSummaryData{ msgId, text };
+				if (before != after) {
+					if (after.id) {
+						_chatListSummaries.insert_or_assign(peerId, after);
+					} else {
+						_chatListSummaries.erase(peerId);
+					}
+					if (const auto item = _session->data().message(peerId, msgId)) {
+						item->invalidateChatListEntry();
+					}
+				}
+			}
 			if (userId != kSelfUserId) {
 				users.push_back(MakeUser(
 					userId,
@@ -6302,7 +6375,9 @@ private:
 			for (const auto &id : ids) listed.insert(id.toInt());
 			for (const auto chat : _knownListedChats) {
 				if (listed.contains(chat)) continue;
-				if (const auto history = owner.historyLoaded(peerFromUser(UserId(peerUserForChat(chat))))) {
+				const auto peerId = peerFromUser(UserId(peerUserForChat(chat)));
+				_chatListSummaries.erase(peerId);
+				if (const auto history = owner.historyLoaded(peerId)) {
 					owner.removeChatListEntry(history);
 					history->clearFolder();
 				}
@@ -6351,6 +6426,13 @@ public:
 	int _dialogsEpoch = 0;
 	uint64 _dialogsRevision = 0;
 	QSet<int> _knownListedChats;
+	struct ChatListSummaryData {
+		MsgId id;
+		QString text;
+
+		friend bool operator==(const ChatListSummaryData &, const ChatListSummaryData &) = default;
+	};
+	std::map<PeerId, ChatListSummaryData> _chatListSummaries;
 	AccountScope _accountScope;
 	QSet<int> _deletedMessages;
 	QSet<int> _pendingMuteChats;
@@ -6938,6 +7020,17 @@ bool OwnsSession(not_null<Main::Session*> session) {
 	return GlobalBridge && GlobalBridge->_session.get() == session.get();
 }
 
+QString ChatListSummary(not_null<const HistoryItem*> item) {
+	if (!OwnsSession(&item->history()->session())) {
+		return {};
+	}
+	const auto &summaries = GlobalBridge->_chatListSummaries;
+	const auto summary = summaries.find(item->history()->peer->id);
+	return (summary != summaries.end() && summary->second.id == item->id)
+		? summary->second.text
+		: QString();
+}
+
 PhotoData *EnsurePeerAvatarPhoto(not_null<PeerData*> peer) {
 	if (!OwnsSession(&peer->session())) {
 		return nullptr;
@@ -7009,15 +7102,37 @@ bool HasWebxdc(not_null<HistoryItem*> item) {
 	if (data.value(u"viewType"_q).toString() == u"Webxdc"_q) {
 		return true;
 	}
-	return data.value(u"isInfo"_q).toBool()
-		&& data.value(u"systemMessageType"_q).toString() == u"WebxdcInfoMessage"_q
-		&& data.value(u"parentId"_q).toInt() > 0;
+	return WebxdcInfoParent(data) > 0;
+}
+
+bool HasWebxdcInfoLink(not_null<HistoryItem*> item) {
+	return OwnsSession(&item->history()->session())
+		&& IsServerMsgId(item->id)
+		&& WebxdcInfoParent(CoreMessages.value(item->id.bare)) > 0;
+}
+
+QImage WebxdcNotificationIcon(not_null<HistoryItem*> item) {
+	if (!GlobalBridge || !HasWebxdcInfoLink(item)) {
+		return {};
+	}
+	const auto parentId = WebxdcInfoParent(CoreMessages.value(item->id.bare));
+	const auto path = WebxdcIcons.value(parentId);
+	if (!path.isEmpty()) {
+		return ::Images::Read({ .path = path, .maxSize = QSize(96, 96) }).image;
+	}
+	GlobalBridge->fetchWebxdcInfo(parentId);
+	if (WebxdcFetching.contains(parentId) || WebxdcIconFetching.contains(parentId)) {
+		WebxdcIconWaiters[parentId].insert(item->fullId());
+	}
+	return {};
 }
 
 void OpenWebxdcItem(
 		not_null<Window::SessionController*> controller,
 		not_null<HistoryItem*> item) {
-	if (!GlobalBridge || !OwnsSession(&item->history()->session())) {
+	if (!GlobalBridge
+		|| &controller->session() != &item->history()->session()
+		|| !HasWebxdc(item)) {
 		return;
 	}
 	const auto id = int(item->id.bare);
@@ -7028,7 +7143,7 @@ void OpenWebxdcItem(
 		OpenWebxdc(controller, accountId, chatId, id);
 		return;
 	}
-	const auto parentId = data.value(u"parentId"_q).toInt();
+	const auto parentId = WebxdcInfoParent(data);
 	if (parentId <= 0) {
 		return;
 	}
@@ -7133,6 +7248,17 @@ void ApplyMessageData(not_null<HistoryItem*> item) {
 		return;
 	}
 	const auto data = CoreMessages.value(item->id.bare);
+	if (IsWebxdcInfo(data)) {
+		const auto wasService = item->isService();
+		const auto text = data.value(u"text"_q).toString();
+		if (!wasService || item->originalText().text != text) {
+			item->updateServiceText({ TextWithEntities{ text } });
+		}
+		if (!wasService) {
+			item->history()->owner().requestItemViewRefresh(item);
+		}
+		return;
+	}
 	item->setAnonymousForwarded(data.value(u"isForwarded"_q).toBool());
 	const auto fromId = data.value(u"fromId"_q).toInt();
 	if (fromId > 1 && !data.value(u"isInfo"_q).toBool()) {

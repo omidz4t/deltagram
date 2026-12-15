@@ -527,12 +527,20 @@ public:
 		if (!_window || !_window->valid()) {
 			return;
 		}
-		auto target = href.trimmed();
-		while (target.startsWith('/')) {
+		const auto base = QUrl(u"https://webxdc.invalid/index.html"_q);
+		const auto url = base.resolved(QUrl(href.trimmed()));
+		auto target = url.path(QUrl::FullyEncoded);
+		if (target.startsWith('/')) {
 			target.remove(0, 1);
 		}
 		if (target.isEmpty()) {
 			target = u"index.html"_q;
+		}
+		if (url.hasQuery()) {
+			target += u'?' + url.query(QUrl::FullyEncoded);
+		}
+		if (url.hasFragment()) {
+			target += u'#' + url.fragment(QUrl::FullyEncoded);
 		}
 		_window->navigateToData(target);
 		_window->focus();
@@ -875,7 +883,11 @@ void OpenWebxdc(
 					}
 					const auto key = InstanceKey{ accountId, msgId };
 					if (const auto it = OpenInstances.find(key); it != OpenInstances.end()) {
-						it->second->focus();
+						if (href.isEmpty()) {
+							it->second->focus();
+						} else {
+							it->second->navigateHref(href);
+						}
 						return;
 					}
 					const auto selfName = HasError(cfgReply)
