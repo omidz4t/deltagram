@@ -41,3 +41,6 @@ and then Ninja reports a segmentation fault. Other CMake, Ninja, and
 Cargo builds still use `-j$(nproc)` and `CMAKE_BUILD_PARALLEL_LEVEL=$(nproc)`.
 One heavy build at a time. Do not start a second `build-release.sh` or
 `ninja` in `tdesktop-release` while one is running.
+
+After each app change for local testing, rebuild and refresh `dist/deltagram`
+before handing it back. The local desktop launcher uses that path.
