@@ -65,16 +65,15 @@ RippleAnimation::Ripple::Ripple(
 : _st(st)
 , _update(std::move(update))
 , _origin(origin)
-, _radiusFrom(startRadius)
-, _frame(mask.size(), QImage::Format_ARGB32_Premultiplied) {
-	_frame.setDevicePixelRatio(mask.devicePixelRatio());
-
+, _radiusFrom(startRadius) {
 	const auto pixelRatio = style::DevicePixelRatio();
+	const auto width = mask.width() / pixelRatio;
+	const auto height = mask.height() / pixelRatio;
 	QPoint points[] = {
 		{ 0, 0 },
-		{ _frame.width() / pixelRatio, 0 },
-		{ _frame.width() / pixelRatio, _frame.height() / pixelRatio },
-		{ 0, _frame.height() / pixelRatio },
+		{ width, 0 },
+		{ width, height },
+		{ 0, height },
 	};
 	for (auto point : points) {
 		accumulate_max(
@@ -92,9 +91,7 @@ RippleAnimation::Ripple::Ripple(const style::RippleAnimation &st, const QPixmap 
 , _origin(
 	mask.width() / (2 * style::DevicePixelRatio()),
 	mask.height() / (2 * style::DevicePixelRatio()))
-, _radiusFrom(mask.width() + mask.height())
-, _frame(mask.size(), QImage::Format_ARGB32_Premultiplied) {
-	_frame.setDevicePixelRatio(mask.devicePixelRatio());
+, _radiusFrom(mask.width() + mask.height()) {
 	_radiusTo = _radiusFrom;
 	_hide.start(_update, 0., 1., _st.hideDuration);
 }
@@ -109,6 +106,14 @@ void RippleAnimation::Ripple::paint(
 	}
 
 	if (_cache.isNull() || colorOverride != nullptr) {
+		if (_frame.isNull()) {
+			// Caching a completed ripple can move the backing image.
+			_frame = QImage(mask.size(), QImage::Format_ARGB32_Premultiplied);
+			if (_frame.isNull()) {
+				return;
+			}
+			_frame.setDevicePixelRatio(mask.devicePixelRatio());
+		}
 		const auto shown = _show.value(1.);
 		Assert(!std::isnan(shown));
 		const auto diff = float64(_radiusTo - _radiusFrom);
@@ -142,7 +147,7 @@ void RippleAnimation::Ripple::paint(
 	}
 	auto saved = p.opacity();
 	if (opacity != 1.) p.setOpacity(saved * opacity);
-	if (_cache.isNull()) {
+	if (_cache.isNull() || colorOverride != nullptr) {
 		p.drawImage(0, 0, _frame);
 	} else {
 		p.drawPixmap(0, 0, _cache);
@@ -187,12 +192,18 @@ RippleAnimation::RippleAnimation(
 
 
 void RippleAnimation::add(QPoint origin, int startRadius) {
+	if (_mask.isNull()) {
+		return;
+	}
 	lastStop();
 	_ripples.push_back(
 		std::make_unique<Ripple>(_st, origin, startRadius, _mask, _update));
 }
 
 void RippleAnimation::addFading() {
+	if (_mask.isNull()) {
+		return;
+	}
 	lastStop();
 	_ripples.push_back(std::make_unique<Ripple>(_st, _mask, _update));
 }

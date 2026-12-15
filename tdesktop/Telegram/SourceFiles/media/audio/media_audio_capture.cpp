@@ -45,36 +45,28 @@ bool ErrorHappened(ALCdevice *device) {
 	if (waveformVector.isEmpty()) {
 		return {};
 	}
-	auto waveform = VoiceWaveform();
-	auto count = int64(waveformVector.size());
+	const auto count = int64(waveformVector.size());
+	const auto barCount = std::min(int64(Player::kWaveformSamplesCount), count);
+	auto peaks = QVector<uint16>();
+	peaks.reserve(barCount);
+
 	auto sum = int64(0);
-	if (count >= Player::kWaveformSamplesCount) {
-		auto peaks = QVector<uint16>();
-		peaks.reserve(Player::kWaveformSamplesCount);
-
-		auto peak = uint16(0);
-		for (auto i = int32(0); i < count; ++i) {
-			auto sample = uint16(waveformVector.at(i)) * 256;
-			if (peak < sample) {
-				peak = sample;
-			}
-			sum += Player::kWaveformSamplesCount;
-			if (sum >= count) {
-				sum -= count;
-				peaks.push_back(peak);
-				peak = 0;
-			}
+	auto peak = uint16(0);
+	for (const auto sample : waveformVector) {
+		accumulate_max(peak, uint16(sample * 256));
+		sum += barCount;
+		if (sum >= count) {
+			sum -= count;
+			peaks.push_back(peak);
+			peak = 0;
 		}
+	}
 
-		auto sum = std::accumulate(peaks.cbegin(), peaks.cend(), 0LL);
-		peak = std::max(int32(sum * 1.8 / peaks.size()), 2500);
-
-		waveform.resize(peaks.size());
-		for (int32 i = 0, l = peaks.size(); i != l; ++i) {
-			waveform[i] = char(std::min(
-				31U,
-				uint32(std::min(peaks.at(i), peak)) * 31 / peak));
-		}
+	const auto total = std::accumulate(peaks.cbegin(), peaks.cend(), 0LL);
+	const auto limit = std::max(int32(total * 1.8 / peaks.size()), 2500);
+	auto waveform = VoiceWaveform(peaks.size(), 0);
+	for (auto i = qsizetype(0); i != peaks.size(); ++i) {
+		waveform[i] = char(std::min(31U, uint32(peaks[i]) * 31 / limit));
 	}
 	return waveform;
 }
