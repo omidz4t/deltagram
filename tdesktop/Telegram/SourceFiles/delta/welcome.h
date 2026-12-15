@@ -57,6 +57,7 @@ public:
 	void animateInFrom(QPixmap fromCache);
 
 protected:
+	bool eventFilter(QObject *object, QEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
 	void keyPressEvent(QKeyEvent *e) override;
@@ -81,19 +82,30 @@ private:
 
 	void showWelcome();
 	void showProfile();
+	void goBack();
 	void startPageTransition(Page target, bool forward);
 	void finishPageTransition();
 	void setTransitionChildrenHidden(bool hidden);
+	void fadeProfileChange(Fn<void()> change);
+	void finishProfileFade();
 	void activatePrimary();
 	void syncStartupUi(const QString &status);
 	void showMenu();
 	void showAlternative();
 	void showOtherServer();
+	void askMadmailServer();
+	void registerMadmail(QString endpoint);
+	void dismissMadmail();
 	void showClassicLogin();
 	void toggleTeamProfile();
 	void askProxy();
+	void addProxy(int account);
+	void refreshProxyButton();
+	void setProxyButtonState(bool enabled);
+	void saveProxy(QString url, Fn<void(bool)> done = nullptr);
 	void chooseDataFolder();
 	void createProfile();
+	void saveProfileDetails(int accountId, const QString &name, Fn<void(QString)> done);
 	void setCreatingProfile(bool creating);
 	void updateSetupLock();
 	void lockSetup();
@@ -134,6 +146,8 @@ private:
 	Delta::StartupState _startup;
 	QList<DeltaRpc::Callback> _accountReadyCallbacks;
 	bool _teamProfile = false;
+	QString _madmailEndpoint;
+	int _pendingMadmailAccountId = 0;
 	bool _pumping = false;
 	Page _page = Page::Welcome;
 	QImage _cover;
@@ -142,14 +156,21 @@ private:
 	QPixmap _transitionTo;
 	bool _transitionForward = true;
 	Ui::Animations::Simple _pageTransition;
+	base::unique_qptr<Ui::RpWidget> _profileFadeOverlay;
+	Ui::Animations::Simple _profileFade;
 
 	object_ptr<Ui::FlatLabel> _title = { nullptr };
 	object_ptr<Ui::FlatLabel> _description = { nullptr };
 	object_ptr<Ui::FlatLabel> _status = { nullptr };
 	object_ptr<Ui::RoundButton> _next = { nullptr };
 	object_ptr<Ui::LinkButton> _alternative = { nullptr };
+	object_ptr<Ui::FlatLabel> _relayNotice = { nullptr };
+	object_ptr<Ui::FlatLabel> _madmailServer = { nullptr };
+	object_ptr<Ui::IconButton> _dismissMadmail = { nullptr };
 	object_ptr<Ui::LinkButton> _privacy = { nullptr };
+	object_ptr<Ui::LinkButton> _otherServer = { nullptr };
 	object_ptr<Ui::IconButton> _back = { nullptr };
+	object_ptr<Ui::IconButton> _proxyButton = { nullptr };
 	object_ptr<Ui::RoundButton> _menuButton = { nullptr };
 	object_ptr<Ui::UserpicButton> _photo = { nullptr };
 	object_ptr<Ui::InputField> _name = { nullptr };

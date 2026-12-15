@@ -73,6 +73,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
+#include "styles/style_settings.h"
 #include "styles/style_widgets.h"
 #include "styles/style_window.h"
 
@@ -417,6 +418,24 @@ void FiltersMenu::setup() {
 
 	if (ProfilesSidebarEnabled(&_session->session())) {
 		_menu.setClickedCallback([=] { _session->widget()->showMainMenu(); });
+		const auto label = u"Add Profile"_q;
+		auto addProfile = object_ptr<Ui::SideBarButton>(
+			_container,
+			TextWithEntities{ label },
+			st::windowFiltersButtonIconsOnly);
+		addProfile->setShowText(false);
+		addProfile->setIconOverride(&st::settingsIconAdd);
+		addProfile->setIconPainter([](QPainter &p, QRect rect, QColor) {
+			st::settingsIconAdd.paintInCenter(p, rect, st::sideBarIconFg->c);
+			return true;
+		});
+		addProfile->setFocusPolicy(Qt::StrongFocus);
+		addProfile->setPointerCursor(true);
+		addProfile->setToolTip(label);
+		addProfile->setClickedCallback([=] {
+			_session->widget()->showDeltaAddProfile();
+		});
+		_container->add(std::move(addProfile));
 		_session->session().changes().peerUpdates(
 			_session->session().user(),
 			Data::PeerUpdate::Flag::Photo | Data::PeerUpdate::Flag::Name
@@ -629,7 +648,9 @@ void FiltersMenu::refreshProfiles() {
 		}
 		_profileReorder = nullptr;
 		delete _profileList;
-		_profileList = _container->add(object_ptr<Ui::VerticalLayout>(_container));
+		_profileList = _container->insert(
+			0,
+			object_ptr<Ui::VerticalLayout>(_container));
 		auto configuredAccounts = std::vector<QJsonObject>();
 		for (const auto &value : accounts) {
 			const auto account = value.toObject();
