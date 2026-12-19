@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QtCore/QChar>
+#include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QString>
@@ -247,23 +248,30 @@ struct WebxdcDestination {
 	return QStringLiteral("your direct chat with \"%1\"").arg(name);
 }
 
-// From a batch_get_config reply, nothing if the profile can't be named.
-[[nodiscard]] inline std::optional<QString> ParseWebxdcSender(
+// From a get_config reply for the displayname. An empty result means that
+// the profile has no name, nothing means that Core did not answer clearly.
+[[nodiscard]] inline std::optional<QString> ParseWebxdcSenderName(
 		const QJsonObject &reply) {
 	const auto value = reply.value(QStringLiteral("result"));
-	if (reply.contains(QStringLiteral("error")) || !value.isObject()) {
+	if (reply.contains(QStringLiteral("error"))
+		|| (!value.isString() && !value.isNull())) {
 		return std::nullopt;
 	}
-	const auto config = value.toObject();
-	for (const auto &key : {
-			QStringLiteral("displayname"),
-			QStringLiteral("configured_addr") }) {
-		const auto name = config.value(key).toString().trimmed();
-		if (!name.isEmpty()) {
-			return name;
-		}
+	return value.toString().trimmed();
+}
+
+// From a list_transports reply, the first one is used for sending.
+[[nodiscard]] inline std::optional<QString> ParseWebxdcSenderAddress(
+		const QJsonObject &reply) {
+	const auto value = reply.value(QStringLiteral("result"));
+	if (reply.contains(QStringLiteral("error")) || !value.isArray()) {
+		return std::nullopt;
 	}
-	return std::nullopt;
+	const auto address = value.toArray().first().toObject().value(
+		QStringLiteral("addr")).toString().trimmed();
+	return address.isEmpty()
+		? std::nullopt
+		: std::optional<QString>(address);
 }
 
 } // namespace Delta
