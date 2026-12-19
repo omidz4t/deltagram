@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <optional>
 #include <utility>
+#include <vector>
 
 // What a user sees before a mini-app sends a message in their name.
 // Everything a mini-app provides is hostile here: when unsure, refuse.
@@ -18,6 +19,11 @@ inline constexpr auto kWebxdcMaxSendText = 4000;
 inline constexpr auto kWebxdcMaxShownText = 8000;
 inline constexpr auto kWebxdcMaxFileName = 200;
 inline constexpr auto kWebxdcMaxLabelName = 64;
+inline constexpr auto kWebxdcMaxAddress = 320;
+inline constexpr auto kWebxdcMaxFileSize = 40 * 1024 * 1024;
+inline constexpr auto kWebxdcMaxEncodedFileSize
+	= ((kWebxdcMaxFileSize + 2) / 3) * 4;
+inline constexpr auto kWebxdcFirstRealContact = 10;
 
 // Characters that aren't drawn, or that change how the others are drawn.
 [[nodiscard]] inline bool WebxdcHiddenCharacter(char32_t code) {
@@ -45,6 +51,23 @@ inline constexpr auto kWebxdcMaxLabelName = 64;
 		|| (code == 0xFFA0)
 		|| (code == 0xFFFC)
 		|| (code >= 0xE0100 && code <= 0xE01EF);
+}
+
+// The emoji that aren't in the Symbol_Other category.
+[[nodiscard]] inline bool WebxdcEmojiBase(char32_t code) {
+	return (QChar::category(code) == QChar::Symbol_Other)
+		|| (code == 0x203C)
+		|| (code == 0x2049)
+		|| (code == 0x2194)
+		|| (code >= 0x25FB && code <= 0x25FE)
+		|| (code == 0x2934)
+		|| (code == 0x2935)
+		|| (code == 0x3030)
+		|| (code == 0x303D);
+}
+
+[[nodiscard]] inline bool WebxdcKeycapBase(char32_t code) {
+	return (code >= U'0' && code <= U'9') || code == U'#' || code == U'*';
 }
 
 // Emoji and some scripts need joiners, elsewhere they only hide data.
@@ -78,34 +101,37 @@ inline constexpr auto kWebxdcMaxLabelName = 64;
 	auto result = QString();
 	auto previous = char32_t(0);
 	auto marks = 0;
-	for (const auto unit : value.toUcs4()) {
-		const auto code = char32_t(unit);
+	const auto codes = value.toUcs4();
+	for (auto i = 0; i < codes.size(); ++i) {
+		const auto code = char32_t(codes[i]);
+		const auto next = (i + 1 < codes.size())
+			? char32_t(codes[i + 1])
+			: char32_t(0);
 		const auto mark = (QChar::category(code) == QChar::Mark_NonSpacing);
 		marks = mark ? (marks + 1) : 0;
 		const auto joiner = (code == 0x200C) || (code == 0x200D);
 		const auto base = previous
 			&& !QChar::isSpace(previous)
 			&& !QChar::isPunct(previous);
-		const auto keycap = (code == 0xFE0F)
-			&& (previous == U'#' || previous == U'*');
 		const auto shown = (code == U'\n' || code == U'\t')
 			? multiline
 			: joiner
 			? WebxdcJoinerAllowedAfter(previous)
+			: (code == 0xFE0F)
+			? (WebxdcEmojiBase(previous)
+				|| (WebxdcKeycapBase(previous) && next == 0x20E3))
 			: mark
-			? (!WebxdcHiddenCharacter(code)
-				&& (base || keycap)
-				&& marks <= 2)
+			? (!WebxdcHiddenCharacter(code) && base && marks <= 2)
 			: !WebxdcHiddenCharacter(code);
 		if (shown) {
 			result.append(QString::fromUcs4(&code, 1));
 		} else {
 			result.append(QStringLiteral("<U+%1>").arg(
-				QString::number(unit, 16).toUpper(),
+				QString::number(uint(code), 16).toUpper(),
 				4,
 				QChar('0')));
 		}
-		previous = code;
+		previous = shown ? code : char32_t(0);
 	}
 	return result;
 }
@@ -154,7 +180,10 @@ inline constexpr auto kWebxdcMaxLabelName = 64;
 		return std::nullopt;
 	}
 	for (const auto ch : std::as_const(name)) {
-		if (ch.isSpace() && ch != ' ') {
+		if ((ch.isSpace() && ch != ' ')
+			|| ch == QChar(0xFE0F)
+			|| ch == QChar(0x200C)
+			|| ch == QChar(0x200D)) {
 			return std::nullopt;
 		}
 	}
@@ -185,11 +214,30 @@ inline constexpr auto kWebxdcMaxLabelName = 64;
 	return (dot >= 0) ? name.mid(dot + 1) : QString();
 }
 
+[[nodiscard]] inline std::optional<int> WebxdcCoreId(
+		const QJsonValue &value) {
+	const auto id = value.toInt();
+	return (value.isDouble() && id > 0 && value.toDouble() == id)
+		? std::optional<int>(id)
+		: std::nullopt;
+}
+
+[[nodiscard]] inline std::optional<QJsonObject> WebxdcCoreObject(
+		const QJsonObject &reply) {
+	const auto value = reply.value(QStringLiteral("result"));
+	return (!reply.contains(QStringLiteral("error")) && value.isObject())
+		? std::optional<QJsonObject>(value.toObject())
+		: std::nullopt;
+}
+
 struct WebxdcDestination {
 	int chatId = 0;
 	QString name;
 	QString type;
 	bool self = false;
+	bool encrypted = false;
+	std::vector<int> contactIds;
+	QString listAddress;
 
 	friend bool operator==(
 		const WebxdcDestination &,
@@ -200,78 +248,159 @@ struct WebxdcDestination {
 [[nodiscard]] inline std::optional<WebxdcDestination> ParseWebxdcDestination(
 		const QJsonObject &reply,
 		int chatId) {
-	const auto value = reply.value(QStringLiteral("result"));
-	if (reply.contains(QStringLiteral("error")) || !value.isObject()) {
+	const auto chat = WebxdcCoreObject(reply);
+	if (!chat) {
 		return std::nullopt;
 	}
-	const auto chat = value.toObject();
-	const auto id = chat.value(QStringLiteral("id"));
-	const auto canSend = chat.value(QStringLiteral("canSend"));
-	const auto request = chat.value(QStringLiteral("isContactRequest"));
-	const auto self = chat.value(QStringLiteral("isSelfTalk"));
-	const auto result = WebxdcDestination{
+	const auto id = WebxdcCoreId(chat->value(QStringLiteral("id")));
+	const auto canSend = chat->value(QStringLiteral("canSend"));
+	const auto request = chat->value(QStringLiteral("isContactRequest"));
+	const auto self = chat->value(QStringLiteral("isSelfTalk"));
+	const auto encrypted = chat->value(QStringLiteral("isEncrypted"));
+	const auto contacts = chat->value(QStringLiteral("contactIds"));
+	const auto list = chat->value(QStringLiteral("mailingListAddress"));
+	if (!id
+		|| *id != chatId
+		|| !canSend.isBool()
+		|| !canSend.toBool()
+		|| !request.isBool()
+		|| request.toBool()
+		|| !self.isBool()
+		|| !encrypted.isBool()
+		|| !contacts.isArray()
+		|| (!list.isString() && !list.isNull())) {
+		return std::nullopt;
+	}
+	auto result = WebxdcDestination{
 		.chatId = chatId,
-		.name = chat.value(QStringLiteral("name")).toString(),
-		.type = chat.value(QStringLiteral("chatType")).toString(),
+		.name = chat->value(QStringLiteral("name")).toString(),
+		.type = chat->value(QStringLiteral("chatType")).toString(),
 		.self = self.toBool(),
+		.encrypted = encrypted.toBool(),
+		.contactIds = {},
+		.listAddress = list.toString(),
 	};
-	const auto known = (result.type == QStringLiteral("Single"))
-		|| (result.type == QStringLiteral("Group"))
-		|| (result.type == QStringLiteral("Mailinglist"))
-		|| (result.type == QStringLiteral("OutBroadcast"));
-	return (chatId > 0
-		&& id.isDouble()
-		&& id.toDouble() == chatId
-		&& canSend.isBool()
-		&& canSend.toBool()
-		&& request.isBool()
-		&& !request.toBool()
-		&& self.isBool()
-		&& known
-		&& !result.name.trimmed().isEmpty())
-		? std::optional<WebxdcDestination>(result)
+	for (const auto &value : contacts.toArray()) {
+		const auto contact = WebxdcCoreId(value);
+		if (!contact) {
+			return std::nullopt;
+		}
+		result.contactIds.push_back(*contact);
+	}
+	auto &ids = result.contactIds;
+	std::sort(ids.begin(), ids.end());
+	const auto single = (result.type == QStringLiteral("Single"));
+	const auto consistent = result.self
+		? (single && ids == std::vector<int>{ 1 })
+		: single
+		? (ids.size() == 1 && ids.front() >= kWebxdcFirstRealContact)
+		: (result.type == QStringLiteral("Group")
+			|| result.type == QStringLiteral("Mailinglist")
+			|| result.type == QStringLiteral("OutBroadcast"));
+	return (consistent
+		&& !result.name.trimmed().isEmpty()
+		&& result.listAddress.size() <= kWebxdcMaxAddress
+		&& std::adjacent_find(ids.begin(), ids.end()) == ids.end())
+		? std::optional<WebxdcDestination>(std::move(result))
 		: std::nullopt;
 }
 
+struct WebxdcContact {
+	QString name;
+	QString address;
+
+	friend bool operator==(
+		const WebxdcContact &,
+		const WebxdcContact &) = default;
+};
+
+// The own contact is always called "Me", its real name is the authName.
+[[nodiscard]] inline std::optional<WebxdcContact> ParseWebxdcContact(
+		const QJsonObject &reply,
+		int contactId) {
+	const auto contact = WebxdcCoreObject(reply);
+	if (!contact) {
+		return std::nullopt;
+	}
+	const auto id = WebxdcCoreId(contact->value(QStringLiteral("id")));
+	const auto name = contact->value(QStringLiteral("authName"));
+	const auto address = contact->value(
+		QStringLiteral("address")).toString().trimmed();
+	return (id
+		&& *id == contactId
+		&& name.isString()
+		&& !address.isEmpty()
+		&& address.size() <= kWebxdcMaxAddress)
+		? std::optional<WebxdcContact>(WebxdcContact{
+			.name = name.toString().trimmed(),
+			.address = address,
+		})
+		: std::nullopt;
+}
+
+// A mini-app may only send to the chat that it lives in.
+[[nodiscard]] inline bool IsWebxdcMessage(
+		const QJsonObject &reply,
+		int msgId,
+		int chatId) {
+	const auto message = WebxdcCoreObject(reply);
+	return message
+		&& (WebxdcCoreId(message->value(QStringLiteral("id"))) == msgId)
+		&& (WebxdcCoreId(message->value(QStringLiteral("chatId"))) == chatId)
+		&& (message->value(QStringLiteral("viewType")).toString()
+			== QStringLiteral("Webxdc"));
+}
+
+// Everything the user is told before a decision.
+struct WebxdcSnapshot {
+	WebxdcDestination chat;
+	std::optional<WebxdcContact> contact; // Only for a direct chat.
+	WebxdcContact sender;
+
+	friend bool operator==(
+		const WebxdcSnapshot &,
+		const WebxdcSnapshot &) = default;
+};
+
+[[nodiscard]] inline QString WebxdcShownAddress(const QString &address) {
+	return WebxdcVisibleText(address, false);
+}
+
+[[nodiscard]] inline QString WebxdcSenderText(const WebxdcContact &sender) {
+	const auto address = WebxdcShownAddress(sender.address);
+	return sender.name.isEmpty()
+		? QStringLiteral("your profile %1").arg(address)
+		: QStringLiteral("your profile \"%1\" (%2)").arg(
+			WebxdcShownName(sender.name),
+			address);
+}
+
 [[nodiscard]] inline QString WebxdcDestinationText(
-		const WebxdcDestination &chat) {
+		const WebxdcSnapshot &snapshot) {
+	const auto &chat = snapshot.chat;
 	const auto name = WebxdcShownName(chat.name);
+	const auto count = QString::number(int(chat.contactIds.size()));
 	if (chat.self) {
-		return QStringLiteral("your own saved messages (\"%1\")").arg(name);
+		return QStringLiteral("your own saved messages");
 	} else if (chat.type == QStringLiteral("Group")) {
-		return QStringLiteral("the group \"%1\"").arg(name);
-	} else if (chat.type == QStringLiteral("Mailinglist")) {
-		return QStringLiteral("the mailing list \"%1\"").arg(name);
+		return QStringLiteral("the group \"%1\" (members: %2)").arg(
+			name,
+			count);
 	} else if (chat.type == QStringLiteral("OutBroadcast")) {
-		return QStringLiteral("your channel \"%1\"").arg(name);
+		return QStringLiteral("your channel \"%1\" (subscribers now: %2, "
+			"later ones may see it too)").arg(name, count);
+	} else if (chat.type == QStringLiteral("Mailinglist")) {
+		return chat.listAddress.isEmpty()
+			? QStringLiteral("the mailing list \"%1\"").arg(name)
+			: QStringLiteral("the mailing list \"%1\" (%2)").arg(
+				name,
+				WebxdcShownAddress(chat.listAddress));
 	}
-	return QStringLiteral("your direct chat with \"%1\"").arg(name);
-}
-
-// From a get_config reply for the displayname. An empty result means that
-// the profile has no name, nothing means that Core did not answer clearly.
-[[nodiscard]] inline std::optional<QString> ParseWebxdcSenderName(
-		const QJsonObject &reply) {
-	const auto value = reply.value(QStringLiteral("result"));
-	if (reply.contains(QStringLiteral("error"))
-		|| (!value.isString() && !value.isNull())) {
-		return std::nullopt;
-	}
-	return value.toString().trimmed();
-}
-
-// From a list_transports reply, the first one is used for sending.
-[[nodiscard]] inline std::optional<QString> ParseWebxdcSenderAddress(
-		const QJsonObject &reply) {
-	const auto value = reply.value(QStringLiteral("result"));
-	if (reply.contains(QStringLiteral("error")) || !value.isArray()) {
-		return std::nullopt;
-	}
-	const auto address = value.toArray().first().toObject().value(
-		QStringLiteral("addr")).toString().trimmed();
-	return address.isEmpty()
-		? std::nullopt
-		: std::optional<QString>(address);
+	return QStringLiteral("your direct chat with \"%1\" (%2)").arg(
+		name,
+		WebxdcShownAddress(snapshot.contact
+			? snapshot.contact->address
+			: QStringLiteral("unknown")));
 }
 
 } // namespace Delta

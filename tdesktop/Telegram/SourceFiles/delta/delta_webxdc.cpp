@@ -6,7 +6,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "delta/core_accounts_path.h"
 #include "delta/delta_bridge.h"
 #include "delta/delta_rpc.h"
-#include "delta/webxdc_send.h"
+#include "delta/webxdc_send_flow.h"
 #include "delta/webxdc_storage.h"
 
 #include "base/weak_ptr.h"
@@ -48,8 +48,8 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 namespace Delta {
 namespace {
 
-constexpr auto kMaxEncodedFileSize = 100 * 1024 * 1024;
-constexpr auto kMaxSendRefusals = 3;
+constexpr auto kMaxSendQuestions = 5;
+constexpr auto kMaxCallIdSize = 64;
 
 struct SendRequest {
 	QString text;
@@ -104,8 +104,7 @@ struct InstanceKey {
 void FillSendBox(
 		not_null<Ui::GenericBox*> box,
 		const QString &appName,
-		const QString &senderName,
-		const WebxdcDestination &chat,
+		const WebxdcSnapshot &snapshot,
 		const SendRequest &request,
 		Fn<void(bool)> done) {
 	struct State {
@@ -127,10 +126,13 @@ void FillSendBox(
 	};
 
 	box->setTitle(rpl::single(u"Send this message?"_q));
-	addText(u"The mini-app \"%1\" wants to send a message as \"%2\" to %3."_q.arg(
+	addText(u"The mini-app \"%1\" wants to send a message from %2 to %3."_q.arg(
 		WebxdcShownName(appName),
-		WebxdcShownName(senderName),
-		WebxdcDestinationText(chat)));
+		WebxdcSenderText(snapshot.sender),
+		WebxdcDestinationText(snapshot)));
+	addText(snapshot.chat.encrypted
+		? u"This chat is end-to-end encrypted."_q
+		: u"This chat is not encrypted."_q);
 	if (request.hasFile) {
 		const auto extension = WebxdcFileExtension(request.fileName);
 		addText(u"File: \"%1\""_q.arg(request.fileName));
@@ -264,11 +266,13 @@ void FillSendBox(
     try { document.title = appTitle; } catch (_) {}
   }
 
+  // Replies to an earlier page must not match a call of this one.
+  const page = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
   let nextCallId = 1;
   const pendingCalls = new Map();
 
   const callHost = (type, payload) => new Promise((resolve, reject) => {
-    const id = nextCallId++;
+    const id = page + "-" + nextCallId++;
     pendingCalls.set(id, { resolve, reject });
     try {
       window.external.invoke(JSON.stringify({ type, id, ...(payload || {}) }));
@@ -351,14 +355,28 @@ void FillSendBox(
     if (!file || !file.name) {
       throw new Error("sendToChat file must have a name");
     }
+    const maxSize = __MAX_FILE_SIZE__;
+    const tooLarge = () => new Error("sendToChat file is too large");
     if (typeof file.base64 === "string") {
+      if (file.base64.length > Math.ceil(maxSize / 3) * 4) {
+        throw tooLarge();
+      }
       return { name: String(file.name), base64: file.base64 };
     }
     if (typeof file.plainText === "string") {
+      if (file.plainText.length > maxSize) {
+        throw tooLarge();
+      }
       const bytes = new TextEncoder().encode(file.plainText);
+      if (bytes.length > maxSize) {
+        throw tooLarge();
+      }
       return { name: String(file.name), base64: toBase64(bytes) };
     }
     if (file.blob instanceof Blob) {
+      if (file.blob.size > maxSize) {
+        throw tooLarge();
+      }
       const buf = await file.blob.arrayBuffer();
       return { name: String(file.name), base64: toBase64(new Uint8Array(buf)) };
     }
@@ -395,6 +413,9 @@ void FillSendBox(
     async sendToChat(message) {
       if (!message || (typeof message.text !== "string" && !message.file)) {
         throw new Error("sendToChat requires text or file");
+      }
+      if (typeof message.text === "string" && message.text.length > __MAX_TEXT_SIZE__) {
+        throw new Error("sendToChat text is too long");
       }
       const payload = {
         text: typeof message.text === "string" ? message.text : "",
@@ -469,6 +490,8 @@ void FillSendBox(
 	js.replace(u"__SELF_ADDR_B64__"_q, addrB64);
 	js.replace(u"__SELF_NAME_B64__"_q, nameB64);
 	js.replace(u"__TITLE_B64__"_q, titleB64);
+	js.replace(u"__MAX_FILE_SIZE__"_q, QString::number(kWebxdcMaxFileSize));
+	js.replace(u"__MAX_TEXT_SIZE__"_q, QString::number(kWebxdcMaxSendText));
 	js.replace(u"__SEND_INTERVAL__"_q, QString::number(std::max(sendUpdateInterval, 1000)));
 	js.replace(u"__SEND_MAX_SIZE__"_q, QString::number(std::max(sendUpdateMaxSize, 131072)));
 	js.replace(u"__IS_APP_SENDER__"_q, isAppSender ? u"true"_q : u"false"_q);
@@ -564,6 +587,7 @@ public:
 		_window->setNavigationStartHandler([weak] {
 			if (const auto strong = weak.get()) {
 				strong->cancelSendQuestion(true);
+				++strong->_pageIndex;
 			}
 		});
 		_window->setNavigationPolicyHandler([weak](QString url, bool newWindow) {
@@ -715,7 +739,7 @@ private:
 			[](QJsonObject) {});
 	}
 
-	void resolveJs(qint64 callId, bool ok, const QJsonValue &value) {
+	void resolveJs(const QString &callId, bool ok, const QJsonValue &value) {
 		if (!_window || !_window->valid()) {
 			return;
 		}
@@ -799,7 +823,7 @@ private:
 			request.hasFile = true;
 			request.fileName = *name;
 			const auto string = encoded.toString();
-			if (string.size() > kMaxEncodedFileSize) {
+			if (string.size() > kWebxdcMaxEncodedFileSize) {
 				return u"The file is too large."_q;
 			}
 			const auto bytes = string.simplified().remove(
@@ -809,6 +833,8 @@ private:
 				QByteArray::AbortOnBase64DecodingErrors);
 			if (!decoded) {
 				return u"The file content is not valid base64."_q;
+			} else if (decoded.decoded.size() > kWebxdcMaxFileSize) {
+				return u"The file is too large."_q;
 			}
 			request.fileContent = std::move(decoded.decoded);
 		}
@@ -817,7 +843,7 @@ private:
 			: u"The message needs text or a file."_q;
 	}
 
-	void requestSend(qint64 callId, const QJsonObject &msg) {
+	void requestSend(const QString &callId, const QJsonObject &msg) {
 		if (SendQuestionId) {
 			resolveJs(callId, false, u"Another message is waiting."_q);
 			return;
@@ -827,13 +853,11 @@ private:
 		if (!error.isEmpty()) {
 			resolveJs(callId, false, error);
 			return;
-		} else if (_sendRefusals >= kMaxSendRefusals) {
-			// Refused without a question, the mini-app must not notice.
-			if (_controller) {
-				_controller->showToast(u"\"%1\" was not allowed to send a message. Open it again to be asked."_q.arg(
-					WebxdcShownName(_appName)));
-			}
-			resolveJs(callId, true, QJsonValue::Null);
+		} else if (_sendQuestions >= kMaxSendQuestions) {
+			resolveJs(
+				callId,
+				false,
+				u"Too many messages. Close this app and open it again."_q);
 			return;
 		}
 		const auto id = ++SendQuestionAutoIncrement;
@@ -868,58 +892,44 @@ private:
 				? strong
 				: nullptr;
 		};
-		_rpc->call(
-			u"get_full_chat_by_id"_q,
-			{ _accountId, _chatId },
-			[=](QJsonObject reply) {
-				const auto strong = waiting();
-				const auto chat = strong
-					? ParseWebxdcDestination(reply, strong->_chatId)
-					: std::nullopt;
-				if (!chat) {
-					fail(u"This chat can't take a message now."_q);
-					return;
-				}
-				strong->lookupSender([=, chat = *chat](
-						std::optional<QString> sender) {
-					const auto strong = waiting();
-					if (!strong || !sender) {
-						fail(u"The profile can't send now."_q);
-						return;
-					} else if (!strong->_controller) {
-						fail(u"Open the app again from its chat."_q);
-						return;
-					}
-					strong->askToSend(*sender, chat, *request, allowed);
-				});
-			});
+		LoadWebxdcSnapshot(coreCall(), [=] {
+			return waiting() != nullptr;
+		}, sendKey(), [=](std::optional<WebxdcSnapshot> snapshot) {
+			const auto strong = waiting();
+			if (!strong || !snapshot) {
+				fail(u"This chat can't take a message now."_q);
+				return;
+			} else if (!strong->_controller) {
+				fail(u"Open the app again from its chat."_q);
+				return;
+			}
+			strong->askToSend(*snapshot, *request, allowed);
+		});
 	}
 
-	// The name of the profile, or its address if it has no name.
-	void lookupSender(Fn<void(std::optional<QString>)> done) {
-		const auto weak = base::make_weak(this);
-		_rpc->call(
-			u"get_config"_q,
-			{ _accountId, u"displayname"_q },
-			[=](QJsonObject reply) {
-				const auto strong = weak.get();
-				const auto name = ParseWebxdcSenderName(reply);
-				if (!strong || !name || !name->isEmpty()) {
-					done(strong ? name : std::nullopt);
-					return;
-				}
-				strong->_rpc->call(
-					u"list_transports"_q,
-					{ strong->_accountId },
-					[=](QJsonObject reply) {
-						done(ParseWebxdcSenderAddress(reply));
-					});
-			});
+	[[nodiscard]] WebxdcCall coreCall() {
+		return [weak = base::make_weak(this)](
+				const QString &method,
+				const QJsonArray &params,
+				std::function<void(QJsonObject)> done) {
+			if (const auto strong = weak.get()) {
+				strong->_rpc->call(method, params, std::move(done));
+			} else {
+				done(QJsonObject{ { u"error"_q, QJsonObject() } });
+			}
+		};
+	}
+
+	[[nodiscard]] WebxdcSendKey sendKey() const {
+		return {
+			.accountId = _accountId,
+			.chatId = _chatId,
+			.msgId = _msgId,
+		};
 	}
 
 	void askToSend(
-			const QString &senderName,
-			const WebxdcDestination &chat,
+			const WebxdcSnapshot &snapshot,
 			const SendRequest &request,
 			Fn<WebxdcInstance*()> allowed) {
 		const auto id = _sendQuestionId;
@@ -931,78 +941,38 @@ private:
 				return;
 			}
 			const auto callId = strong->_sendCallId;
-			strong->_sendRefusals = agreed ? 0 : (strong->_sendRefusals + 1);
 			strong->finishSendQuestion();
 			strong->showAgain();
 
 			// The same answer for both decisions, as the webxdc spec asks.
 			strong->resolveJs(callId, true, QJsonValue::Null);
 			if (agreed) {
-				const auto failed = [=](const QString &error) {
+				strong->sendAgreed(snapshot, request, allowed, [=](
+						const QString &error) {
 					if (const auto strong = controller.get()) {
-						strong->showToast(
-							u"The message was not sent. "_q + error);
+						strong->showToast(error);
 					}
-				};
-				strong->sendAgreed(chat, request, allowed, failed);
+				});
 			}
 		};
 
 		// The question is in the main window, so nothing may cover it.
 		_sendAsked = true;
+		++_sendQuestions;
 		hide();
 		controller->window().activate();
 		_sendBox = controller->show(Box(
 			FillSendBox,
 			_appName,
-			senderName,
-			chat,
+			snapshot,
 			request,
 			Fn<void(bool)>(closed)));
 	}
 
-	// Checks that everything is still as it was shown to the user.
 	void sendAgreed(
-			const WebxdcDestination &shown,
+			const WebxdcSnapshot &shown,
 			const SendRequest &request,
 			Fn<WebxdcInstance*()> allowed,
-			Fn<void(const QString &)> failed) {
-		if (!allowed()) {
-			failed(u"The profile is not available."_q);
-			return;
-		}
-		const auto msgId = _msgId;
-		_rpc->call(
-			u"get_existing_msg_ids"_q,
-			{ _accountId, QJsonArray{ msgId } },
-			[=](QJsonObject reply) {
-				const auto strong = allowed();
-				const auto missing = WebxdcMissingMessages(
-					reply,
-					{ msgId });
-				if (!strong || !missing || !missing->empty()) {
-					failed(u"The app is not available."_q);
-					return;
-				}
-				strong->_rpc->call(
-					u"get_full_chat_by_id"_q,
-					{ strong->_accountId, strong->_chatId },
-					[=](QJsonObject reply) {
-						const auto strong = allowed();
-						const auto chat = ParseWebxdcDestination(
-							reply,
-							shown.chatId);
-						if (!strong || chat != shown) {
-							failed(u"The chat has changed."_q);
-							return;
-						}
-						strong->sendNow(request, failed);
-					});
-			});
-	}
-
-	void sendNow(
-			const SendRequest &request,
 			Fn<void(const QString &)> failed) {
 		auto data = QJsonObject();
 		if (!request.text.isEmpty()) {
@@ -1020,23 +990,24 @@ private:
 				|| file->write(request.fileContent)
 					!= request.fileContent.size()
 				|| !file->flush()) {
-				failed(u"Could not prepare the file."_q);
+				failed(u"The message was not sent, its file could not be prepared."_q);
 				return;
 			}
 			data.insert(u"file"_q, file->fileName());
 			data.insert(u"filename"_q, request.fileName);
 		}
-		_rpc->call(
-			u"send_msg"_q,
-			{ _accountId, _chatId, data },
-			[=](QJsonObject reply) {
-				if (file) {
-					file->close();
-				}
-				if (HasError(reply)) {
-					failed(ErrorText(reply));
-				}
-			});
+		SendWebxdcMessage(coreCall(), [=] {
+			return allowed() != nullptr;
+		}, sendKey(), shown, data, [=](WebxdcSendResult result) {
+			if (file) {
+				file->close();
+			}
+			if (result == WebxdcSendResult::NotSent) {
+				failed(u"The message was not sent, because the chat or the profile has changed."_q);
+			} else if (result == WebxdcSendResult::Unknown) {
+				failed(u"The message may have been sent. Check the chat before you try again."_q);
+			}
+		});
 	}
 
 	void finishSendQuestion() {
@@ -1076,7 +1047,10 @@ private:
 
 	void handleJsMessage(const QJsonObject &msg) {
 		const auto type = msg.value(u"type"_q).toString();
-		const auto callId = msg.value(u"id"_q).toInteger();
+		const auto callId = msg.value(u"id"_q).toString();
+		if (callId.isEmpty() || callId.size() > kMaxCallIdSize) {
+			return;
+		}
 		const auto weak = base::make_weak(this);
 		if (!_rpc || !_rpc->running()) {
 			resolveJs(callId, false, u"Core RPC is not running."_q);
@@ -1132,9 +1106,14 @@ private:
 			const auto filter = patterns.isEmpty()
 				? u"All files (*)"_q
 				: u"Files (%1);;All files (*)"_q.arg(patterns.join(' '));
-			const auto done = [weak, callId](FileDialog::OpenResult &&res) {
+			const auto page = _pageIndex;
+			const auto done = [weak, callId, page](FileDialog::OpenResult &&res) {
 				const auto strong = weak.get();
 				if (!strong) {
+					return;
+				} else if (strong->_pageIndex != page) {
+					// The files were chosen for a page that is gone.
+					strong->resolveJs(callId, true, QJsonArray());
 					return;
 				}
 				QJsonArray out;
@@ -1217,9 +1196,10 @@ private:
 	QString _appName;
 	base::weak_qptr<Ui::BoxContent> _sendBox;
 	int _sendQuestionId = 0;
-	qint64 _sendCallId = 0;
+	QString _sendCallId;
 	bool _sendAsked = false;
-	int _sendRefusals = 0;
+	int _sendQuestions = 0;
+	int _pageIndex = 0;
 	QByteArray _webxdcJs;
 	bool _realtimeJoined = false;
 	bool _detached = false;
