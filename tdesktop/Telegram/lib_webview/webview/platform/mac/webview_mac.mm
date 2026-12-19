@@ -177,12 +177,11 @@ void DisablePeerConnections(WKPreferences *preferences) {
 // A dead proxy keeps host names from being resolved, but WebKit skips it
 // for local addresses, those are covered by the empty list of hosts.
 [[nodiscard]] bool CutOffNetwork(WKWebViewConfiguration *configuration) {
-	if ([configuration respondsToSelector:
+	if (![configuration respondsToSelector:
 			@selector(_setAllowedNetworkHosts:)]) {
-		[configuration _setAllowedNetworkHosts:[NSSet set]];
-	} else {
-		LOG(("WebView Error: Could not set the allowed network hosts."));
+		return false;
 	}
+	[configuration _setAllowedNetworkHosts:[NSSet set]];
 	if (@available(macOS 14.0, *)) {
 		nw_endpoint_t endpoint = nw_endpoint_create_host("127.0.0.1", "1");
 		nw_proxy_config_t proxy = endpoint

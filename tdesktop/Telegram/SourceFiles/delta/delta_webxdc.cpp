@@ -637,11 +637,14 @@ public:
 			target += u'#' + url.fragment(QUrl::FullyEncoded);
 		}
 		_window->navigateToData(target);
-		_window->focus();
+		if (!_detached) {
+			_window->focus();
+		}
 	}
 
 	// After this nothing more is done on behalf of the mini-app.
 	void detach() {
+		_detached = true;
 		leaveRealtimeIfNeeded();
 		_onClosed = nullptr;
 		invalidate_weak_ptrs(this);
@@ -1188,6 +1191,7 @@ private:
 	int _sendRefusals = 0;
 	QByteArray _webxdcJs;
 	bool _realtimeJoined = false;
+	bool _detached = false;
 	std::unique_ptr<Webview::Window> _window;
 	Fn<void()> _onClosed;
 };
@@ -1200,6 +1204,7 @@ struct PendingOpen {
 struct StorageRemoval {
 	QString root;
 	InstanceKey key;
+	QByteArray storageId;
 };
 
 std::map<InstanceKey, std::unique_ptr<WebxdcInstance>> OpenInstances;
@@ -1209,24 +1214,42 @@ std::map<InstanceKey, PendingOpen> PendingOpens;
 int PendingOpenGeneration = 0;
 int InsideWebviewCall = 0;
 
+#ifdef Q_OS_MAC
+// The id is taken now, later there may be another folder with this name.
+void ScheduleStorageRemoval(const QString &root, InstanceKey key) {
+	const auto name = WebxdcFolderName({ key.accountId, key.msgId });
+	if (!IsOwnWebxdcFolder(root, name)) {
+		return;
+	}
+	if (const auto id = ReadWebxdcStorageId(root + '/' + name)) {
+		StorageRemovals.push_back({
+			.root = root,
+			.key = key,
+			.storageId = *id,
+		});
+	}
+}
+#endif // Q_OS_MAC
+
 void RemoveStorages() {
 #ifdef Q_OS_MAC
-	for (const auto &[root, key] : base::take(StorageRemovals)) {
-		const auto name = WebxdcFolderName({ key.accountId, key.msgId });
-		const auto id = IsOwnWebxdcFolder(root, name)
-			? ReadWebxdcStorageId(root + '/' + name)
-			: std::nullopt;
-		if (!id || OpenInstances.contains(key)) {
+	for (const auto &removal : base::take(StorageRemovals)) {
+		const auto root = removal.root;
+		const auto id = removal.storageId;
+		const auto name = WebxdcFolderName({
+			removal.key.accountId,
+			removal.key.msgId,
+		});
+		if (OpenInstances.contains(removal.key)
+			|| !OwnsWebxdcStorage(root, name, id)) {
 			continue;
 		}
 		// The folder is the only record of the data, so it has to go last.
-		Webview::RemoveStorageDataByToken(
-			id->toStdString(),
-			[=, root = root, id = *id](bool removed) {
-				if (removed) {
-					RemoveWebxdcFolder(root, name, id);
-				}
-			});
+		Webview::RemoveStorageDataByToken(id.toStdString(), [=](bool removed) {
+			if (removed) {
+				RemoveWebxdcFolder(root, name, id);
+			}
+		});
 	}
 #endif // Q_OS_MAC
 }
@@ -1269,7 +1292,7 @@ void CloseInstances(Fn<bool(InstanceKey, int chatId)> filter) {
 	for (auto i = begin(OpenInstances); i != end(OpenInstances);) {
 		if (filter(i->first, i->second->chatId())) {
 			i->second->detach();
-			if (Webview::InsideBlockingPopup()) {
+			if (InsideWebviewCall || Webview::InsideBlockingPopup()) {
 				i->second->hide();
 			}
 			ClosingInstances.push_back(std::move(i->second));
@@ -1467,10 +1490,9 @@ void NotifyWebxdcInstanceDeleted(int accountId, int msgId) {
 	});
 #ifdef Q_OS_MAC
 	if (const auto rpc = SharedRpc()) {
-		StorageRemovals.push_back({
-			.root = WebxdcStorageRoot(rpc),
-			.key = { accountId, msgId },
-		});
+		ScheduleStorageRemoval(
+			WebxdcStorageRoot(rpc),
+			{ accountId, msgId });
 		DestroyClosingInstances();
 	}
 #endif // Q_OS_MAC
@@ -1502,17 +1524,27 @@ void CleanupWebxdcStorage(std::shared_ptr<DeltaRpc> rpc) {
 		return;
 	}
 	const auto root = WebxdcStorageRoot(rpc);
-	auto stored = std::map<int, std::vector<int>>();
+	struct Stored {
+		std::vector<int> msgIds;
+		std::map<int, QByteArray> storageIds;
+	};
+	auto stored = std::map<int, Stored>();
 	const auto names = QDir(root).entryList(
 		QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
 	for (const auto &name : names) {
-		if (const auto key = ParseWebxdcFolderName(name)) {
-			stored[key->accountId].push_back(key->msgId);
+		const auto key = ParseWebxdcFolderName(name);
+		if (!key || !IsOwnWebxdcFolder(root, name)) {
+			continue;
+		}
+		if (const auto id = ReadWebxdcStorageId(root + '/' + name)) {
+			auto &entry = stored[key->accountId];
+			entry.msgIds.push_back(key->msgId);
+			entry.storageIds.emplace(key->msgId, *id);
 		}
 	}
-	for (const auto &[accountId, msgIds] : stored) {
+	for (const auto &[accountId, entry] : stored) {
 		auto list = QJsonArray();
-		for (const auto msgId : msgIds) {
+		for (const auto msgId : entry.msgIds) {
 			list.append(msgId);
 		}
 		// WHY: Core answers with an empty list for a removed profile. Only
@@ -1521,8 +1553,10 @@ void CleanupWebxdcStorage(std::shared_ptr<DeltaRpc> rpc) {
 		rpc->call(
 			u"get_existing_msg_ids"_q,
 			{ accountId, list },
-			[=, accountId = accountId, msgIds = msgIds](QJsonObject reply) {
-				const auto missing = WebxdcMissingMessages(reply, msgIds);
+			[=, accountId = accountId, entry = entry](QJsonObject reply) {
+				const auto missing = WebxdcMissingMessages(
+					reply,
+					entry.msgIds);
 				if (!missing) {
 					return;
 				}
@@ -1530,6 +1564,7 @@ void CleanupWebxdcStorage(std::shared_ptr<DeltaRpc> rpc) {
 					StorageRemovals.push_back({
 						.root = root,
 						.key = { accountId, msgId },
+						.storageId = entry.storageIds.at(msgId),
 					});
 				}
 				DestroyClosingInstances();
