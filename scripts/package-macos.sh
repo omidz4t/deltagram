@@ -70,44 +70,13 @@ if [[ -f "$DEPLOY_CACHE_DIR/.ready" && -d "$DEPLOY_CACHE_DIR/Frameworks" && -d "
     mkdir -p "$APP_DST/Contents/Resources"
     cp -f "$DEPLOY_CACHE_DIR/qt.conf" "$APP_DST/Contents/Resources/qt.conf"
   fi
-  if python3 - "$MAIN_BIN" "$APP_DST/Contents/Frameworks" <<'PY'
-import os, re, subprocess, sys
-
-main_bin, fw_dir = sys.argv[1], sys.argv[2]
-out = subprocess.check_output(["otool", "-L", main_bin], text=True)
-changes = []
-for line in out.splitlines()[1:]:
-    dep = line.strip().split(" (", 1)[0].strip()
-    if not (dep.startswith("/opt/homebrew/") or dep.startswith("/usr/local/")):
-        continue
-    m = re.search(r"([^/]+\.framework/.+)$", dep)
-    if m:
-        rel = m.group(1)
-    else:
-        rel = os.path.basename(dep)
-    target = os.path.join(fw_dir, rel)
-    if not os.path.exists(target):
-        print(f"Cached Frameworks missing dependency: {rel} (from {dep})")
-        sys.exit(1)
-    changes.extend(["-change", dep, f"@executable_path/../Frameworks/{rel}"])
-
-if changes:
-    subprocess.check_call(["install_name_tool", *changes, main_bin])
-
-# Verify no Homebrew/local paths remain on main binary
-verify = subprocess.check_output(["otool", "-L", main_bin], text=True)
-for line in verify.splitlines()[1:]:
-    dep = line.strip().split(" (", 1)[0].strip()
-    if dep.startswith("/opt/homebrew/") or dep.startswith("/usr/local/"):
-        print(f"Unresolved dependency after rewrite: {dep}")
-        sys.exit(1)
-print(f"Fast-deployed {len(changes) // 3} dylib/framework links from cache.")
-PY
-  then
+  if python3 "$ROOT/scripts/macos_bundle.py" relink "$APP_DST" \
+    && python3 "$ROOT/scripts/macos_bundle.py" verify "$APP_DST"; then
     USED_DEPLOY_CACHE=1
   else
     echo "Cached macdeployqt bundle incomplete; falling back to full macdeployqt."
-    rm -rf "$APP_DST/Contents/Frameworks" "$APP_DST/Contents/PlugIns"
+    rm -rf "$APP_DST"
+    cp -R "$APP_SRC" "$APP_DST"
   fi
 fi
 
@@ -173,6 +142,9 @@ if ! codesign --verify --deep --strict "$APP_DST" >/dev/null 2>&1; then
   echo "Fast signature verification needed full deep sign; running codesign --deep..."
   codesign --force --deep --sign - "$APP_DST"
 fi
+
+# A link to a build-machine path works here and nowhere else, so never ship one
+python3 "$ROOT/scripts/macos_bundle.py" verify "$APP_DST"
 
 # 3. Create compressed DMG + SHA-256
 DMG_STAGE="$(mktemp -d)"
