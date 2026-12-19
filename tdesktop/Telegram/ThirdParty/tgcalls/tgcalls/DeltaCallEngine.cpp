@@ -292,9 +292,13 @@ struct DeltaCallEngine::Impl final
 				[this](const std::string &deviceId) {
 					return openCapturer(deviceId);
 				},
-				[](VideoCapturerInterface &capturer) {
-					capturer.setState(VideoState::Inactive);
+				[]([[maybe_unused]] VideoCapturerInterface &capturer) {
+#ifndef WEBRTC_MAC
+					// Here the output is added to the source, which lives on.
 					capturer.setUncroppedOutput(nullptr);
+#endif // !WEBRTC_MAC
+					// Destroying the capturer stops the camera. Pausing it first
+					// would race with the frames that are still coming.
 				});
 			camera->setEnabled(videoEnabled);
 		}

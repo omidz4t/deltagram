@@ -746,8 +746,6 @@ private:
 		if (weakGuard.expired() || !_active) {
 			return;
 		}
-		// The user may have turned video on or off since the call was started.
-		const auto withVideo = _active->withVideo;
 		const auto call = _active->call.get();
 		if (!call) {
 			finishSession(Calls::Call::State::Ended, true);
@@ -757,7 +755,8 @@ private:
 
 		tgcalls::DeltaCallEngineConfig cfg;
 		cfg.iceServers = servers;
-		cfg.startWithVideo = withVideo;
+		// The user may have turned video on or off since the call was started.
+		cfg.startWithVideo = _active->withVideo;
 		cfg.forceRelay = _active->forceRelay;
 		cfg.cameraDeviceId = Core::App().settings().cameraDeviceId().toStdString();
 		cfg.localVideoSink = call->videoOutgoing()->sink();
@@ -771,8 +770,8 @@ private:
 				});
 			});
 
-		cfg.onLocalSdpReady = [this, weakGuard, outgoing, withVideo](std::string sdp) {
-			crl::on_main([this, weakGuard, outgoing, withVideo, sdp = QString::fromStdString(sdp)] {
+		cfg.onLocalSdpReady = [this, weakGuard, outgoing](std::string sdp) {
+			crl::on_main([this, weakGuard, outgoing, sdp = QString::fromStdString(sdp)] {
 				if (weakGuard.expired() || !_active || !_active->rpc) {
 					return;
 				}
@@ -780,7 +779,11 @@ private:
 					CallOwnedDeltaRpc(
 						_active->rpc,
 						u"place_outgoing_call"_q,
-						QJsonArray{ _active->accountId, _active->chatId, sdp, withVideo },
+						QJsonArray{
+							_active->accountId,
+							_active->chatId,
+							sdp,
+							_active->withVideo },
 						[this, weakGuard](QJsonObject reply) {
 							if (weakGuard.expired() || !_active) {
 								return;
