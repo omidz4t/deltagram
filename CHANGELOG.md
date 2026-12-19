@@ -1,6 +1,12 @@
 # Changelog
 
-<!-- release-commit: 87398c721577bbcd8785bb7655d51eae4594a5c2 -->
+<!-- release-commit: b8801ee8b3f2882cb27095468480b6e653bceb66 -->
+
+## 0.14.2 (2026-12-19)
+
+### Bug Fixes
+- **calls**: open the camera only while video is on ([67c3390](https://github.com/omidz4t/deltagram/commit/67c33905dc7da8133a6f5e2240ed1d81c199bf20))
+- **calls**: stop the camera in one step and invite with the current choice ([b8801ee](https://github.com/omidz4t/deltagram/commit/b8801ee8b3f2882cb27095468480b6e653bceb66))
 
 ## 0.14.1 (2026-12-19)
 
