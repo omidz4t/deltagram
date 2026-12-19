@@ -1,3 +1,7 @@
+0.13.2 (19.12.26)
+
+- macos: strip local symbols from the packaged app
+
 0.13.1 (19.12.26)
 
 - macos: link every bundled library from inside the app

@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: eca76a754ac74a724115e4565b7517d650b24dfa -->
+<!-- release-commit: 5f361aa5d413b6ddd27182e730cf9694978afeea -->
+
+## 0.13.2 (2026-12-19)
+
+### Performance
+- **macos**: strip local symbols from the packaged app ([5f361aa](https://github.com/omidz4t/deltagram/commit/5f361aa5d413b6ddd27182e730cf9694978afeea))
 
 ## 0.13.1 (2026-12-19)
 
