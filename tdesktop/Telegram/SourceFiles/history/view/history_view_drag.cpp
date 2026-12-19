@@ -56,7 +56,7 @@ void FillDragMimeWithPhoto(not_null<QMimeData*> mime, PhotoDragData &&data) {
 		return;
 	}
 	mime->setImageData(std::move(data.image));
-	if (!data.bytes.isEmpty()) {
+	if (Data::IsJpegBytes(data.bytes)) {
 		mime->setData(u"image/jpeg"_q, std::move(data.bytes));
 		mime->setData(u"application/x-td-use-jpeg"_q, "1");
 	}

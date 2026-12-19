@@ -29,6 +29,10 @@ PhotoMedia::PhotoMedia(not_null<PhotoData*> owner)
 	}
 }
 
+bool IsJpegBytes(const QByteArray &bytes) {
+	return bytes.startsWith("\xFF\xD8\xFF");
+}
+
 // NB! Right now DocumentMedia can outlive Main::Session!
 // In DocumentData::collectLocalData a shared_ptr is sent on_main.
 // In case this is a problem the ~Gif code should be rewritten.
@@ -243,10 +247,10 @@ bool PhotoMedia::setToClipboard() {
 	}
 	auto mime = std::make_unique<QMimeData>();
 	mime->setImageData(std::move(fallback));
-	if (auto bytes = imageBytes(large); !bytes.isEmpty()) {
+	if (auto bytes = imageBytes(large); IsJpegBytes(bytes)) {
 		mime->setData(u"image/jpeg"_q, std::move(bytes));
+		mime->setData(u"application/x-td-use-jpeg"_q, "1");
 	}
-	mime->setData(u"application/x-td-use-jpeg"_q, "1");
 	QGuiApplication::clipboard()->setMimeData(mime.release());
 	return true;
 }

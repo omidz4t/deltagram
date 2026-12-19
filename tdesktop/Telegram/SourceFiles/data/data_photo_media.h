@@ -13,6 +13,8 @@ class FileLoader;
 
 namespace Data {
 
+[[nodiscard]] bool IsJpegBytes(const QByteArray &bytes);
+
 class PhotoMedia final {
 public:
 	explicit PhotoMedia(not_null<PhotoData*> owner);
