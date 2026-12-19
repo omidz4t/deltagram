@@ -1,5 +1,6 @@
 """A voice call must not open the camera. Compiles the engine's camera switch."""
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -83,6 +84,16 @@ class LazyCapturerTests(unittest.TestCase):
         self.assertEqual(engine.count('makeVideoCapturer('), 1)
         self.assertNotIn('VideoCaptureInterfaceObject', engine)
         self.assertNotIn('VideoCaptureInterface::Create', engine)
+        # The switch follows the user's choice, at the start and later.
+        self.assertEqual(re.findall(r'camera->setEnabled\((.*?)\)', engine),
+                         ['videoEnabled', 'enabled'])
+        self.assertIn(', videoEnabled(config.startWithVideo)', engine)
+
+    def test_calls_use_the_current_video_choice(self):
+        calls = (ROOT / 'tdesktop/Telegram/SourceFiles/delta/delta_calls.cpp').read_text()
+        self.assertIn('cfg.startWithVideo = _active->withVideo;', calls)
+        invitation = calls[calls.index('u"place_outgoing_call"_q'):]
+        self.assertIn('_active->withVideo }', invitation[:invitation.index('](')])
 
 
 if __name__ == '__main__':
