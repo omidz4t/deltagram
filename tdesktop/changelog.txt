@@ -1,3 +1,19 @@
+0.14.0 (19.12.26)
+
+- windows: check out the rust patches with lf endings
+- windows: build tdesktop_rust against the static c runtime
+- windows: link tdesktop_rust with the msvc linker
+- webxdc: stop the crash when opening a mini-app on macos
+- webview: keep malformed storage tokens away from webkit on macos
+- webview: open mini-apps in a real, offline window on macos
+- webxdc: close mini-apps safely and remove their data on macos
+- webxdc: ask before a mini-app sends a message
+- macos: give deltagram its own bundle identifier
+- webview: cut mini-apps off the network below webkit's rules
+- webxdc: keep mini-app data apart and delete only what is certain
+- macos: refuse to package the app under another identifier
+- webxdc: send only what the user was shown
+
 0.13.2 (19.12.26)
 
 - macos: strip local symbols from the packaged app
