@@ -81,6 +81,9 @@ with tempfile.TemporaryDirectory() as d:
     p.wait(timeout=5)
     print("Verified Windows Core RPC:", res["result"]["deltachat_core_version"])
 "@ "$CoreBin"
+if ($LASTEXITCODE -ne 0) {
+    throw "The bundled Core RPC server failed its smoke test"
+}
 
 # 2. Assemble portable Deltagram folder
 $BundleName = "Deltagram-$Version-windows-x64"
