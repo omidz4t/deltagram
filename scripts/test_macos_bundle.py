@@ -42,8 +42,12 @@ class MacosBundleTests(unittest.TestCase):
         self.commands = {}
         self.app = self.root / 'Deltagram.app'
         self.main = self.add('MacOS/Telegram')
+        self.write_info(macos_bundle.IDENTIFIER)
+
+    def write_info(self, identifier):
         with (self.app / 'Contents/Info.plist').open('wb') as plist:
-            plistlib.dump({'CFBundleExecutable': 'Telegram'}, plist)
+            plistlib.dump({'CFBundleExecutable': 'Telegram',
+                           'CFBundleIdentifier': identifier}, plist)
 
     def add(self, name):
         path = self.app / 'Contents' / name
@@ -124,6 +128,13 @@ class MacosBundleTests(unittest.TestCase):
             self.assertEqual(macos_bundle.verify(self.app), 1, 'an empty file is no plugin')
             self.add(macos_bundle.COCOA.removeprefix('Contents/'))
             self.assertEqual(macos_bundle.verify(self.app), 0)
+
+    def test_verify_rejects_the_upstream_identifier(self):
+        self.add(macos_bundle.COCOA.removeprefix('Contents/'))
+        with mock.patch.object(macos_bundle, 'load_commands', return_value=([], [])):
+            self.assertEqual(macos_bundle.verify(self.app), 0)
+            self.write_info('com.tdesktop.Telegram')
+            self.assertEqual(macos_bundle.verify(self.app), 1)
 
     def test_verify_rejects_empty_files_and_links_out_of_the_app(self):
         (self.add('Frameworks/libreal.dylib').parent / 'libempty.dylib').touch()
