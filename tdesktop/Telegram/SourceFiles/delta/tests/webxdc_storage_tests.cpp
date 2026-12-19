@@ -50,6 +50,8 @@ private slots:
 			list.append(bad);
 			QVERIFY(!WebxdcMissingMessages(Reply(list), asked));
 		}
+		QVERIFY(!WebxdcMissingMessages(Reply(QJsonArray{ 3, 3 }), asked));
+		QVERIFY(!WebxdcMissingMessages(Reply(QJsonArray{ 3, 4, 3 }), asked));
 		auto mixed = Reply(QJsonArray());
 		mixed.insert(QStringLiteral("error"), QJsonObject());
 		QVERIFY(!WebxdcMissingMessages(mixed, asked));
@@ -112,6 +114,47 @@ private slots:
 		QVERIFY(!ResolveWebxdcStorageId(folder));
 		QVERIFY(file.open(QIODevice::ReadOnly));
 		QCOMPARE(file.readAll(), QByteArray("broken"));
+	}
+
+	void storageIdHasOneExactForm() {
+		const auto root = QTemporaryDir();
+		const auto folder = makeFolder(
+			root.path(),
+			QStringLiteral("acc1-msg1"));
+		QVERIFY(ResolveWebxdcStorageId(folder).has_value());
+		auto file = QFile(WebxdcStorageIdPath(folder));
+		QVERIFY(file.open(QIODevice::ReadOnly));
+		const auto good = file.readAll();
+		file.close();
+		for (const auto &bad : {
+				good + "\n",
+				good + "x",
+				good + good,
+				good.toUpper(),
+				good.mid(1, good.size() - 2),
+				good.chopped(1),
+				QByteArray() }) {
+			QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+			QCOMPARE(file.write(bad), bad.size());
+			file.close();
+			QVERIFY(!ReadWebxdcStorageId(folder));
+		}
+	}
+
+	void replacedFolderIsKept() {
+		const auto root = QTemporaryDir();
+		const auto name = QStringLiteral("acc1-msg1");
+		const auto folder = makeFolder(root.path(), name);
+		const auto scheduled = ResolveWebxdcStorageId(folder);
+		QVERIFY(scheduled.has_value());
+		QVERIFY(OwnsWebxdcStorage(root.path(), name, *scheduled));
+		QVERIFY(QDir(folder).removeRecursively());
+		QVERIFY(!OwnsWebxdcStorage(root.path(), name, *scheduled));
+		makeFolder(root.path(), name);
+		QVERIFY(ResolveWebxdcStorageId(folder).has_value());
+		QVERIFY(!OwnsWebxdcStorage(root.path(), name, *scheduled));
+		QVERIFY(!RemoveWebxdcFolder(root.path(), name, *scheduled));
+		QVERIFY(QDir(folder).exists());
 	}
 
 	void removesOnlyTheMatchingFolder() {

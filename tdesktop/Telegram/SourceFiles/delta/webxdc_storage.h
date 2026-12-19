@@ -64,14 +64,13 @@ struct WebxdcStorageKey {
 	auto missing = requested;
 	for (const auto &value : result.toArray()) {
 		const auto id = WebxdcPositiveId(value);
-		if (!id
-			|| std::find(requested.begin(), requested.end(), *id)
-				== requested.end()) {
-			return std::nullopt;
+		const auto i = id
+			? std::find(missing.begin(), missing.end(), *id)
+			: missing.end();
+		if (i == missing.end()) {
+			return std::nullopt; // Unknown or repeated.
 		}
-		missing.erase(
-			std::remove(missing.begin(), missing.end(), *id),
-			missing.end());
+		missing.erase(i);
 	}
 	return missing;
 }
@@ -102,8 +101,10 @@ struct WebxdcStorageKey {
 		|| !file.open(QIODevice::ReadOnly)) {
 		return std::nullopt;
 	}
-	const auto uuid = QUuid::fromString(QString::fromLatin1(file.read(64)));
-	return (uuid.version() == QUuid::Random)
+	const auto text = file.read(64);
+	const auto uuid = QUuid::fromString(QString::fromLatin1(text));
+	return (uuid.version() == QUuid::Random
+		&& text == uuid.toString().toLatin1())
 		? std::optional<QByteArray>(uuid.toRfc4122())
 		: std::nullopt;
 }
@@ -126,15 +127,21 @@ struct WebxdcStorageKey {
 	return ReadWebxdcStorageId(folder);
 }
 
-// Deletes only the folder that still belongs to the removed storage.
+// The folder may be replaced between planning a deletion and doing it.
+[[nodiscard]] inline bool OwnsWebxdcStorage(
+		const QString &root,
+		const QString &name,
+		const QByteArray &storageId) {
+	return IsOwnWebxdcFolder(root, name)
+		&& ReadWebxdcStorageId(root + '/' + name) == storageId;
+}
+
 inline bool RemoveWebxdcFolder(
 		const QString &root,
 		const QString &name,
 		const QByteArray &storageId) {
-	const auto folder = root + '/' + name;
-	return IsOwnWebxdcFolder(root, name)
-		&& ReadWebxdcStorageId(folder) == storageId
-		&& QDir(folder).removeRecursively();
+	return OwnsWebxdcStorage(root, name, storageId)
+		&& QDir(root + '/' + name).removeRecursively();
 }
 
 } // namespace Delta
