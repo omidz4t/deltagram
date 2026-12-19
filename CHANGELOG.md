@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: d1aed13c2beb8523db79b11ba194692b9022646c -->
+<!-- release-commit: aae160222a6a0c5ce1ccfad3f1d9309b67fa5d46 -->
+
+## 0.13.0 (2026-12-19)
+
+### Features
+- **core**: add custom Core binary picker and fix macOS/Windows CI builds ([aae1602](https://github.com/omidz4t/deltagram/commit/aae160222a6a0c5ce1ccfad3f1d9309b67fa5d46))
 
 ## 0.12.1 (2026-12-19)
 

@@ -1,3 +1,7 @@
+0.13.0 (19.12.26)
+
+- core: add custom Core binary picker and fix macOS/Windows CI builds
+
 0.12.1 (19.12.26)
 
 - landing: ensure src/lib/assets exists before writing GitHub snapshots
