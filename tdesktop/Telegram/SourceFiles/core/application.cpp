@@ -268,7 +268,6 @@ void Application::closeAdditionalWindows() {
 	}
 	_iv->closeAll();
 	Iv::Editor::CloseAllWindows();
-	Delta::CloseAllWebxdc();
 }
 
 Application::~Application() {
@@ -294,6 +293,7 @@ Application::~Application() {
 	// For example Domain::removeRedundantAccounts() is called from
 	// Domain::finish() and there is a violation on Ensures(started()).
 	closeAdditionalWindows();
+	Delta::CloseAllWebxdc();
 
 	_private->proxyRotation = nullptr;
 	_domain->finish();
@@ -1496,6 +1496,7 @@ void Application::lockByPasscode() {
 	_passcodeLock = true;
 	// After the lock observers: closing windows may run queued callbacks.
 	closeAdditionalWindows();
+	Delta::CloseAllWebxdc();
 	enumerateWindows([&](not_null<Window::Controller*> w) {
 		w->setupPasscodeLock();
 	});
