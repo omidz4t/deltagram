@@ -1242,23 +1242,26 @@ int InsideWebviewCall = 0;
 void RemoveStorages() {
 #ifdef Q_OS_MAC
 	for (const auto &removal : base::take(StorageRemovals)) {
-		const auto root = removal.root;
-		const auto id = removal.storageId;
-		const auto name = WebxdcFolderName(removal.key);
-		const auto key = InstanceKey{
-			removal.key.accountId,
-			removal.key.msgId,
+		const auto allowed = [=] {
+			const auto key = InstanceKey{
+				removal.key.accountId,
+				removal.key.msgId,
+			};
+			return !OpenInstances.contains(key)
+				&& MayRemoveWebxdcStorage(removal);
 		};
-		if (OpenInstances.contains(key)
-			|| !OwnsWebxdcStorage(root, name, id)) {
-			continue;
-		}
 		// The folder is the only record of the data, so it has to go last.
-		Webview::RemoveStorageDataByToken(id.toStdString(), [=](bool removed) {
-			if (removed) {
-				RemoveWebxdcFolder(root, name, id);
-			}
-		});
+		Webview::RemoveStorageDataByToken(
+			removal.storageId.toStdString(),
+			allowed,
+			[=](bool removed) {
+				if (removed) {
+					RemoveWebxdcFolder(
+						removal.root,
+						WebxdcFolderName(removal.key),
+						removal.storageId);
+				}
+			});
 	}
 #endif // Q_OS_MAC
 }

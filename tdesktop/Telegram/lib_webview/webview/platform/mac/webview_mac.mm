@@ -1790,7 +1790,12 @@ API_AVAILABLE(macos(14.0))
 void RemoveStorage(
 		NSUUID *uuid,
 		int tries,
+		std::function<bool()> allowed,
 		std::function<void(bool)> done) {
+	if (!allowed()) {
+		done(false);
+		return;
+	}
 	@autoreleasepool {
 		// Removing a store that wasn't created in this process crashes.
 		WKWebViewConfiguration *configuration
@@ -1811,7 +1816,7 @@ void RemoveStorage(
 					DISPATCH_TIME_NOW,
 					kRemoveStorageRetryDelay * NSEC_PER_MSEC),
 				dispatch_get_main_queue(),
-				^{ RemoveStorage(uuid, tries - 1, done); });
+				^{ RemoveStorage(uuid, tries - 1, allowed, done); });
 		}];
 }
 
@@ -1868,10 +1873,15 @@ void ClearStorageDataByToken(const std::string &token) {
 
 void RemoveStorageDataByToken(
 		const std::string &token,
+		std::function<bool()> allowed,
 		std::function<void(bool)> done) {
 	if (@available(macOS 14, *)) {
 		if (NSUUID *uuid = UuidFromToken(token)) {
-			RemoveStorage(uuid, kRemoveStorageTries, std::move(done));
+			RemoveStorage(
+				uuid,
+				kRemoveStorageTries,
+				std::move(allowed),
+				std::move(done));
 			[uuid release];
 			return;
 		}
