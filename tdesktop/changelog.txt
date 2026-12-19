@@ -1,3 +1,8 @@
+0.14.1 (19.12.26)
+
+- webxdc: keep data when its folder or core's answer is unclear
+- webxdc: look up the sender with keys that core knows
+
 0.14.0 (19.12.26)
 
 - windows: check out the rust patches with lf endings

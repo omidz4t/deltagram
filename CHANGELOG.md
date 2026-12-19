@@ -1,6 +1,12 @@
 # Changelog
 
-<!-- release-commit: c8f85ffe9c6d3a99227be19b3e397446f3753e8d -->
+<!-- release-commit: 87398c721577bbcd8785bb7655d51eae4594a5c2 -->
+
+## 0.14.1 (2026-12-19)
+
+### Bug Fixes
+- **webxdc**: keep data when its folder or core's answer is unclear ([9ecc7b5](https://github.com/omidz4t/deltagram/commit/9ecc7b530612c29a6424f397bf14a45cdac10ad9))
+- **webxdc**: look up the sender with keys that core knows ([87398c7](https://github.com/omidz4t/deltagram/commit/87398c721577bbcd8785bb7655d51eae4594a5c2))
 
 ## 0.14.0 (2026-12-19)
 
