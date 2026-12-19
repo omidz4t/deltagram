@@ -440,6 +440,13 @@ jobs:
       - name: Package macOS DMG with bundled Core v2.69.0
         run: bash scripts/package-macos.sh data/tdesktop-macos
 
+      - name: Keep the preview DMG
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: preview-dmg
+          path: dist/Deltagram-*.dmg
+          retention-days: 3
+
       - name: Save macOS deploy cache
         if: steps.macos-deploy-cache.outputs.cache-primary-key != '' && steps.macos-deploy-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
