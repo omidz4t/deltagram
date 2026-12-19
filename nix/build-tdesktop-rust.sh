@@ -17,8 +17,23 @@ WORK_DIR="${TDESKTOP_RUST_DIR:-$DELTA_TEL_DATA/tdesktop-rust}"
 OUT_DIR="$WORK_DIR/out"
 STAMP_FILE="$OUT_DIR/.stamp"
 
+case "$(uname -s)" in
+  Darwin)
+    STATIC_LIB="libtdesktop_rust.a"
+    CDYLIB="libtdesktop_rust.dylib"
+    ;;
+  MINGW*|MSYS*|CYGWIN*)
+    STATIC_LIB="tdesktop_rust.lib"
+    CDYLIB="tdesktop_rust.dll"
+    ;;
+  *)
+    STATIC_LIB="libtdesktop_rust.a"
+    CDYLIB="libtdesktop_rust.so"
+    ;;
+esac
+
 if [[ -f "$STAMP_FILE" ]] && [[ "$(cat "$STAMP_FILE")" == "$STAMP_KEY" ]] \
-   && [[ -f "$OUT_DIR/lib/libtdesktop_rust.a" ]] \
+   && [[ -f "$OUT_DIR/lib/$STATIC_LIB" ]] \
    && [[ -f "$OUT_DIR/include/wallet_engine/wallet_engine.cpp" ]]; then
   echo "Using cached tdesktop_rust ($OUT_DIR)"
   exit 0
@@ -79,7 +94,8 @@ mkdir -p \
   "$OUT_DIR/include/wallet_engine"
 
 RUST_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-cp "$RUST_TARGET_DIR/release/libtdesktop_rust.a" "$OUT_DIR/lib/libtdesktop_rust.a"
+
+cp "$RUST_TARGET_DIR/release/$STATIC_LIB" "$OUT_DIR/lib/$STATIC_LIB"
 cp ../tlottie/include/tlottie.h "$OUT_DIR/include/tlottie/tlottie.h"
 cp ../tmath/include/tmath.h "$OUT_DIR/include/tmath/tmath.h"
 cp -a ../tmath/replay/* "$OUT_DIR/include/tmath/"
@@ -87,7 +103,10 @@ cp ../tmarkdown/include/tmarkdown.h "$OUT_DIR/include/tmarkdown/tmarkdown.h"
 
 cargo run --manifest-path ../wallet-engine/bindgen/cpp/bindgen/Cargo.toml --locked -- \
   --library --out-dir "$OUT_DIR/include/wallet_engine" \
-  "$RUST_TARGET_DIR/release/libtdesktop_rust.so"
+  "$RUST_TARGET_DIR/release/$CDYLIB"
+
+mkdir -p "$OUT_DIR/src/wallet_engine"
+cp "$OUT_DIR/include/wallet_engine/wallet_engine.cpp" "$OUT_DIR/src/wallet_engine/wallet_engine.cpp"
 
 printf '%s\n' "$STAMP_KEY" > "$STAMP_FILE"
 echo "Built tdesktop_rust into $OUT_DIR"

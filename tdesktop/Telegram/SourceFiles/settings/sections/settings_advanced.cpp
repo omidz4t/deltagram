@@ -20,6 +20,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "rpl/event_stream.h"
 
+#include <QtCore/QFileInfo>
+#include <QtCore/QTimer>
 #include <memory>
 
 extern bool DeltaTelGlProbeAllowsEnable();
@@ -1343,11 +1345,24 @@ void ShowCoreSwitcherBox(not_null<Window::SessionController*> controller) {
 			bool fetching = false;
 			QString fetchError;
 			bool downloading = false;
+			bool verifying = false;
 			bool awaitingActivate = false;
+			QString customBinaryPath;
+			QString customVerifiedPath;
+			QString customDetectedVersion;
+			QString customError;
+			bool indeterminate = false;
+			qreal indeterminatePhase = 0.0;
+			rpl::variable<QString> cancelBtnText = u"Cancel"_q;
 			rpl::event_stream<> uiChanged;
 		};
 		const auto state = box->lifetime().make_state<ModalState>();
 		state->selectedKind = active.kind;
+		if (active.kind == Delta::CoreKind::Custom) {
+			state->customBinaryPath = active.binaryPath;
+			state->customVerifiedPath = active.binaryPath;
+			state->customDetectedVersion = active.version;
+		}
 
 		const auto content = box->verticalLayout();
 		content->add(
@@ -1430,9 +1445,10 @@ void ShowCoreSwitcherBox(not_null<Window::SessionController*> controller) {
 
 		const auto chatmailCard = addCoreCard(Delta::CoreKind::Chatmail);
 		const auto madcoreCard = addCoreCard(Delta::CoreKind::Madcore);
+		const auto customCard = addCoreCard(Delta::CoreKind::Custom);
 
 		Ui::AddSkip(content, st::defaultVerticalListSkip * 2);
-		content->add(
+		const auto releasesTitle = content->add(
 			object_ptr<Ui::FlatLabel>(
 				content,
 				u"Version (from GitHub Releases)"_q,
@@ -1450,6 +1466,58 @@ void ShowCoreSwitcherBox(not_null<Window::SessionController*> controller) {
 			object_ptr<Ui::VerticalLayout>(content),
 			QMargins(st::boxRowPadding.left(), 0, st::boxRowPadding.right(), 0));
 
+		// Custom local binary picker section
+		const auto customWrap = content->add(
+			object_ptr<Ui::VerticalLayout>(content),
+			QMargins(st::boxRowPadding.left(), 0, st::boxRowPadding.right(), 0));
+		customWrap->add(
+			object_ptr<Ui::FlatLabel>(
+				customWrap,
+				u"Local Core Binary"_q,
+				st::defaultSubsectionTitle),
+			QMargins(0, 0, 0, 6));
+		const auto customPathLabel = customWrap->add(
+			object_ptr<Ui::FlatLabel>(
+				customWrap,
+				state->customBinaryPath.isEmpty()
+					? u"No binary selected yet. Choose an executable deltachat-rpc-server binary."_q
+					: state->customBinaryPath,
+				st::boxDividerLabel),
+			QMargins(0, 0, 0, 8));
+		const auto chooseBinaryBtn = customWrap->add(
+			object_ptr<Ui::RoundButton>(
+				customWrap,
+				rpl::single(u"Choose Binary…"_q),
+				st::defaultLightButton),
+			QMargins(0, 0, 0, 8));
+		const auto customStatusLabel = customWrap->add(
+			object_ptr<Ui::FlatLabel>(
+				customWrap,
+				QString(),
+				st::boxDividerLabel),
+			QMargins(0, 0, 0, 4));
+		customStatusLabel->hide();
+		customWrap->hide();
+
+		const auto refreshCustomUi = [=] {
+			customPathLabel->setText(state->customBinaryPath.isEmpty()
+				? u"No binary selected yet. Choose an executable deltachat-rpc-server binary."_q
+				: state->customBinaryPath);
+			if (!state->customError.isEmpty()) {
+				customStatusLabel->setText(state->customError);
+				customStatusLabel->show();
+			} else if (!state->customDetectedVersion.isEmpty()) {
+				customStatusLabel->setText(
+					u"Detected Core version: %1"_q.arg(state->customDetectedVersion));
+				customStatusLabel->show();
+			} else {
+				customStatusLabel->hide();
+			}
+			customWrap->resizeToWidth(box->width()
+				- st::boxRowPadding.left()
+				- st::boxRowPadding.right());
+		};
+
 		// Progress bar + status area
 		Ui::AddSkip(content, st::defaultVerticalListSkip);
 		const auto progressLabel = content->add(
@@ -1464,6 +1532,16 @@ void ShowCoreSwitcherBox(not_null<Window::SessionController*> controller) {
 		progressBar->hide();
 
 		const auto progressVal = box->lifetime().make_state<int>(0);
+		const auto animTimer = box->lifetime().make_state<QTimer>();
+		animTimer->setInterval(16);
+		QObject::connect(animTimer, &QTimer::timeout, progressBar, [=] {
+			state->indeterminatePhase += 0.025;
+			if (state->indeterminatePhase > 1.35) {
+				state->indeterminatePhase = -0.35;
+			}
+			progressBar->update();
+		});
+
 		progressBar->paintRequest() | rpl::on_next([=](QRect) {
 			QPainter p(progressBar);
 			auto hq = PainterHighQualityEnabler(p);
@@ -1471,6 +1549,16 @@ void ShowCoreSwitcherBox(not_null<Window::SessionController*> controller) {
 			p.setPen(Qt::NoPen);
 			p.setBrush(st::windowBgOver);
 			p.drawRoundedRect(r, 4, 4);
+			if (state->indeterminate) {
+				const auto segW = std::max(36, r.width() / 3);
+				const auto startX = int(std::round(state->indeterminatePhase * r.width()));
+				auto fill = QRect(startX, r.top(), segW, r.height()).intersected(r);
+				if (!fill.isEmpty()) {
+					p.setBrush(st::windowBgActive);
+					p.drawRoundedRect(fill, 4, 4);
+				}
+				return;
+			}
 			const auto pct = std::clamp(*progressVal, 0, 100);
 			if (pct > 0) {
 				auto fill = r;
@@ -1479,6 +1567,109 @@ void ShowCoreSwitcherBox(not_null<Window::SessionController*> controller) {
 				p.drawRoundedRect(fill, 4, 4);
 			}
 		}, progressBar->lifetime());
+
+		const auto weakBox = base::make_weak(box.get());
+		const auto weakController = base::make_weak(controller);
+
+		const auto syncBusyLock = [=] {
+			const auto busy = state->downloading || state->verifying;
+			if (weakBox) {
+				box->setCloseByOutsideClick(!busy);
+				box->setCloseByEscape(!busy);
+			}
+			state->cancelBtnText = busy ? u"Stop"_q : u"Cancel"_q;
+			if (state->indeterminate && busy) {
+				if (!animTimer->isActive()) {
+					animTimer->start();
+				}
+			} else {
+				animTimer->stop();
+			}
+		};
+
+		box->lifetime().add([=] {
+			Delta::CoreManager::Instance().cancelVerify();
+		});
+
+		const auto startCustomVerify = [=](const QString &path, bool activateAfter) {
+			state->customBinaryPath = path;
+			state->customVerifiedPath.clear();
+			state->customDetectedVersion.clear();
+			state->customError.clear();
+			state->verifying = true;
+			state->indeterminate = true;
+			state->indeterminatePhase = -0.35;
+			syncBusyLock();
+			refreshCustomUi();
+
+			progressLabel->setText(u"Verifying Core binary…"_q);
+			progressLabel->show();
+			progressBar->show();
+			progressBar->update();
+
+			Delta::CoreManager::Instance().verifyLocalBinaryAsync(
+				path,
+				[=](bool ok, QString detectedVer, QString verifyErr) {
+					if (!weakBox) {
+						return;
+					}
+					state->verifying = false;
+					state->indeterminate = false;
+					syncBusyLock();
+					progressBar->hide();
+					progressLabel->hide();
+
+					if (ok) {
+						const auto absPath = QFileInfo(path).absoluteFilePath();
+						const auto ver = detectedVer.isEmpty()
+							? QFileInfo(absPath).fileName()
+							: detectedVer;
+						state->customVerifiedPath = absPath;
+						state->customDetectedVersion = ver;
+						state->customError.clear();
+						refreshCustomUi();
+						if (activateAfter) {
+							QString actErr;
+							if (!Delta::CoreManager::Instance().activateAndRestart(
+									Delta::CoreKind::Custom,
+									ver,
+									absPath,
+									&actErr)
+								&& !actErr.isEmpty()
+								&& weakController) {
+								weakController->showToast(actErr);
+							}
+						}
+					} else {
+						state->customError = verifyErr;
+						refreshCustomUi();
+						if (activateAfter && weakController && !verifyErr.isEmpty()) {
+							weakController->showToast(verifyErr);
+						}
+					}
+				});
+		};
+
+		chooseBinaryBtn->setClickedCallback([=] {
+			if (state->downloading || state->verifying) {
+				return;
+			}
+#ifdef Q_OS_WIN
+			const auto filter = u"Core binary (*.exe);;All files (*)"_q;
+#else // Q_OS_WIN
+			const auto filter = u"All files (*)"_q;
+#endif // !Q_OS_WIN
+			FileDialog::GetOpenPath(
+				box.get(),
+				u"Choose deltachat-rpc-server binary"_q,
+				filter,
+				[=](const FileDialog::OpenResult &result) {
+					if (!weakBox || result.paths.isEmpty()) {
+						return;
+					}
+					startCustomVerify(result.paths.front(), false);
+				});
+		});
 
 		const auto rebuildVersionList = [=] {
 			while (versionsWrap->count() > 0) {
@@ -1532,11 +1723,22 @@ void ShowCoreSwitcherBox(not_null<Window::SessionController*> controller) {
 
 		const auto loadForKind = [=](Delta::CoreKind kind) {
 			state->selectedKind = kind;
+			state->uiChanged.fire({});
+			const auto isCustomMode = (kind == Delta::CoreKind::Custom);
+			releasesTitle->setVisible(!isCustomMode);
+			versionsWrap->setVisible(!isCustomMode);
+			customWrap->setVisible(isCustomMode);
+			if (isCustomMode) {
+				versionsStatus->hide();
+				state->fetching = false;
+				refreshCustomUi();
+				return;
+			}
+
 			state->releases.clear();
 			state->selectedReleaseIndex = -1;
 			state->fetching = true;
 			state->fetchError.clear();
-			state->uiChanged.fire({});
 			rebuildVersionList();
 
 			const auto weakBox = base::make_weak(box.get());
@@ -1555,18 +1757,20 @@ void ShowCoreSwitcherBox(not_null<Window::SessionController*> controller) {
 		};
 
 		chatmailCard->setClickedCallback([=] {
-			if (!state->downloading && state->selectedKind != Delta::CoreKind::Chatmail) {
+			if (!state->downloading && !state->verifying && state->selectedKind != Delta::CoreKind::Chatmail) {
 				loadForKind(Delta::CoreKind::Chatmail);
 			}
 		});
 		madcoreCard->setClickedCallback([=] {
-			if (!state->downloading && state->selectedKind != Delta::CoreKind::Madcore) {
+			if (!state->downloading && !state->verifying && state->selectedKind != Delta::CoreKind::Madcore) {
 				loadForKind(Delta::CoreKind::Madcore);
 			}
 		});
-
-		const auto weakController = base::make_weak(controller);
-		const auto weakBox = base::make_weak(box.get());
+		customCard->setClickedCallback([=] {
+			if (!state->downloading && !state->verifying && state->selectedKind != Delta::CoreKind::Custom) {
+				loadForKind(Delta::CoreKind::Custom);
+			}
+		});
 
 		const auto performActivate = [=](
 				Delta::CoreKind kind,
@@ -1608,6 +1812,8 @@ void ShowCoreSwitcherBox(not_null<Window::SessionController*> controller) {
 			}
 			using S = Delta::CoreDownloadState;
 			state->downloading = (s.state == S::Downloading || s.state == S::Verifying);
+			state->indeterminate = (s.state == S::Verifying);
+			syncBusyLock();
 			if (s.state == S::Downloading) {
 				*progressVal = s.percent;
 				progressBar->show();
@@ -1660,6 +1866,9 @@ void ShowCoreSwitcherBox(not_null<Window::SessionController*> controller) {
 
 		if (active.isCustom) {
 			box->addLeftButton(rpl::single(u"Use Built-in"_q), [=] {
+				if (state->downloading || state->verifying) {
+					return;
+				}
 				QString err;
 				if (!Delta::CoreManager::Instance().resetToBundledAndRestart(&err)
 					&& !err.isEmpty()
@@ -1669,8 +1878,26 @@ void ShowCoreSwitcherBox(not_null<Window::SessionController*> controller) {
 			});
 		}
 
-		box->addButton(rpl::single(u"Download & Switch"_q), [=] {
-			if (state->downloading) {
+		box->addButton(rpl::single(u"Switch & Restart"_q), [=] {
+			if (state->downloading || state->verifying) {
+				return;
+			}
+			if (state->selectedKind == Delta::CoreKind::Custom) {
+				if (state->customBinaryPath.isEmpty()) {
+					if (weakController) {
+						weakController->showToast(u"Please choose a Core binary first."_q);
+					}
+					return;
+				}
+				const auto absPath = QFileInfo(state->customBinaryPath).absoluteFilePath();
+				if (state->customVerifiedPath == absPath && !state->customDetectedVersion.isEmpty()) {
+					performActivate(
+						Delta::CoreKind::Custom,
+						state->customDetectedVersion,
+						absPath);
+					return;
+				}
+				startCustomVerify(absPath, true);
 				return;
 			}
 			if (state->selectedReleaseIndex < 0
@@ -1684,9 +1911,25 @@ void ShowCoreSwitcherBox(not_null<Window::SessionController*> controller) {
 			state->awaitingActivate = true;
 			Delta::CoreManager::Instance().downloadAndPrepare(rel);
 		});
-		box->addButton(tr::lng_cancel(), [=] {
+		box->addButton(state->cancelBtnText.value(), [=] {
+			if (state->verifying) {
+				Delta::CoreManager::Instance().cancelVerify();
+				state->verifying = false;
+				state->indeterminate = false;
+				syncBusyLock();
+				progressBar->hide();
+				progressLabel->hide();
+				state->customError = u"Verification stopped."_q;
+				refreshCustomUi();
+				return;
+			}
 			if (state->downloading) {
+				state->awaitingActivate = false;
 				Delta::CoreManager::Instance().cancelDownload();
+				state->downloading = false;
+				state->indeterminate = false;
+				syncBusyLock();
+				return;
 			}
 			box->closeBox();
 		});
@@ -1717,7 +1960,8 @@ void BuildDeltaCoreSection(SectionBuilder &builder) {
 		const auto currentIcon = raw->lifetime().make_state<QImage>(
 			Delta::CoreIconImage(currentInfo->kind, 32));
 		const auto updateRowHeight = [=] {
-			const auto h = (currentInfo->kind == Delta::CoreKind::Madcore) ? 74 : 58;
+			const auto h = (currentInfo->kind == Delta::CoreKind::Madcore
+				|| currentInfo->kind == Delta::CoreKind::Custom) ? 74 : 58;
 			raw->resize(raw->width(), h);
 		};
 		updateRowHeight();
@@ -1773,6 +2017,16 @@ void BuildDeltaCoreSection(SectionBuilder &builder) {
 					QRect(textLeft, 48, textW, 18),
 					Qt::AlignVCenter | Qt::AlignLeft,
 					u"Not security tested"_q);
+			} else if (currentInfo->kind == Delta::CoreKind::Custom
+				&& !currentInfo->binaryPath.isEmpty()) {
+				p.setPen(st::windowSubTextFg);
+				p.drawText(
+					QRect(textLeft, 48, textW, 18),
+					Qt::AlignVCenter | Qt::AlignLeft,
+					p.fontMetrics().elidedText(
+						currentInfo->binaryPath,
+						Qt::ElideMiddle,
+						textW));
 			}
 		}, raw->lifetime());
 
@@ -1784,8 +2038,8 @@ void BuildDeltaCoreSection(SectionBuilder &builder) {
 	}, [] {
 		return SearchEntry{
 			.id = u"advanced/core_switch"_q,
-			.title = u"Core engine (Chatmail / Madcore)"_q,
-			.keywords = { u"core"_q, u"chatmail"_q, u"madcore"_q, u"switch"_q },
+			.title = u"Core engine (Chatmail / Madcore / Custom Binary)"_q,
+			.keywords = { u"core"_q, u"chatmail"_q, u"madcore"_q, u"custom"_q, u"binary"_q, u"switch"_q },
 		};
 	});
 

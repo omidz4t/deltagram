@@ -20,6 +20,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <QtCore/QSaveFile>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTemporaryDir>
+#include <QtCore/QTimer>
 #include <QtCore/QUrl>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
@@ -38,13 +39,23 @@ namespace {
 constexpr auto kBundledCoreVersion = "v2.69.0";
 
 [[nodiscard]] QString CoreKindKey(CoreKind kind) {
-	return (kind == CoreKind::Madcore) ? u"madcore"_q : u"chatmail"_q;
+	switch (kind) {
+	case CoreKind::Madcore: return u"madcore"_q;
+	case CoreKind::Custom: return u"custom"_q;
+	case CoreKind::Chatmail: break;
+	}
+	return u"chatmail"_q;
 }
 
 [[nodiscard]] CoreKind ParseCoreKind(const QString &key) {
-	return (key.trimmed().toLower() == u"madcore"_q)
-		? CoreKind::Madcore
-		: CoreKind::Chatmail;
+	const auto k = key.trimmed().toLower();
+	if (k == u"madcore"_q) {
+		return CoreKind::Madcore;
+	}
+	if (k == u"custom"_q) {
+		return CoreKind::Custom;
+	}
+	return CoreKind::Chatmail;
 }
 
 [[nodiscard]] QString ReleasesApiUrl(CoreKind kind) {
@@ -152,66 +163,178 @@ constexpr auto kBundledCoreVersion = "v2.69.0";
 	return QString();
 }
 
-[[nodiscard]] bool SmokeTestCoreBinary(
-		const QString &binaryPath,
-		QString *detectedVersion,
-		QString *errorOut) {
-	QTemporaryDir tmp;
-	if (!tmp.isValid()) {
-		if (errorOut) *errorOut = u"Could not create temp directory for core check."_q;
-		return false;
+struct AsyncVerifyJob {
+	std::unique_ptr<QTemporaryDir> tmpDir;
+	QProcess *proc = nullptr;
+	QTimer *timeoutTimer = nullptr;
+	QByteArray stdoutBuf;
+	QByteArray stderrBuf;
+	bool finished = false;
+	Fn<void(bool ok, QString detectedVersion, QString error)> done;
+
+	void stopAndCleanup() {
+		finished = true;
+		done = nullptr;
+		if (timeoutTimer) {
+			timeoutTimer->stop();
+			timeoutTimer->deleteLater();
+			timeoutTimer = nullptr;
+		}
+		if (proc) {
+			proc->disconnect();
+			if (proc->state() != QProcess::NotRunning) {
+				proc->terminate();
+				auto *killProc = proc;
+				auto tmpKeep = std::move(tmpDir);
+				QObject::connect(
+					killProc,
+					qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+					killProc,
+					[killProc, tmpKeep = std::shared_ptr<QTemporaryDir>(std::move(tmpKeep))]() mutable {
+						killProc->deleteLater();
+						tmpKeep.reset();
+					});
+				QTimer::singleShot(1200, killProc, [killProc] {
+					if (killProc->state() != QProcess::NotRunning) {
+						killProc->kill();
+					}
+				});
+			} else {
+				proc->deleteLater();
+			}
+			proc = nullptr;
+		}
+		tmpDir.reset();
 	}
-	QProcess proc;
+
+	~AsyncVerifyJob() {
+		stopAndCleanup();
+	}
+};
+
+[[nodiscard]] std::unique_ptr<AsyncVerifyJob> StartAsyncSmokeTest(
+		const QString &binaryPath,
+		Fn<void(bool ok, QString detectedVersion, QString error)> done) {
+	auto job = std::make_unique<AsyncVerifyJob>();
+	job->done = std::move(done);
+	job->tmpDir = std::make_unique<QTemporaryDir>();
+	if (!job->tmpDir->isValid()) {
+		if (auto cb = std::move(job->done)) {
+			cb(false, QString(), u"Could not create temp directory for core check."_q);
+		}
+		return nullptr;
+	}
+
+	auto *raw = job.get();
+	auto *proc = new QProcess();
+	raw->proc = proc;
 	QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
 	env.remove(u"LD_LIBRARY_PATH"_q);
-	env.insert(u"DC_ACCOUNTS_PATH"_q, tmp.path());
-	proc.setProcessEnvironment(env);
-	proc.setProcessChannelMode(QProcess::SeparateChannels);
-	proc.start(binaryPath, {});
-	if (!proc.waitForStarted(4000)) {
-		if (errorOut) {
-			*errorOut = u"Downloaded core binary failed to start: "_q
-				+ proc.errorString();
+	env.insert(u"DC_ACCOUNTS_PATH"_q, raw->tmpDir->path());
+	proc->setProcessEnvironment(env);
+	proc->setProcessChannelMode(QProcess::SeparateChannels);
+
+	const auto finish = [raw](bool ok, QString ver, QString err) {
+		if (raw->finished) {
+			return;
 		}
-		return false;
-	}
-	const auto req = QByteArray(
-		"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"get_system_info\",\"params\":[]}\n");
-	proc.write(req);
-	proc.waitForBytesWritten(2000);
-	QByteArray buf;
-	bool ok = false;
-	for (auto i = 0; i < 40 && !ok; ++i) {
-		if (proc.waitForReadyRead(150)) {
-			buf.append(proc.readAllStandardOutput());
-			const auto nl = buf.indexOf('\n');
-			if (nl >= 0) {
-				const auto line = buf.left(nl);
-				const auto doc = QJsonDocument::fromJson(line);
-				const auto res = doc.object().value(u"result"_q).toObject();
-				if (!res.isEmpty()) {
-					if (detectedVersion) {
-						*detectedVersion = res.value(u"deltachat_core_version"_q).toString();
-					}
-					ok = true;
-				}
+		auto cb = std::move(raw->done);
+		raw->stopAndCleanup();
+		if (cb) {
+			cb(ok, std::move(ver), std::move(err));
+		}
+	};
+
+	auto *timer = new QTimer();
+	timer->setSingleShot(true);
+	raw->timeoutTimer = timer;
+	QObject::connect(timer, &QTimer::timeout, [raw, finish] {
+		const auto err = QString::fromUtf8(raw->stderrBuf).trimmed();
+		finish(
+			false,
+			QString(),
+			err.isEmpty()
+				? u"Core binary timed out waiting for JSON-RPC response."_q
+				: (u"Core verification timed out: "_q + err.left(180)));
+	});
+
+	QObject::connect(proc, &QProcess::started, [proc] {
+		const auto req = QByteArray(
+			"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"get_system_info\",\"params\":[]}\n");
+		proc->write(req);
+	});
+
+	QObject::connect(proc, &QProcess::readyReadStandardError, [raw, proc] {
+		if (!raw->finished) {
+			raw->stderrBuf.append(proc->readAllStandardError());
+		}
+	});
+
+	QObject::connect(proc, &QProcess::readyReadStandardOutput, [raw, proc, finish] {
+		if (raw->finished) {
+			return;
+		}
+		raw->stdoutBuf.append(proc->readAllStandardOutput());
+		while (true) {
+			const auto nl = raw->stdoutBuf.indexOf('\n');
+			if (nl < 0) {
+				break;
 			}
-		} else if (proc.state() == QProcess::NotRunning) {
-			break;
+			const auto line = raw->stdoutBuf.left(nl).trimmed();
+			raw->stdoutBuf.remove(0, nl + 1);
+			if (line.isEmpty()) {
+				continue;
+			}
+			const auto doc = QJsonDocument::fromJson(line);
+			if (!doc.isObject()) {
+				continue;
+			}
+			const auto obj = doc.object();
+			const auto isJsonRpc = (obj.value(u"jsonrpc"_q).toString() == u"2.0"_q);
+			if (isJsonRpc && (obj.contains(u"result"_q) || obj.contains(u"error"_q))) {
+				QString detectedVersion;
+				if (obj.value(u"result"_q).isObject()) {
+					detectedVersion = obj.value(u"result"_q)
+						.toObject()
+						.value(u"deltachat_core_version"_q)
+						.toString();
+				}
+				finish(true, detectedVersion, QString());
+				return;
+			}
 		}
-	}
-	proc.terminate();
-	if (!proc.waitForFinished(1500)) {
-		proc.kill();
-		proc.waitForFinished(1000);
-	}
-	if (!ok && errorOut) {
-		const auto err = QString::fromUtf8(proc.readAllStandardError()).trimmed();
-		*errorOut = err.isEmpty()
-			? u"Downloaded core binary did not respond to JSON-RPC."_q
-			: (u"Core verification failed: "_q + err.left(180));
-	}
-	return ok;
+	});
+
+	QObject::connect(
+		proc,
+		&QProcess::errorOccurred,
+		[raw, proc, finish](QProcess::ProcessError) {
+			if (!raw->finished) {
+				finish(
+					false,
+					QString(),
+					u"Core binary failed to start: "_q + proc->errorString());
+			}
+		});
+
+	QObject::connect(
+		proc,
+		qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+		[raw, finish](int, QProcess::ExitStatus) {
+			if (!raw->finished) {
+				const auto err = QString::fromUtf8(raw->stderrBuf).trimmed();
+				finish(
+					false,
+					QString(),
+					err.isEmpty()
+						? u"Core binary exited before responding to JSON-RPC."_q
+						: (u"Core verification failed: "_q + err.left(180)));
+			}
+		});
+
+	timer->start(6000);
+	proc->start(binaryPath, {});
+	return job;
 }
 
 void RelaunchCurrentApp() {
@@ -236,26 +359,61 @@ void RelaunchCurrentApp() {
 } // namespace
 
 QString CoreDisplayName(CoreKind kind) {
-	return (kind == CoreKind::Madcore)
-		? u"Madcore"_q
-		: u"Chatmail Core"_q;
+	switch (kind) {
+	case CoreKind::Madcore: return u"Madcore"_q;
+	case CoreKind::Custom: return u"Custom Binary"_q;
+	case CoreKind::Chatmail: break;
+	}
+	return u"Chatmail Core"_q;
 }
 
 QString CoreSubtitle(CoreKind kind) {
-	return (kind == CoreKind::Madcore)
-		? u"Performance-focused fork (not security tested)"_q
-		: u"Official upstream Delta Chat core"_q;
+	switch (kind) {
+	case CoreKind::Madcore: return u"Performance-focused fork (not security tested)"_q;
+	case CoreKind::Custom: return u"Use your own local deltachat-rpc-server binary"_q;
+	case CoreKind::Chatmail: break;
+	}
+	return u"Official upstream Delta Chat core"_q;
 }
 
 QString CoreIconResource(CoreKind kind) {
-	return (kind == CoreKind::Madcore)
-		? u":/gui/art/core_madcore.png"_q
-		: u":/gui/art/core_chatmail.png"_q;
+	switch (kind) {
+	case CoreKind::Madcore: return u":/gui/art/core_madcore.png"_q;
+	case CoreKind::Custom: return QString();
+	case CoreKind::Chatmail: break;
+	}
+	return u":/gui/art/core_chatmail.png"_q;
 }
 
 QImage CoreIconImage(CoreKind kind, int logicalSize) {
 	const auto ratio = style::DevicePixelRatio();
 	const auto px = std::max(1, logicalSize * ratio);
+	if (kind == CoreKind::Custom) {
+		auto out = QImage(px, px, QImage::Format_ARGB32_Premultiplied);
+		out.fill(Qt::transparent);
+		{
+			QPainter p(&out);
+			p.setRenderHint(QPainter::Antialiasing, true);
+			QLinearGradient grad(0, 0, 0, px);
+			grad.setColorAt(0.0, QColor(0x37, 0xae, 0xe2));
+			grad.setColorAt(1.0, QColor(0x1e, 0x88, 0xc8));
+			QPainterPath clip;
+			clip.addRoundedRect(QRectF(0, 0, px, px), px * 0.22, px * 0.22);
+			p.fillPath(clip, grad);
+
+			QPen pen(Qt::white, std::max(1.5, px * 0.085), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+			p.setPen(pen);
+			// Terminal prompt ">_"
+			QPainterPath chevron;
+			chevron.moveTo(px * 0.25, px * 0.34);
+			chevron.lineTo(px * 0.46, px * 0.50);
+			chevron.lineTo(px * 0.25, px * 0.66);
+			p.drawPath(chevron);
+			p.drawLine(QPointF(px * 0.52, px * 0.66), QPointF(px * 0.75, px * 0.66));
+		}
+		out.setDevicePixelRatio(ratio);
+		return out;
+	}
 	QImage src(CoreIconResource(kind));
 	if (src.isNull()) {
 		return QImage();
@@ -298,6 +456,8 @@ struct CoreManager::Impl {
 	rpl::variable<CoreDownloadStatus> dlStatus;
 
 	QNetworkReply *activeReply = nullptr;
+	std::unique_ptr<AsyncVerifyJob> verifyJob;
+	std::unique_ptr<AsyncVerifyJob> downloadVerifyJob;
 	std::unique_ptr<QFile> partFile;
 	std::unique_ptr<QCryptographicHash> hasher;
 	QString expectedSha256;
@@ -311,6 +471,14 @@ struct CoreManager::Impl {
 
 	~Impl() {
 		abortDownload();
+		cancelVerify();
+	}
+
+	void cancelVerify() {
+		if (verifyJob) {
+			verifyJob->stopAndCleanup();
+			verifyJob.reset();
+		}
 	}
 
 	void loadConfig() {
@@ -362,6 +530,10 @@ struct CoreManager::Impl {
 	}
 
 	void abortDownload() {
+		if (downloadVerifyJob) {
+			downloadVerifyJob->stopAndCleanup();
+			downloadVerifyJob.reset();
+		}
 		if (activeReply) {
 			activeReply->disconnect();
 			activeReply->abort();
@@ -423,21 +595,43 @@ struct CoreManager::Impl {
 #ifndef Q_OS_WIN
 				::chmod(QFile::encodeName(pendingFinalPath).constData(), 0755);
 #endif // !Q_OS_WIN
-				QString verErr;
-				if (SmokeTestCoreBinary(pendingFinalPath, nullptr, &verErr)) {
-					CoreDownloadStatus ready;
-					ready.state = CoreDownloadState::Ready;
-					ready.kind = pendingRelease.kind;
-					ready.version = pendingRelease.tag;
-					ready.readyBinaryPath = pendingFinalPath;
-					ready.percent = 100;
-					dlStatus = ready;
-					return;
-				}
+				auto verifying = dlStatus.current();
+				verifying.state = CoreDownloadState::Verifying;
+				verifying.kind = pendingRelease.kind;
+				verifying.version = pendingRelease.tag;
+				verifying.percent = 100;
+				dlStatus = verifying;
+
+				const auto finalPath = pendingFinalPath;
+				const auto relKind = pendingRelease.kind;
+				const auto relTag = pendingRelease.tag;
+				downloadVerifyJob = StartAsyncSmokeTest(
+					finalPath,
+					[this, finalPath, relKind, relTag](bool ok, QString, QString) {
+						downloadVerifyJob.reset();
+						if (ok) {
+							CoreDownloadStatus ready;
+							ready.state = CoreDownloadState::Ready;
+							ready.kind = relKind;
+							ready.version = relTag;
+							ready.readyBinaryPath = finalPath;
+							ready.percent = 100;
+							dlStatus = ready;
+						} else {
+							QFile::remove(finalPath);
+							startFreshDownload();
+						}
+					});
+				return;
 			}
 			QFile::remove(pendingFinalPath);
 		}
 
+		startFreshDownload();
+	}
+
+	void startFreshDownload() {
+		const QUrl url(pendingRelease.downloadUrl);
 		QFile::remove(pendingPartPath);
 		partFile = std::make_unique<QFile>(pendingPartPath);
 		if (!partFile->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
@@ -547,20 +741,26 @@ struct CoreManager::Impl {
 			verifying.percent = 100;
 			dlStatus = verifying;
 
-			QString smokeErr;
-			if (!SmokeTestCoreBinary(pendingFinalPath, nullptr, &smokeErr)) {
-				QFile::remove(pendingFinalPath);
-				setDownloadFailed(smokeErr);
-				return;
-			}
-
-			CoreDownloadStatus ready;
-			ready.state = CoreDownloadState::Ready;
-			ready.kind = pendingRelease.kind;
-			ready.version = pendingRelease.tag;
-			ready.readyBinaryPath = pendingFinalPath;
-			ready.percent = 100;
-			dlStatus = ready;
+			const auto finalPath = pendingFinalPath;
+			const auto relKind = pendingRelease.kind;
+			const auto relTag = pendingRelease.tag;
+			downloadVerifyJob = StartAsyncSmokeTest(
+				finalPath,
+				[this, finalPath, relKind, relTag](bool ok, QString, QString smokeErr) {
+					downloadVerifyJob.reset();
+					if (!ok) {
+						QFile::remove(finalPath);
+						setDownloadFailed(smokeErr);
+						return;
+					}
+					CoreDownloadStatus ready;
+					ready.state = CoreDownloadState::Ready;
+					ready.kind = relKind;
+					ready.version = relTag;
+					ready.readyBinaryPath = finalPath;
+					ready.percent = 100;
+					dlStatus = ready;
+				});
 		});
 	}
 };
@@ -601,7 +801,7 @@ void CoreManager::recordRunningCoreVersion(const QString &version) {
 		return;
 	}
 	auto cur = _impl->active.current();
-	if (!cur.isCustom && cur.version != version) {
+	if ((!cur.isCustom || cur.kind == CoreKind::Custom) && cur.version != version) {
 		cur.version = version;
 		_impl->active = cur;
 	}
@@ -740,6 +940,45 @@ CoreDownloadStatus CoreManager::downloadStatus() const {
 
 rpl::producer<CoreDownloadStatus> CoreManager::downloadStatusValue() const {
 	return _impl->dlStatus.value();
+}
+
+void CoreManager::verifyLocalBinaryAsync(
+		const QString &binaryPath,
+		Fn<void(bool ok, QString detectedVersion, QString error)> done) {
+	_impl->cancelVerify();
+	const auto trimmed = binaryPath.trimmed();
+	if (trimmed.isEmpty()) {
+		if (done) done(false, QString(), u"Please choose a Core binary file first."_q);
+		return;
+	}
+	const QFileInfo fi(trimmed);
+	if (!fi.exists() || !fi.isFile()) {
+		if (done) done(false, QString(), u"Selected path is not an existing file."_q);
+		return;
+	}
+#ifndef Q_OS_WIN
+	if (!fi.isExecutable()) {
+		if (done) {
+			done(
+				false,
+				QString(),
+				u"Selected file is not executable. Run chmod +x on it first."_q);
+		}
+		return;
+	}
+#endif // !Q_OS_WIN
+	_impl->verifyJob = StartAsyncSmokeTest(
+		fi.absoluteFilePath(),
+		[this, done = std::move(done)](bool ok, QString ver, QString err) mutable {
+			_impl->verifyJob.reset();
+			if (done) {
+				done(ok, std::move(ver), std::move(err));
+			}
+		});
+}
+
+void CoreManager::cancelVerify() {
+	_impl->cancelVerify();
 }
 
 bool CoreManager::activateAndRestart(

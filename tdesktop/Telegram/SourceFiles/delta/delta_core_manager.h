@@ -17,6 +17,7 @@ namespace Delta {
 enum class CoreKind {
 	Chatmail,
 	Madcore,
+	Custom,
 };
 
 struct CoreRelease {
@@ -83,6 +84,10 @@ public:
 	[[nodiscard]] CoreDownloadStatus downloadStatus() const;
 	[[nodiscard]] rpl::producer<CoreDownloadStatus> downloadStatusValue() const;
 
+	void verifyLocalBinaryAsync(
+		const QString &binaryPath,
+		Fn<void(bool ok, QString detectedVersion, QString error)> done);
+	void cancelVerify();
 	[[nodiscard]] bool activateAndRestart(
 		CoreKind kind,
 		const QString &version,

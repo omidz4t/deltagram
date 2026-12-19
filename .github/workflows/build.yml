@@ -352,38 +352,25 @@ jobs:
           path: ${{ env.LIBS_ROOT }}/local
           key: ${{ steps.macos-libs-cache.outputs.cache-primary-key }}
 
-      - name: Restore macOS tlottie cache
-        id: macos-tlottie-cache
+      - name: Restore macOS tdesktop_rust cache
+        id: macos-tdesktop-rust-cache
         uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
         with:
-          path: ${{ env.LIBS_ROOT }}/local/tlottie
-          key: macos-tlottie-v1-${{ runner.arch }}-${{ env.TLOTTIE_REV }}
+          path: ${{ env.LIBS_ROOT }}/local/tdesktop_rust
+          key: macos-tdesktop-rust-v2-${{ runner.arch }}-${{ hashFiles('nix/build-tdesktop-rust.sh', 'tdesktop/Telegram/ThirdParty/patches/tdesktop_rust/Cargo.lock') }}
 
-      - name: Build tlottie (on cache miss)
-        if: steps.macos-tlottie-cache.outputs.cache-hit != 'true'
+      - name: Build tdesktop_rust (on cache miss)
+        if: steps.macos-tdesktop-rust-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          cd "$LIBS_ROOT"
-          git clone https://github.com/dkaraush/tlottie.git
-          cd tlottie
-          git checkout "$TLOTTIE_REV"
-          LOCK_FLAG=()
-          if [[ -f Cargo.lock ]]; then
-            LOCK_FLAG=(--locked)
-          fi
-          cargo rustc --lib --release "${LOCK_FLAG[@]}" \
-            --features c-api --crate-type staticlib \
-            --target aarch64-apple-darwin
-          mkdir -p "$LIBS_ROOT/local/tlottie/lib" "$LIBS_ROOT/local/tlottie/include/tlottie"
-          cp target/aarch64-apple-darwin/release/libtlottie.a "$LIBS_ROOT/local/tlottie/lib/libtlottie.a"
-          cp include/tlottie.h "$LIBS_ROOT/local/tlottie/include/tlottie/tlottie.h"
+          TDESKTOP_RUST_DIR="$LIBS_ROOT/local/tdesktop_rust" bash nix/build-tdesktop-rust.sh
 
-      - name: Save macOS tlottie cache
-        if: steps.macos-tlottie-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+      - name: Save macOS tdesktop_rust cache
+        if: steps.macos-tdesktop-rust-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
         with:
-          path: ${{ env.LIBS_ROOT }}/local/tlottie
-          key: ${{ steps.macos-tlottie-cache.outputs.cache-primary-key }}
+          path: ${{ env.LIBS_ROOT }}/local/tdesktop_rust
+          key: ${{ steps.macos-tdesktop-rust-cache.outputs.cache-primary-key }}
 
       - name: Restore macOS ccache and prebuilt Core cache
         id: macos-ccache
@@ -406,7 +393,8 @@ jobs:
           set -euo pipefail
           brew install autoconf automake libtool
           JOBS=$(sysctl -n hw.logicalcpu)
-          export CMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH$(find "$LIBS_ROOT/local" -mindepth 1 -maxdepth 1 -type d -exec printf ':%s' {} +)"
+          RUST_OUT="$LIBS_ROOT/local/tdesktop_rust/out"
+          export CMAKE_PREFIX_PATH="$RUST_OUT:$CMAKE_PREFIX_PATH$(find "$LIBS_ROOT/local" -mindepth 1 -maxdepth 1 -type d -exec printf ':%s' {} +)"
           API_ARGS=(-DTDESKTOP_API_TEST=ON)
           if [[ "${{ needs.release.outputs.released }}" == "true" && -n "${TDESKTOP_API_ID:-}" && -n "${TDESKTOP_API_HASH:-}" ]]; then
             API_ARGS=(-DTDESKTOP_API_ID="$TDESKTOP_API_ID" -DTDESKTOP_API_HASH="$TDESKTOP_API_HASH")
@@ -420,6 +408,12 @@ jobs:
             -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_FLAGS="-Xclang -fno-pch-timestamp" \
             -DCMAKE_OBJCXX_FLAGS="-Xclang -fno-pch-timestamp" \
+            -DCMAKE_INCLUDE_PATH="$RUST_OUT/include" \
+            -DDESKTOP_APP_TDESKTOP_RUST_LIBRARY="$RUST_OUT/lib/libtdesktop_rust.a" \
+            -DDESKTOP_APP_TLOTTIE_INCLUDE_DIR="$RUST_OUT/include/tlottie" \
+            -DDESKTOP_APP_TMARKDOWN_INCLUDE_DIR="$RUST_OUT/include/tmarkdown" \
+            -DDESKTOP_APP_TMATH_INCLUDE_DIR="$RUST_OUT/include/tmath" \
+            -DDESKTOP_APP_WALLET_ENGINE_INCLUDE_DIR="$RUST_OUT/include/wallet_engine" \
             -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON \
             -DDESKTOP_APP_DISABLE_CRASH_REPORTS=ON \
             "${API_ARGS[@]}"
@@ -594,6 +588,28 @@ jobs:
             ${{ env.LibrariesPath }}\[qQ]t[_-]*
             ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
           key: ${{ steps.win-qt6.outputs.cache-primary-key }}
+
+      - name: Restore Windows tdesktop_rust cache
+        id: win-tdesktop-rust-cache
+        uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: ${{ env.LibrariesPath }}\tdesktop_rust\out
+          key: win64-tdesktop-rust-v2-${{ hashFiles('nix/build-tdesktop-rust.sh', 'tdesktop/Telegram/ThirdParty/patches/tdesktop_rust/Cargo.lock') }}
+
+      - name: Build Windows tdesktop_rust (on cache miss)
+        if: steps.win-tdesktop-rust-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          LIBS_POSIX="$(cygpath -u "$LibrariesPath")"
+          TDESKTOP_RUST_DIR="$LIBS_POSIX/tdesktop_rust" bash nix/build-tdesktop-rust.sh
+
+      - name: Save Windows tdesktop_rust cache
+        if: steps.win-tdesktop-rust-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
+        with:
+          path: ${{ env.LibrariesPath }}\tdesktop_rust\out
+          key: ${{ steps.win-tdesktop-rust-cache.outputs.cache-primary-key }}
 
       - name: Restore Windows ccache and prebuilt Core cache
         id: win-ccache
