@@ -34,7 +34,10 @@ inline void LoadWebxdcSnapshot(
 		}
 		call(QStringLiteral("get_contact"), { account, 1 }, [=](
 				QJsonObject reply) {
-			const auto sender = ParseWebxdcContact(reply, 1);
+			const auto own = WebxdcCoreObject(reply);
+			const auto sender = own
+				? ParseWebxdcContact(*own, 1)
+				: std::nullopt;
 			if (!valid() || !sender) {
 				done(std::nullopt);
 				return;
@@ -48,18 +51,25 @@ inline void LoadWebxdcSnapshot(
 					return;
 				}
 				snapshot->chat = *chat;
-				if (chat->self || chat->type != QStringLiteral("Single")) {
+				auto ids = QJsonArray();
+				for (const auto id : WebxdcPeopleToShow(*chat)) {
+					ids.append(id);
+				}
+				if (ids.isEmpty()) {
 					done(*snapshot);
 					return;
 				}
-				const auto contactId = chat->contactIds.front();
-				call(QStringLiteral("get_contact"), { account, contactId }, [=](
+				const auto params = QJsonArray{ account, ids };
+				call(QStringLiteral("get_contacts_by_ids"), params, [=](
 						QJsonObject reply) {
-					snapshot->contact = ParseWebxdcContact(reply, contactId);
-					if (!valid() || !snapshot->contact) {
+					const auto people = ParseWebxdcPeople(
+						reply,
+						snapshot->chat);
+					if (!valid() || !people) {
 						done(std::nullopt);
 						return;
 					}
+					snapshot->people = *people;
 					done(*snapshot);
 				});
 			};

@@ -6,6 +6,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "delta/core_accounts_path.h"
 #include "delta/delta_bridge.h"
 #include "delta/delta_rpc.h"
+#include "delta/webxdc_send_decision.h"
 #include "delta/webxdc_send_flow.h"
 #include "delta/webxdc_storage.h"
 
@@ -48,7 +49,6 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 namespace Delta {
 namespace {
 
-constexpr auto kMaxSendQuestions = 5;
 constexpr auto kMaxCallIdSize = 64;
 
 struct SendRequest {
@@ -133,6 +133,7 @@ void FillSendBox(
 	addText(snapshot.chat.encrypted
 		? u"This chat is end-to-end encrypted."_q
 		: u"This chat is not encrypted."_q);
+	addText(u"It is sent from one of the addresses of your profile."_q);
 	if (request.hasFile) {
 		const auto extension = WebxdcFileExtension(request.fileName);
 		addText(u"File: \"%1\""_q.arg(request.fileName));
@@ -275,7 +276,12 @@ void FillSendBox(
     const id = page + "-" + nextCallId++;
     pendingCalls.set(id, { resolve, reject });
     try {
-      window.external.invoke(JSON.stringify({ type, id, ...(payload || {}) }));
+      const message = JSON.stringify({ type, id, ...(payload || {}) });
+      const limit = __MAX_MESSAGE_SIZE__ - location.href.length - 1;
+      if (message.length * 3 > limit && new Blob([message]).size > limit) {
+        throw new Error("The message is too large.");
+      }
+      window.external.invoke(message);
     } catch (err) {
       pendingCalls.delete(id);
       reject(err);
@@ -354,6 +360,9 @@ void FillSendBox(
   const readFilePayload = async (file) => {
     if (!file || !file.name) {
       throw new Error("sendToChat file must have a name");
+    }
+    if (String(file.name).length > __MAX_FILE_NAME__) {
+      throw new Error("sendToChat file name is too long");
     }
     const maxSize = __MAX_FILE_SIZE__;
     const tooLarge = () => new Error("sendToChat file is too large");
@@ -490,6 +499,8 @@ void FillSendBox(
 	js.replace(u"__SELF_ADDR_B64__"_q, addrB64);
 	js.replace(u"__SELF_NAME_B64__"_q, nameB64);
 	js.replace(u"__TITLE_B64__"_q, titleB64);
+	js.replace(u"__MAX_MESSAGE_SIZE__"_q, QString::number(kWebxdcMaxMessage));
+	js.replace(u"__MAX_FILE_NAME__"_q, QString::number(kWebxdcMaxFileName));
 	js.replace(u"__MAX_FILE_SIZE__"_q, QString::number(kWebxdcMaxFileSize));
 	js.replace(u"__MAX_TEXT_SIZE__"_q, QString::number(kWebxdcMaxSendText));
 	js.replace(u"__SEND_INTERVAL__"_q, QString::number(std::max(sendUpdateInterval, 1000)));
@@ -499,9 +510,7 @@ void FillSendBox(
 	return js.toUtf8();
 }
 
-// Only one question in the whole application, so they can't be stacked.
-int SendQuestionId = 0;
-int SendQuestionAutoIncrement = 0;
+WebxdcQuestionSlot SendQuestionSlot;
 
 class WebxdcInstance final : public base::has_weak_ptr {
 public:
@@ -625,9 +634,17 @@ public:
 			}
 			return false;
 		});
-		_window->setMessageHandler([weak](const QJsonDocument &doc) {
-			if (const auto strong = weak.get()) {
-				strong->handleJsMessage(doc.object());
+		_window->setMessageHandler([weak](Webview::Message message) {
+			const auto strong = weak.get();
+			if (!strong || message.text.size() > size_t(kWebxdcMaxMessage)) {
+				return;
+			}
+			const auto document = QJsonDocument::fromJson(
+				QByteArray::fromRawData(
+					message.text.data(),
+					message.text.size()));
+			if (document.isObject()) {
+				strong->handleJsMessage(document.object());
 			}
 		});
 		_window->setDataRequestHandler([weak](Webview::DataRequest request) {
@@ -653,7 +670,7 @@ public:
 	void navigateHref(const QString &href) {
 		if (!_window || !_window->valid()) {
 			return;
-		} else if (_sendQuestionId && _sendAsked) {
+		} else if (_send.asked()) {
 			// Navigating would show the window over the question.
 			focus();
 			return;
@@ -690,7 +707,7 @@ public:
 
 	// The window that a mini-app was opened from may be closed already.
 	void setController(not_null<Window::SessionController*> controller) {
-		if (!_controller || !_sendQuestionId) {
+		if (!_controller || !_send.id()) {
 			_controller = controller;
 		}
 	}
@@ -844,27 +861,23 @@ private:
 	}
 
 	void requestSend(const QString &callId, const QJsonObject &msg) {
-		if (SendQuestionId) {
-			resolveJs(callId, false, u"Another message is waiting."_q);
+		using Start = WebxdcSendDecision::Start;
+		const auto started = _send.start(callId);
+		if (started != Start::Started) {
+			resolveJs(callId, false, (started == Start::Busy)
+				? u"Another message is waiting."_q
+				: u"Too many messages. Close this app and open it again."_q);
 			return;
 		}
+		const auto id = _send.id();
 		const auto request = std::make_shared<SendRequest>();
 		const auto error = ParseSendRequest(msg, *request);
 		if (!error.isEmpty()) {
-			resolveJs(callId, false, error);
-			return;
-		} else if (_sendQuestions >= kMaxSendQuestions) {
-			resolveJs(
-				callId,
-				false,
-				u"Too many messages. Close this app and open it again."_q);
+			if (const auto outcome = _send.fail(id)) {
+				settleSend(*outcome, error);
+			}
 			return;
 		}
-		const auto id = ++SendQuestionAutoIncrement;
-		SendQuestionId = _sendQuestionId = id;
-		_sendCallId = callId;
-		_sendAsked = false;
-
 		const auto weak = base::make_weak(this);
 		const auto allowed = Fn<WebxdcInstance*()>([
 			=,
@@ -881,14 +894,15 @@ private:
 		});
 		const auto fail = [=](const QString &error) {
 			const auto strong = weak.get();
-			if (strong && strong->_sendQuestionId == id) {
-				strong->finishSendQuestion();
-				strong->resolveJs(callId, false, error);
+			if (!strong) {
+				return;
+			} else if (const auto outcome = strong->_send.fail(id)) {
+				strong->settleSend(*outcome, error);
 			}
 		};
 		const auto waiting = [=] {
 			const auto strong = allowed();
-			return (strong && strong->_sendQuestionId == id)
+			return (strong && strong->_send.active(id))
 				? strong
 				: nullptr;
 		};
@@ -932,21 +946,24 @@ private:
 			const WebxdcSnapshot &snapshot,
 			const SendRequest &request,
 			Fn<WebxdcInstance*()> allowed) {
-		const auto id = _sendQuestionId;
+		const auto id = _send.id();
+		if (!_send.ask(id)) {
+			return;
+		}
 		const auto weak = base::make_weak(this);
 		const auto controller = _controller;
 		const auto closed = [=](bool agreed) {
 			const auto strong = weak.get();
-			if (!strong || strong->_sendQuestionId != id) {
+			const auto outcome = strong
+				? strong->_send.decide(id, agreed)
+				: std::nullopt;
+			if (!outcome) {
 				return;
 			}
-			const auto callId = strong->_sendCallId;
-			strong->finishSendQuestion();
+			strong->_sendBox = nullptr;
 			strong->showAgain();
-
-			// The same answer for both decisions, as the webxdc spec asks.
-			strong->resolveJs(callId, true, QJsonValue::Null);
-			if (agreed) {
+			strong->settleSend(*outcome);
+			if (outcome->send) {
 				strong->sendAgreed(snapshot, request, allowed, [=](
 						const QString &error) {
 					if (const auto strong = controller.get()) {
@@ -957,8 +974,6 @@ private:
 		};
 
 		// The question is in the main window, so nothing may cover it.
-		_sendAsked = true;
-		++_sendQuestions;
 		hide();
 		controller->window().activate();
 		_sendBox = controller->show(Box(
@@ -1010,28 +1025,24 @@ private:
 		});
 	}
 
-	void finishSendQuestion() {
-		if (_sendQuestionId && SendQuestionId == _sendQuestionId) {
-			SendQuestionId = 0;
-		}
-		_sendQuestionId = 0;
-		_sendBox = nullptr;
+	// Once asked, the mini-app always hears the same, see the webxdc spec.
+	void settleSend(
+			const WebxdcSendDecision::Outcome &outcome,
+			const QString &error = QString()) {
+		resolveJs(
+			outcome.callId,
+			outcome.resolved,
+			outcome.resolved ? QJsonValue() : QJsonValue(error));
 	}
 
 	void cancelSendQuestion(bool returnToApp) {
-		if (!_sendQuestionId) {
-			return;
-		}
-		const auto box = _sendBox;
-		finishSendQuestion();
-		if (returnToApp) {
-			// Once asked, only the user may know how it ended.
-			if (_sendAsked) {
+		const auto outcome = _send.cancel();
+		const auto box = base::take(_sendBox);
+		if (outcome && returnToApp) {
+			if (outcome->asked) {
 				showAgain();
-				resolveJs(_sendCallId, true, QJsonValue::Null);
-			} else {
-				resolveJs(_sendCallId, false, u"The page has changed."_q);
 			}
+			settleSend(*outcome, u"The page has changed."_q);
 		}
 		if (box) {
 			box->closeBox();
@@ -1195,10 +1206,7 @@ private:
 	QString _title;
 	QString _appName;
 	base::weak_qptr<Ui::BoxContent> _sendBox;
-	int _sendQuestionId = 0;
-	QString _sendCallId;
-	bool _sendAsked = false;
-	int _sendQuestions = 0;
+	WebxdcSendDecision _send{ SendQuestionSlot };
 	int _pageIndex = 0;
 	QByteArray _webxdcJs;
 	bool _realtimeJoined = false;

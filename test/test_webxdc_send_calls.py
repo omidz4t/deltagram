@@ -65,6 +65,15 @@ class WebxdcSendCalls(unittest.TestCase):
         self.assertIsInstance(full["isEncrypted"], bool)
         self.assertIsNone(full["mailingListAddress"])
         self.assertTrue(full["name"])
+        people = [x for x in contacts if x != 1][:3]
+        if people:
+            found = self.core("get_contacts_by_ids", people)
+            self.assertEqual(set(found), {str(x) for x in people})
+            for contact in people:
+                self.assertEqual(found[str(contact)]["id"], contact)
+                self.assertTrue(found[str(contact)]["displayName"])
+                self.assertTrue(found[str(contact)]["address"])
+                self.assertIs(found[str(contact)]["isBlocked"], False)
 
         path = self.folder / "upload.txt"
         path.write_text("")
@@ -87,21 +96,31 @@ class WebxdcSendCalls(unittest.TestCase):
         self.rpc.call("add_pseudo_transport", [other, "bob@example.org"])
         card = self.rpc.call("make_vcard", [other, [1]])
         bob, = self.setup("import_vcard_contents", card)
-        self.assertEqual(
-            self.core("get_contact", bob)["address"], "bob@example.org")
+        self.assertIs(self.core("get_contact", 1)["isBlocked"], False)
 
         def direct(contact):
             return self.setup("create_chat_by_contact_id", contact)
 
         self.check_chat(direct(1), "Single", [1], is_self=True)
         self.check_chat(direct(bob), "Single", [bob])
-        self.check_chat(self.setup("create_group_chat", "Family", False), "Group", [1])
+        group = self.setup("create_group_chat", "Family", False)
+        self.setup("add_contact_to_chat", group, bob)
+        self.check_chat(group, "Group", [bob, 1])
         self.check_chat(self.setup("create_broadcast", "News"), "OutBroadcast", [])
 
         in_code = set(re.findall(
             r'call\(\s*QStringLiteral\("(\w+)"\)', FLOW.read_text()))
         self.assertTrue(in_code)
         self.assertEqual(in_code, self.used)
+
+    def test_blocked_contact_still_looks_writable(self):
+        contact = self.setup("create_contact", "eve@example.org", "Eve")
+        chat = self.setup("create_chat_by_contact_id", contact)
+        self.setup("block_contact", contact)
+        self.assertIs(
+            self.setup("get_full_chat_by_id", chat)["canSend"], True)
+        found = self.setup("get_contacts_by_ids", [contact])
+        self.assertIs(found[str(contact)]["isBlocked"], True)
 
     def test_failed_send_may_leave_a_message(self):
         contact = self.setup("create_contact", "eve@example.org", "Eve")

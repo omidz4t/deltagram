@@ -1,3 +1,4 @@
+#include "../webxdc_send_decision.h"
 #include "../webxdc_send_flow.h"
 
 #include <QtCore/QDir>
@@ -49,12 +50,37 @@ namespace {
 [[nodiscard]] QJsonObject Contact(
 		int id,
 		const char *name,
-		const char *address) {
-	return Reply(QJsonObject{
+		const char *address,
+		bool blocked = false) {
+	const auto own = (id == 1);
+	const auto text = QString::fromLatin1(name);
+	return QJsonObject{
 		{ QStringLiteral("id"), id },
-		{ QStringLiteral("displayName"), QStringLiteral("Me") },
-		{ QStringLiteral("authName"), QString::fromLatin1(name) },
+		{ QStringLiteral("displayName"), own ? Text("Me") : text },
+		{ QStringLiteral("authName"), own ? text : Text("Other") },
 		{ QStringLiteral("address"), QString::fromLatin1(address) },
+		{ QStringLiteral("isBlocked"), blocked },
+	};
+}
+
+[[nodiscard]] QJsonObject Own(const char *name, const char *address) {
+	return Reply(Contact(1, name, address));
+}
+
+[[nodiscard]] QJsonObject People(const std::vector<QJsonObject> &list) {
+	auto result = QJsonObject();
+	for (const auto &contact : list) {
+		result.insert(
+			QString::number(contact.value(QStringLiteral("id")).toInt()),
+			contact);
+	}
+	return Reply(result);
+}
+
+[[nodiscard]] QJsonObject Family() {
+	return People({
+		Contact(10, "Bob", "bob@a.org"),
+		Contact(11, "Eve", "eve@a.org"),
 	});
 }
 
@@ -170,7 +196,9 @@ private slots:
 				"a.pdf\xE3\x85\xA4.exe",
 				"a\xE2\x80\x8D.exe",
 				"report.p\xEF\xB8\x8F" "df",
-				"\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x92\xBB.png" }) {
+				"\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x92\xBB.png",
+				"\xF0\x9F\x92\xBB\xCC\x81.png",
+				"a \xCC\x81.png" }) {
 			QVERIFY(!WebxdcFileName(Text(name)));
 		}
 		QVERIFY(!WebxdcFileName(QString(201, 'a')));
@@ -205,6 +233,11 @@ private slots:
 		QCOMPARE(
 			WebxdcVisibleText(Text("1\xEF\xB8\x8F" "2"), true),
 			Text("1<U+FE0F>2"));
+		QCOMPARE(
+			WebxdcVisibleText(
+				Text("\xE2\x9D\xA4\xEF\xB8\x8F\xCC\x81"),
+				true),
+			Text("\xE2\x9D\xA4\xEF\xB8\x8F<U+0301>"));
 	}
 
 	void ordinaryTextIsUnchanged() {
@@ -214,6 +247,9 @@ private slots:
 				"\xE2\x9D\xA4\xEF\xB8\x8F",
 				"\xE2\x80\xBC\xEF\xB8\x8F",
 				"1\xEF\xB8\x8F\xE2\x83\xA3",
+				"\xE0\xA4\xB9\xE0\xA4\xBF\xE0\xA4\xA8\xE0\xA5\x8D"
+				"\xE0\xA4\xA6\xE0\xA5\x80",
+				"\xE0\xA4\xB9\xE0\xA4\xBE\xE0\xA4\x82",
 				"\xD9\x85\xDB\x8C\xE2\x80\x8C\xD8\xAE" }) {
 			QCOMPARE(WebxdcVisibleText(Text(text), true), Text(text));
 		}
@@ -290,54 +326,88 @@ private slots:
 	}
 
 	void contactsNeedAnAddress() {
-		const auto bob = ParseWebxdcContact(
-			Contact(10, " Bob ", "bob@example.org"),
-			10);
+		const auto good = Contact(10, " Bob ", "bob@example.org");
+		const auto bob = ParseWebxdcContact(good, 10);
 		QVERIFY(bob.has_value());
 		QCOMPARE(bob->name, Text("Bob"));
 		QCOMPARE(bob->address, Text("bob@example.org"));
-		QVERIFY(!ParseWebxdcContact(Contact(10, "Bob", "b@c.d"), 11));
+		QVERIFY(!ParseWebxdcContact(good, 11));
 		QVERIFY(!ParseWebxdcContact(Contact(10, "Bob", ""), 10));
 		QVERIFY(!ParseWebxdcContact(QJsonObject(), 10));
-		QVERIFY(ParseWebxdcContact(Contact(1, "", "b@c.d"), 1).has_value());
+		auto unclear = good;
+		unclear.remove(QStringLiteral("isBlocked"));
+		QVERIFY(!ParseWebxdcContact(unclear, 10));
+		const auto own = ParseWebxdcContact(Contact(1, "Ann", "b@c.d"), 1);
+		QVERIFY(own.has_value());
+		QCOMPARE(own->name, Text("Ann"));
+	}
+
+	void blockedContactIsRefused() {
+		const auto direct = *ParseWebxdcDestination(DirectChat(10), 12);
+		const auto group = *ParseWebxdcDestination(Reply(Chat()), 12);
+		QVERIFY(ParseWebxdcPeople(People({
+			Contact(10, "Bob", "bob@a.org"),
+		}), direct).has_value());
+		const auto blocked = Contact(10, "Bob", "bob@a.org", true);
+		QVERIFY(!ParseWebxdcPeople(People({ blocked }), direct));
+		QVERIFY(ParseWebxdcPeople(People({
+			blocked,
+			Contact(11, "Eve", "eve@a.org"),
+		}), group).has_value());
+		QVERIFY(!ParseWebxdcPeople(People({ blocked }), group));
+		QVERIFY(!ParseWebxdcPeople(QJsonObject(), direct));
 	}
 
 	void questionTellsChatsApart() {
-		const auto sender = WebxdcContact{ Text("Ann"), Text("ann@a.org") };
-		const auto text = [&](
+		const auto text = [](
 				const QJsonObject &reply,
-				std::optional<WebxdcContact> contact) {
-			return WebxdcDestinationText({
-				.chat = *ParseWebxdcDestination(reply, 12),
-				.contact = contact,
-				.sender = sender,
-			});
+				const QJsonObject &people) {
+			const auto chat = ParseWebxdcDestination(reply, 12);
+			const auto list = chat
+				? ParseWebxdcPeople(people, *chat)
+				: std::nullopt;
+			return list
+				? WebxdcDestinationText({ .chat = *chat, .people = *list })
+				: QString();
 		};
 		QCOMPARE(
-			text(Reply(Chat()), {}),
-			Text("the group \"Family\" (members: 3)"));
-		QVERIFY(text(DirectChat(10), WebxdcContact{ {}, Text("bob@a.org") })
-			!= text(DirectChat(11), WebxdcContact{ {}, Text("bob@b.org") }));
+			text(Reply(Chat()), Family()),
+			Text("the group \"Family\" (members: \"Bob\", \"Eve\", you)"));
 		QCOMPARE(
-			WebxdcSenderText(sender),
-			Text("your profile \"Ann\" (ann@a.org)"));
+			text(
+				ChatWith("contactIds", QJsonArray{ 1, 10, 11, 12, 13, 14 }),
+				People({
+					Contact(10, "Bob", "bob@a.org"),
+					Contact(11, "Eve\" x", "eve@a.org"),
+					Contact(12, "", "dan@a.org"),
+				})),
+			Text("the group \"Family\" (members: "
+				"\"Bob\", \"Eve' x\", \"dan@a.org\", you, 2 more)"));
 		QCOMPARE(
-			WebxdcSenderText({ QString(), Text("ann@a.org") }),
-			Text("your profile ann@a.org"));
-		const auto longest = QString(310, 'a') + Text("@evil.org");
-		QVERIFY(WebxdcSenderText({ QString(), longest }).endsWith(
-			Text("@evil.org")));
+			text(
+				DirectChat(10),
+				People({ Contact(10, "Bob", "bob@a.org") })),
+			Text("your direct chat with \"Family\" (bob@a.org)"));
+	}
+
+	void senderPromisesNoAddress() {
+		const auto address = QString(310, 'a') + Text("@evil.org");
+		QCOMPARE(
+			WebxdcSenderText({ .id = 1, .name = Text("Ann"),
+				.address = address }),
+			Text("your profile \"Ann\""));
+		QVERIFY(WebxdcSenderText({ .id = 1, .name = QString(),
+			.address = address }).contains(address));
 	}
 
 	void requestsAreExact() {
 		auto core = FakeCore{ .replies = {
 			AppMessage(),
-			Contact(1, "Ann", "ann@a.org"),
-			DirectChat(10),
-			Contact(10, "Bob", "bob@a.org"),
+			Own("Ann", "ann@a.org"),
+			Reply(Chat()),
+			Family(),
 		} };
-		const auto shown = Load(core);
-		QVERIFY(shown.has_value());
+		QVERIFY(Load(core).has_value());
 		QCOMPARE(int(core.requests.size()), 4);
 		QCOMPARE(core.requests[0].first, Text("get_message"));
 		QCOMPARE(core.requests[0].second, (QJsonArray{ 3, 20 }));
@@ -345,15 +415,18 @@ private slots:
 		QCOMPARE(core.requests[1].second, (QJsonArray{ 3, 1 }));
 		QCOMPARE(core.requests[2].first, Text("get_full_chat_by_id"));
 		QCOMPARE(core.requests[2].second, (QJsonArray{ 3, 12 }));
-		QCOMPARE(core.requests[3].first, Text("get_contact"));
-		QCOMPARE(core.requests[3].second, (QJsonArray{ 3, 10 }));
+		QCOMPARE(core.requests[3].first, Text("get_contacts_by_ids"));
+		QCOMPARE(
+			core.requests[3].second,
+			(QJsonArray{ 3, QJsonArray{ 10, 11 } }));
 	}
 
 	void sendsOnceWhenNothingChanged() {
 		const auto load = std::vector<QJsonObject>{
 			AppMessage(),
-			Contact(1, "Ann", "ann@a.org"),
+			Own("Ann", "ann@a.org"),
 			Reply(Chat()),
+			Family(),
 		};
 		auto first = FakeCore{ .replies = load };
 		const auto shown = Load(first);
@@ -389,13 +462,17 @@ private slots:
 				&& !changed.count("send_msg");
 		};
 		QVERIFY(refuse(0, QJsonObject()));
-		QVERIFY(refuse(1, Contact(1, "Eve", "ann@a.org")));
-		QVERIFY(refuse(1, Contact(1, "Ann", "eve@a.org")));
+		QVERIFY(refuse(1, Own("Eve", "ann@a.org")));
+		QVERIFY(refuse(1, Own("Ann", "eve@a.org")));
 		QVERIFY(refuse(2, ChatWith("contactIds", QJsonArray{ 1, 10 })));
-		QVERIFY(refuse(3, ChatWith("contactIds", QJsonArray{ 1, 10 })));
-		QVERIFY(refuse(3, ChatWith("canSend", false)));
+		QVERIFY(refuse(3, People({
+			Contact(10, "Bob", "bob@a.org"),
+			Contact(11, "Mallory", "eve@a.org"),
+		})));
+		QVERIFY(refuse(4, ChatWith("contactIds", QJsonArray{ 1, 10 })));
+		QVERIFY(refuse(4, ChatWith("canSend", false)));
 
-		for (auto allowed = 0; allowed != 4; ++allowed) {
+		for (auto allowed = 0; allowed != 5; ++allowed) {
 			auto cancelled = FakeCore{ .replies = good };
 			auto left = allowed;
 			const auto result = Send(cancelled, *shown, [&] {
@@ -403,6 +480,107 @@ private slots:
 			});
 			QCOMPARE(result, WebxdcSendResult::NotSent);
 			QCOMPARE(cancelled.count("send_msg"), 0);
+		}
+	}
+
+	void contactBlockedMeanwhileStopsTheSend() {
+		const auto bob = Contact(10, "Bob", "bob@a.org");
+		const auto load = std::vector<QJsonObject>{
+			AppMessage(),
+			Own("Ann", "ann@a.org"),
+			DirectChat(10),
+			People({ bob }),
+		};
+		auto first = FakeCore{ .replies = load };
+		const auto shown = Load(first);
+		QVERIFY(shown.has_value());
+		auto replies = load;
+		replies[3] = People({ Contact(10, "Bob", "bob@a.org", true) });
+		replies.push_back(DirectChat(10));
+		replies.push_back(Reply(44));
+		auto core = FakeCore{ .replies = replies };
+		QCOMPARE(Send(core, *shown), WebxdcSendResult::NotSent);
+		QCOMPARE(core.count("send_msg"), 0);
+	}
+
+	void onlyAYesSends() {
+		using Start = WebxdcSendDecision::Start;
+		auto slot = WebxdcQuestionSlot();
+		auto decision = WebxdcSendDecision(slot);
+		QVERIFY(!decision.decide(0, true));
+		QVERIFY(!decision.ask(0));
+		QCOMPARE(decision.start(Text("a")), Start::Started);
+		const auto first = decision.id();
+		QVERIFY(!decision.decide(first, true));
+		QVERIFY(!decision.decide(first + 1, true));
+		QVERIFY(decision.ask(first));
+		QVERIFY(!decision.ask(first));
+		QVERIFY(!decision.fail(first));
+		QVERIFY(!decision.decide(first + 1, true));
+		const auto yes = decision.decide(first, true);
+		QVERIFY(yes && yes->send && yes->resolved);
+		QCOMPARE(yes->callId, Text("a"));
+		QVERIFY(!decision.decide(first, true));
+
+		QCOMPARE(decision.start(Text("b")), Start::Started);
+		const auto second = decision.id();
+		QVERIFY(!decision.decide(first, true));
+		QVERIFY(decision.ask(second));
+		const auto no = decision.decide(second, false);
+		QVERIFY(no && !no->send && no->resolved);
+
+		QCOMPARE(decision.start(Text("c")), Start::Started);
+		const auto third = decision.id();
+		QVERIFY(decision.ask(third));
+		const auto gone = decision.cancel();
+		QVERIFY(gone && !gone->send && gone->resolved && gone->asked);
+		QVERIFY(!decision.decide(third, true));
+		QVERIFY(!decision.cancel());
+
+		QCOMPARE(decision.start(Text("d")), Start::Started);
+		const auto early = decision.fail(decision.id());
+		QVERIFY(early && !early->send && !early->resolved);
+		QCOMPARE(decision.start(Text("e")), Start::Started);
+		const auto left = decision.cancel();
+		QVERIFY(left && !left->send && !left->resolved && !left->asked);
+	}
+
+	void oneQuestionInAllApps() {
+		using Start = WebxdcSendDecision::Start;
+		auto slot = WebxdcQuestionSlot();
+		auto first = WebxdcSendDecision(slot);
+		QCOMPARE(first.start(Text("a")), Start::Started);
+		{
+			auto second = WebxdcSendDecision(slot);
+			QCOMPARE(second.start(Text("b")), Start::Busy);
+		}
+		QCOMPARE(first.start(Text("c")), Start::Busy);
+		QVERIFY(first.cancel().has_value());
+		{
+			auto second = WebxdcSendDecision(slot);
+			QCOMPARE(second.start(Text("b")), Start::Started);
+			QCOMPARE(first.start(Text("c")), Start::Busy);
+		}
+		QCOMPARE(first.start(Text("c")), Start::Started);
+	}
+
+	void limitDoesNotDependOnTheAnswer() {
+		using Start = WebxdcSendDecision::Start;
+		for (auto way = 0; way != 3; ++way) {
+			auto slot = WebxdcQuestionSlot();
+			auto decision = WebxdcSendDecision(slot);
+			for (auto i = 0; i != kWebxdcMaxQuestions; ++i) {
+				QCOMPARE(decision.start(Text("a")), Start::Started);
+				const auto id = decision.id();
+				QVERIFY(decision.ask(id));
+				const auto outcome = (way == 2)
+					? decision.cancel()
+					: decision.decide(id, way == 1);
+				QVERIFY(outcome.has_value());
+				QVERIFY(outcome->resolved);
+			}
+			QCOMPARE(decision.start(Text("a")), Start::TooMany);
+			QCOMPARE(slot.openId, 0);
 		}
 	}
 
