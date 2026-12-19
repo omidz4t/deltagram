@@ -552,6 +552,15 @@ public:
 				strong->closeNow();
 			}
 		});
+		_window->setNetworkBlockFailedHandler([weak] {
+			const auto strong = weak.get();
+			if (!strong) {
+				return;
+			} else if (const auto ctrl = strong->_controller.get()) {
+				ctrl->showToast(u"This app was not opened, because its network access could not be blocked."_q);
+			}
+			strong->closeNow();
+		});
 		_window->setNavigationStartHandler([weak] {
 			if (const auto strong = weak.get()) {
 				strong->cancelSendQuestion(true);
@@ -620,6 +629,10 @@ public:
 	void navigateHref(const QString &href) {
 		if (!_window || !_window->valid()) {
 			return;
+		} else if (_sendQuestionId && _sendAsked) {
+			// Navigating would show the window over the question.
+			focus();
+			return;
 		}
 		const auto base = QUrl(u"https://webxdc.invalid/index.html"_q);
 		const auto url = base.resolved(QUrl(href.trimmed()));
@@ -653,7 +666,9 @@ public:
 
 	// The window that a mini-app was opened from may be closed already.
 	void setController(not_null<Window::SessionController*> controller) {
-		_controller = controller;
+		if (!_controller || !_sendQuestionId) {
+			_controller = controller;
+		}
 	}
 
 	void hide() {
@@ -1217,46 +1232,24 @@ struct PendingOpen {
 	int generation = 0;
 };
 
-struct StorageRemoval {
-	QString root;
-	InstanceKey key;
-	QByteArray storageId;
-};
-
 std::map<InstanceKey, std::unique_ptr<WebxdcInstance>> OpenInstances;
 std::vector<std::unique_ptr<WebxdcInstance>> ClosingInstances;
-std::vector<StorageRemoval> StorageRemovals;
+std::vector<WebxdcRemoval> StorageRemovals;
 std::map<InstanceKey, PendingOpen> PendingOpens;
 int PendingOpenGeneration = 0;
 int InsideWebviewCall = 0;
-
-#ifdef Q_OS_MAC
-// The id is taken now, later there may be another folder with this name.
-void ScheduleStorageRemoval(const QString &root, InstanceKey key) {
-	const auto name = WebxdcFolderName({ key.accountId, key.msgId });
-	if (!IsOwnWebxdcFolder(root, name)) {
-		return;
-	}
-	if (const auto id = ReadWebxdcStorageId(root + '/' + name)) {
-		StorageRemovals.push_back({
-			.root = root,
-			.key = key,
-			.storageId = *id,
-		});
-	}
-}
-#endif // Q_OS_MAC
 
 void RemoveStorages() {
 #ifdef Q_OS_MAC
 	for (const auto &removal : base::take(StorageRemovals)) {
 		const auto root = removal.root;
 		const auto id = removal.storageId;
-		const auto name = WebxdcFolderName({
+		const auto name = WebxdcFolderName(removal.key);
+		const auto key = InstanceKey{
 			removal.key.accountId,
 			removal.key.msgId,
-		});
-		if (OpenInstances.contains(removal.key)
+		};
+		if (OpenInstances.contains(key)
 			|| !OwnsWebxdcStorage(root, name, id)) {
 			continue;
 		}
@@ -1506,9 +1499,12 @@ void NotifyWebxdcInstanceDeleted(int accountId, int msgId) {
 	});
 #ifdef Q_OS_MAC
 	if (const auto rpc = SharedRpc()) {
-		ScheduleStorageRemoval(
+		const auto found = FindWebxdcRemoval(
 			WebxdcStorageRoot(rpc),
 			{ accountId, msgId });
+		if (found) {
+			StorageRemovals.push_back(*found);
+		}
 		DestroyClosingInstances();
 	}
 #endif // Q_OS_MAC
@@ -1539,53 +1535,23 @@ void CleanupWebxdcStorage(std::shared_ptr<DeltaRpc> rpc) {
 	if (!rpc || !rpc->running()) {
 		return;
 	}
-	const auto root = WebxdcStorageRoot(rpc);
-	struct Stored {
-		std::vector<int> msgIds;
-		std::map<int, QByteArray> storageIds;
-	};
-	auto stored = std::map<int, Stored>();
-	const auto names = QDir(root).entryList(
-		QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
-	for (const auto &name : names) {
-		const auto key = ParseWebxdcFolderName(name);
-		if (!key || !IsOwnWebxdcFolder(root, name)) {
-			continue;
-		}
-		if (const auto id = ReadWebxdcStorageId(root + '/' + name)) {
-			auto &entry = stored[key->accountId];
-			entry.msgIds.push_back(key->msgId);
-			entry.storageIds.emplace(key->msgId, *id);
-		}
-	}
-	for (const auto &[accountId, entry] : stored) {
-		auto list = QJsonArray();
-		for (const auto msgId : entry.msgIds) {
-			list.append(msgId);
-		}
-		// WHY: Core answers with an empty list for a removed profile. Only
-		// the folder is captured: dropping the last reference to the rpc
-		// inside of its own reply handler would destroy it there.
+	const auto call = [&](
+			int accountId,
+			const QJsonArray &msgIds,
+			std::function<void(QJsonObject)> done) {
+		// The callback must not hold the rpc, or it may destroy it there.
 		rpc->call(
 			u"get_existing_msg_ids"_q,
-			{ accountId, list },
-			[=, accountId = accountId, entry = entry](QJsonObject reply) {
-				const auto missing = WebxdcMissingMessages(
-					reply,
-					entry.msgIds);
-				if (!missing) {
-					return;
-				}
-				for (const auto msgId : *missing) {
-					StorageRemovals.push_back({
-						.root = root,
-						.key = { accountId, msgId },
-						.storageId = entry.storageIds.at(msgId),
-					});
-				}
-				DestroyClosingInstances();
-			});
-	}
+			{ accountId, msgIds },
+			std::move(done));
+	};
+	FindWebxdcRemovals(WebxdcStorageRoot(rpc), call, [](
+			std::vector<WebxdcRemoval> found) {
+		for (auto &removal : found) {
+			StorageRemovals.push_back(std::move(removal));
+		}
+		DestroyClosingInstances();
+	});
 #endif // Q_OS_MAC
 }
 

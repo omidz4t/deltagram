@@ -976,6 +976,7 @@ private:
 
 	void createExternalWindow(QSize size);
 	void notifyExternalWindowClosed();
+	[[nodiscard]] bool canShowWindow() const;
 
 	void compileRestrictedRules(
 		NSString *encoded,
@@ -999,6 +1000,9 @@ private:
 	ExternalWindow *_externalWindow = nullptr;
 	ExternalWindowDelegate *_externalWindowDelegate = nullptr;
 	std::function<void()> _externalWindowCloseHandler;
+	std::function<void()> _networkBlockFailedHandler;
+	bool _showWhenReady = false;
+	bool _focusWhenReady = false;
 	bool _webxdc = false;
 	base::unique_qptr<QWindow> _window;
 	base::unique_qptr<QWidget> _widget;
@@ -1079,6 +1083,8 @@ Instance::Instance(Config config) {
 	_webxdc = (_dataProtocol == kWebxdcProtocol);
 	_externalWindowCloseHandler = std::move(
 		config.externalWindowCloseHandler);
+	_networkBlockFailedHandler = std::move(
+		config.networkBlockFailedHandler);
 	if (debug) {
 		[configuration.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
 	}
@@ -1625,7 +1631,12 @@ void Instance::finishRestrictedRules(
 			[_handler navigationDone:NO];
 		}
 		if (_externalWindow) {
-			notifyExternalWindowClosed();
+			// The handler destroys this object, so it needs a clean stack.
+			crl::on_main(this, [=] {
+				if (const auto handler = _networkBlockFailedHandler) {
+					handler();
+				}
+			});
 		}
 		return;
 	}
@@ -1633,6 +1644,12 @@ void Instance::finishRestrictedRules(
 	_restrictedRulesState = RestrictedRulesState::Ready;
 	if (!_pendingNavigation.empty()) {
 		navigate(base::take(_pendingNavigation));
+	}
+	if (base::take(_focusWhenReady)) {
+		_showWhenReady = false;
+		focus();
+	} else if (base::take(_showWhenReady)) {
+		setVisible(true);
 	}
 }
 
@@ -1692,21 +1709,34 @@ void Instance::eval(std::string js) {
 	[_webview evaluateJavaScript:string completionHandler:nil];
 }
 
+// A window that can't load anything yet, or ever, is not shown.
+bool Instance::canShowWindow() const {
+	return (_restrictedRulesState == RestrictedRulesState::None)
+		|| (_restrictedRulesState == RestrictedRulesState::Ready);
+}
+
 void Instance::focus() {
-	if (_externalWindow) {
-		[NSApp activateIgnoringOtherApps:YES];
-		[_externalWindow makeKeyAndOrderFront:nil];
-		[_externalWindow makeFirstResponder:_webview];
+	if (!_externalWindow) {
+		return;
+	} else if (!canShowWindow()) {
+		_focusWhenReady = true;
+		return;
 	}
+	[NSApp activateIgnoringOtherApps:YES];
+	[_externalWindow makeKeyAndOrderFront:nil];
+	[_externalWindow makeFirstResponder:_webview];
 }
 
 void Instance::setVisible(bool visible) {
 	if (!_externalWindow) {
 		return;
-	} else if (visible) {
-		[_externalWindow orderFront:nil];
-	} else {
+	} else if (!visible) {
+		_showWhenReady = _focusWhenReady = false;
 		[_externalWindow orderOut:nil];
+	} else if (!canShowWindow()) {
+		_showWhenReady = true;
+	} else {
+		[_externalWindow orderFront:nil];
 	}
 }
 

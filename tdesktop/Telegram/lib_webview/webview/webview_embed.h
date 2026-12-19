@@ -83,6 +83,7 @@ public:
 	void setNavigationStartHandler(Fn<void()> handler);
 	void setNavigationDoneHandler(Fn<void(bool)> handler);
 	void setExternalWindowCloseHandler(Fn<void()> handler);
+	void setNetworkBlockFailedHandler(Fn<void()> handler);
 	void setFullscreenChangedHandler(Fn<void(bool)> handler);
 	void setDialogHandler(Fn<DialogResult(DialogArgs)> handler);
 	void setAsyncDialogHandler(AsyncDialogHandler handler);
@@ -115,6 +116,7 @@ private:
 	[[nodiscard]] Fn<void()> navigationStartHandler() const;
 	[[nodiscard]] Fn<void(bool)> navigationDoneHandler() const;
 	[[nodiscard]] Fn<void()> externalWindowCloseHandler() const;
+	[[nodiscard]] Fn<void()> networkBlockFailedHandler() const;
 	[[nodiscard]] Fn<void(bool)> fullscreenChangedHandler() const;
 	[[nodiscard]] Fn<DialogResult(DialogArgs)> dialogHandler() const;
 	[[nodiscard]] AsyncDialogHandler asyncDialogHandler() const;
@@ -128,6 +130,7 @@ private:
 	Fn<void()> _navigationStartHandler;
 	Fn<void(bool)> _navigationDoneHandler;
 	Fn<void()> _externalWindowCloseHandler;
+	Fn<void()> _networkBlockFailedHandler;
 	Fn<void(bool)> _fullscreenChangedHandler;
 	Fn<DialogResult(DialogArgs)> _dialogHandler;
 	AsyncDialogHandler _asyncDialogHandler;

@@ -3,6 +3,10 @@
 #include <QtCore/QTemporaryDir>
 #include <QtTest/QtTest>
 
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#endif // Q_OS_UNIX
+
 using namespace Delta;
 
 namespace {
@@ -121,11 +125,12 @@ private slots:
 		const auto folder = makeFolder(
 			root.path(),
 			QStringLiteral("acc1-msg1"));
-		QVERIFY(ResolveWebxdcStorageId(folder).has_value());
 		auto file = QFile(WebxdcStorageIdPath(folder));
-		QVERIFY(file.open(QIODevice::ReadOnly));
-		const auto good = file.readAll();
+		const auto good = QByteArray("{3f2504e0-4f89-41d3-9a0c-0305e82c3301}");
+		QVERIFY(file.open(QIODevice::WriteOnly));
+		QCOMPARE(file.write(good), good.size());
 		file.close();
+		QVERIFY(ReadWebxdcStorageId(folder).has_value());
 		for (const auto &bad : {
 				good + "\n",
 				good + "x",
@@ -167,6 +172,99 @@ private slots:
 		QVERIFY(QDir(folder).exists());
 		QVERIFY(RemoveWebxdcFolder(root.path(), name, *id));
 		QVERIFY(!QDir(folder).exists());
+	}
+
+	void pipesDoNotBlock() {
+#ifdef Q_OS_UNIX
+		const auto root = QTemporaryDir();
+		const auto folder = makeFolder(
+			root.path(),
+			QStringLiteral("acc1-msg1"));
+		const auto path = QFile::encodeName(WebxdcStorageIdPath(folder));
+		QCOMPARE(::mkfifo(path.constData(), 0600), 0);
+		QVERIFY(!ReadWebxdcStorageId(folder));
+		QVERIFY(!ResolveWebxdcStorageId(folder));
+#endif // Q_OS_UNIX
+	}
+
+	void answersDecideOnlyForTheirProfile() {
+		const auto root = QTemporaryDir();
+		for (const auto name : { "acc1-msg5", "acc2-msg5", "acc2-msg6" }) {
+			QVERIFY(ResolveWebxdcStorageId(makeFolder(
+				root.path(),
+				QString::fromLatin1(name))).has_value());
+		}
+		auto held = std::map<int, std::function<void(QJsonObject)>>();
+		auto asked = std::map<int, int>();
+		auto found = std::vector<WebxdcRemoval>();
+		FindWebxdcRemovals(root.path(), [&](
+				int accountId,
+				const QJsonArray &msgIds,
+				std::function<void(QJsonObject)> done) {
+			asked[accountId] = int(msgIds.size());
+			held[accountId] = std::move(done);
+		}, [&](std::vector<WebxdcRemoval> list) {
+			found.insert(found.end(), list.begin(), list.end());
+		});
+		QCOMPARE(asked[1], 1);
+		QCOMPARE(asked[2], 2);
+		held[2](QJsonObject());
+		QVERIFY(found.empty());
+		held[1](Reply(QJsonArray()));
+		QCOMPARE(int(found.size()), 1);
+		QVERIFY(found.front().key == (WebxdcStorageKey{ 1, 5 }));
+		held[2](Reply(QJsonArray{ 5 }));
+		QCOMPARE(int(found.size()), 2);
+		QVERIFY(found.back().key == (WebxdcStorageKey{ 2, 6 }));
+	}
+
+	void lateAnswerKeepsAReplacedFolder() {
+		const auto root = QTemporaryDir();
+		const auto name = QStringLiteral("acc1-msg1");
+		const auto folder = makeFolder(root.path(), name);
+		const auto old = ResolveWebxdcStorageId(folder);
+		QVERIFY(old.has_value());
+		auto held = std::function<void(QJsonObject)>();
+		auto found = std::vector<WebxdcRemoval>();
+		FindWebxdcRemovals(root.path(), [&](
+				int,
+				const QJsonArray &,
+				std::function<void(QJsonObject)> done) {
+			held = std::move(done);
+		}, [&](std::vector<WebxdcRemoval> list) {
+			found = std::move(list);
+		});
+		QVERIFY(QDir(folder).removeRecursively());
+		makeFolder(root.path(), name);
+		QVERIFY(ResolveWebxdcStorageId(folder).has_value());
+		held(Reply(QJsonArray()));
+		QCOMPARE(int(found.size()), 1);
+		QVERIFY(found.front().storageId == *old);
+		QVERIFY(!OwnsWebxdcStorage(root.path(), name, *old));
+		QVERIFY(!RemoveWebxdcFolder(root.path(), name, *old));
+		QVERIFY(QDir(folder).exists());
+	}
+
+	void sharedIdsAreNeverRemoved() {
+		const auto root = QTemporaryDir();
+		const auto first = makeFolder(
+			root.path(),
+			QStringLiteral("acc1-msg1"));
+		const auto second = makeFolder(
+			root.path(),
+			QStringLiteral("acc1-msg2"));
+		QVERIFY(ResolveWebxdcStorageId(first).has_value());
+		QVERIFY(FindWebxdcRemoval(root.path(), { 1, 1 }).has_value());
+		QVERIFY(QFile::copy(
+			WebxdcStorageIdPath(first),
+			WebxdcStorageIdPath(second)));
+		QVERIFY(!FindWebxdcRemoval(root.path(), { 1, 1 }));
+		QVERIFY(!FindWebxdcRemoval(root.path(), { 1, 2 }));
+		auto called = false;
+		FindWebxdcRemovals(root.path(), [&](auto&&...) {
+			called = true;
+		}, [](auto&&) {});
+		QVERIFY(!called);
 	}
 
 	void linksAreNeverFollowed() {
