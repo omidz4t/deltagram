@@ -27,6 +27,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <QStandardPaths>
 #include <QTemporaryFile>
 #include <QUrl>
+#include <QUuid>
 
 #include <map>
 #include <memory>
@@ -75,6 +76,13 @@ struct InstanceKey {
 		+ u"/.webxdc-storage/acc%1-msg%2"_q.arg(accountId).arg(msgId);
 	QDir().mkpath(dir);
 	return dir;
+}
+
+[[nodiscard]] QByteArray WebxdcStorageToken(const QString &storageDir) {
+	// macOS names a web data store by a 16-byte UUID, text tokens are invalid.
+	return QUuid::createUuidV5(
+		QUuid(),
+		QDir(storageDir).absolutePath()).toRfc4122();
 }
 
 [[nodiscard]] QString CleanArchivePath(const std::string &rawId) {
@@ -448,7 +456,7 @@ public:
 		config.opaqueBg = st::windowBg->c;
 		config.storageId = Webview::StorageId{
 			.path = storageDir,
-			.token = u"webxdc-acc%1-msg%2"_q.arg(_accountId).arg(_msgId).toUtf8(),
+			.token = WebxdcStorageToken(storageDir),
 		};
 		config.dataProtocolOverride = u"webxdc"_q;
 		config.mode = Webview::WindowMode::External;
