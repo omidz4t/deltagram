@@ -6980,15 +6980,29 @@ rpl::producer<int> Connectivity(not_null<Main::Session*> session) {
 	});
 }
 
-QImage AvatarImage(quint64 photoId) {
+QByteArray AvatarContent(quint64 photoId) {
+	constexpr auto kLimit = 64 * 1024 * 1024; // As in Images::Read.
 	const auto path = AvatarFiles.value(qint64(photoId));
 	if (path.isEmpty()) {
 		return {};
 	}
-	return Images::Read({
-		.path = path,
-		.maxSize = QSize(256, 256),
-	}).image;
+	auto file = QFile(path);
+	return (file.size() <= kLimit && file.open(QIODevice::ReadOnly))
+		? file.readAll()
+		: QByteArray();
+}
+
+QImage AvatarImage(const QByteArray &content) {
+	return content.isEmpty()
+		? QImage()
+		: Images::Read({
+			.content = content,
+			.maxSize = QSize(256, 256),
+		}).image;
+}
+
+QImage AvatarImage(quint64 photoId) {
+	return AvatarImage(AvatarContent(photoId));
 }
 
 std::optional<DeliveryState> MessageDelivery(int messageId) {

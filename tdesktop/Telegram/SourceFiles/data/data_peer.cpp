@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_peer.h"
 
 #include <QBuffer>
+#include <QCryptographicHash>
 
 #include "api/api_chat_participants.h"
 #include "delta/avatar_image.h"
@@ -424,6 +425,7 @@ void PeerData::setUserpic(
 		const ImageLocation &location,
 		bool hasVideo) {
 	_userpicPhotoId = photoId;
+	_userpicSourceHash = QByteArray();
 	_userpicHasVideo = hasVideo ? 1 : 0;
 	_userpic.set(&session(), ImageWithLocation{ .location = location });
 }
@@ -616,9 +618,20 @@ void PeerData::updateUserpic(
 		PhotoId photoId,
 		MTP::DcId dcId,
 		bool hasVideo) {
-	const auto local = Delta::OwnsSession(&session())
-		? Delta::AvatarImage(photoId)
-		: QImage();
+	const auto content = Delta::OwnsSession(&session())
+		? Delta::AvatarContent(photoId)
+		: QByteArray();
+	const auto hash = content.isEmpty()
+		? QByteArray()
+		: QCryptographicHash::hash(content, QCryptographicHash::Sha1);
+	if (!hash.isEmpty()
+		&& _userpicSourceHash == hash
+		&& _userpicPhotoId == photoId
+		&& !_userpicHasVideo) {
+		// Core peers are updated all the time, mostly with the same avatar.
+		return;
+	}
+	const auto local = Delta::AvatarImage(content);
 	if (!local.isNull()) {
 		auto bytes = QByteArray();
 		auto buffer = QBuffer(&bytes);
@@ -627,6 +640,7 @@ void PeerData::updateUserpic(
 				{ .data = InMemoryLocation{ .bytes = bytes } },
 				local.width(),
 				local.height()), false);
+			_userpicSourceHash = hash;
 			return;
 		}
 	}

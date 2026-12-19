@@ -644,6 +644,7 @@ private:
 
 	mutable Data::CloudImage _userpic;
 	PhotoId _userpicPhotoId = kUnknownPhotoId;
+	QByteArray _userpicSourceHash; // Of the local file it was made from.
 
 	mutable std::unique_ptr<Ui::EmptyUserpic> _userpicEmpty;
 
