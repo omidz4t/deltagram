@@ -6992,11 +6992,11 @@ QByteArray AvatarContent(quint64 photoId) {
 		: QByteArray();
 }
 
-QImage AvatarImage(const QByteArray &content) {
+QImage AvatarImage(QByteArray content) {
 	return content.isEmpty()
 		? QImage()
 		: Images::Read({
-			.content = content,
+			.content = std::move(content),
 			.maxSize = QSize(256, 256),
 		}).image;
 }
