@@ -156,7 +156,9 @@ void FetchConnectivityHtml(
 	not_null<Main::Session*> session,
 	Fn<void(QString html)> done);
 void FetchUrl(const QString &url, Fn<void(QByteArray body, QString error)> done);
-[[nodiscard]] QImage PhotoImage(uint64 photoId);
+// The decoded photo and its original bytes, empty for a Telegram photo.
+[[nodiscard]] std::pair<QImage, QByteArray> PhotoImage(
+	not_null<PhotoData*> photo);
 
 void AddContact(
 	const QString &name,

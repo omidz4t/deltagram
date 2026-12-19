@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "data/data_file_origin.h"
 #include "data/data_session.h"
+#include "delta/delta_bridge.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "main/main_session.h"
@@ -26,6 +27,14 @@ PhotoMedia::PhotoMedia(not_null<PhotoData*> owner)
 	auto ready = TakeReadyPhoto(owner->id);
 	if (!ready.first.isNull()) {
 		set(PhotoSize::Large, PhotoSize::Large, std::move(ready.first), std::move(ready.second));
+	} else if (auto core = Delta::PhotoImage(owner); !core.first.isNull()) {
+		// Not set(): it notifies, and a listener creating a view for the
+		// same photo would come back here before this one is registered.
+		_images[PhotoSizeIndex(PhotoSize::Large)] = PhotoImage{
+			.data = std::make_unique<Image>(std::move(core.first)),
+			.bytes = std::move(core.second),
+			.goodFor = PhotoSize::Large,
+		};
 	}
 }
 
