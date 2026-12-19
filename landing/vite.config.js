@@ -1,9 +1,10 @@
-import { access, writeFile } from 'node:fs/promises';
+import { access, mkdir, writeFile } from 'node:fs/promises';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { Features } from 'lightningcss';
 import { defineConfig } from 'vite';
 
 const REPO = 'omidz4t/deltagram';
+const ASSETS_DIR = new URL('./src/lib/assets/', import.meta.url);
 const RELEASES_PATH = new URL('./src/lib/assets/releases.json', import.meta.url);
 const REPO_META_PATH = new URL('./src/lib/assets/repo.json', import.meta.url);
 
@@ -79,6 +80,7 @@ async function syncReleasesSnapshot() {
 	}
 }
 
+await mkdir(ASSETS_DIR, { recursive: true });
 await Promise.all([syncRepoMetaSnapshot(), syncReleasesSnapshot()]);
 
 export default defineConfig({
