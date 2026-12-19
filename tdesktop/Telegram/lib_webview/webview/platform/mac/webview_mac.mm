@@ -25,6 +25,7 @@
 #include <QtWidgets/QWidget>
 
 #import <Foundation/Foundation.h>
+#import <Network/Network.h>
 #import <WebKit/WebKit.h>
 
 // Private WebKit API. Everything using it is guarded by respondsToSelector,
@@ -40,6 +41,10 @@
 - (void)_setEnabled:(BOOL)value
 	forInternalDebugFeature:(id<WebviewWKFeature>)feature;
 @end // @interface WKPreferences (WebviewPrivate)
+
+@interface WKWebViewConfiguration (WebviewPrivate)
+- (void)_setAllowedNetworkHosts:(NSSet<NSString *> *)hosts;
+@end // @interface WKWebViewConfiguration (WebviewPrivate)
 
 namespace {
 
@@ -166,6 +171,36 @@ void DisablePeerConnections(WKPreferences *preferences) {
 	} @catch (NSException *exception) {
 		LOG(("WebView Error: Could not disable peer connections."));
 	}
+}
+
+// WHY: older WebKit doesn't check preconnect against the content rules.
+// A dead proxy keeps host names from being resolved, but WebKit skips it
+// for local addresses, those are covered by the empty list of hosts.
+[[nodiscard]] bool CutOffNetwork(WKWebViewConfiguration *configuration) {
+	if ([configuration respondsToSelector:
+			@selector(_setAllowedNetworkHosts:)]) {
+		[configuration _setAllowedNetworkHosts:[NSSet set]];
+	} else {
+		LOG(("WebView Error: Could not set the allowed network hosts."));
+	}
+	if (@available(macOS 14.0, *)) {
+		nw_endpoint_t endpoint = nw_endpoint_create_host("127.0.0.1", "1");
+		nw_proxy_config_t proxy = endpoint
+			? nw_proxy_config_create_socksv5(endpoint)
+			: nil;
+		if (endpoint) {
+			nw_release(endpoint);
+		}
+		if (!proxy) {
+			return false;
+		}
+		nw_proxy_config_set_failover_allowed(proxy, false);
+		WKWebsiteDataStore *store = configuration.websiteDataStore;
+		store.proxyConfigurations = @[proxy];
+		nw_release(proxy);
+		return (store.proxyConfigurations.count == 1);
+	}
+	return false;
 }
 
 [[nodiscard]] std::unique_ptr<char[]> WrapBytes(const char *data, int64 length) {
@@ -1092,11 +1127,9 @@ Instance::Instance(Config config) {
 					: [WKWebsiteDataStore nonPersistentDataStore])];
 				[uuid release];
 			}
-		} else if (_webxdc) {
-			configuration.websiteDataStore
-				= [WKWebsiteDataStore nonPersistentDataStore];
 		}
 	}
+	const auto exposed = _webxdc && !CutOffNetwork(configuration);
 	_webview = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
 	if (@available(macOS 13.3, *)) {
 		_webview.inspectable = debug ? YES : NO;
@@ -1133,6 +1166,9 @@ window.external = {
 			RestrictedContentRules(config.restrictedOrigin),
 			@"tdesktop-web-proxy-restricted",
 			config.userDataPath);
+	} else if (exposed) {
+		LOG(("WebView Error: Could not cut off the network."));
+		finishRestrictedRules(nil, nil);
 	} else if (_webxdc) {
 		compileRestrictedRules(
 			WebxdcContentRules(),

@@ -6,6 +6,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "delta/delta_calls.h"
 #include "delta/delta_theme.h"
 #include "delta/delta_webxdc.h"
+#include "delta/webxdc_storage.h"
 #include "delta/compose_queue_sender.h"
 #include "delta/profile_activity.h"
 #include "delta/profile_pause.h"
@@ -5114,13 +5115,15 @@ private:
 			CleanupWebxdcStorage(_rpc);
 		}
 		const auto context = envelope.value(u"contextId"_q);
-		if (const auto eventAccount = context.toInt(_accountId)) {
+		if (const auto eventAccount = WebxdcPositiveId(context)) {
 			if (kind == u"WebxdcInstanceDeleted"_q) {
+				const auto msgId = WebxdcPositiveId(
+					event.value(u"msgId"_q));
 				NotifyWebxdcInstanceDeleted(
-					eventAccount,
-					event.value(u"msgId"_q).toInt());
+					*eventAccount,
+					msgId.value_or(0));
 			} else if (kind == u"ChatDeleted"_q) {
-				NotifyWebxdcChatDeleted(eventAccount, CoreEventChatId(event));
+				NotifyWebxdcChatDeleted(*eventAccount, CoreEventChatId(event));
 			}
 		}
 		if (kind == u"IncomingCall"_q
@@ -7159,15 +7162,22 @@ void OpenWebxdcItem(
 		return;
 	}
 	const auto weakCtrl = base::make_weak(controller.get());
+	const auto request = RequestWebxdcOpen(accountId, chatId, parentId);
 	GlobalBridge->call(
 		u"get_webxdc_href"_q,
 		{ accountId, id },
-		[weakCtrl, accountId, chatId, parentId](QJsonObject reply) {
+		[weakCtrl, accountId, chatId, parentId, request](QJsonObject reply) {
 			if (const auto ctrl = weakCtrl.get()) {
 				const auto href = HasError(reply)
 					? QString()
 					: reply.value(u"result"_q).toString();
-				OpenWebxdc(ctrl, accountId, chatId, parentId, href);
+				OpenWebxdc(
+					ctrl,
+					accountId,
+					chatId,
+					parentId,
+					href,
+					request);
 			}
 		});
 }
