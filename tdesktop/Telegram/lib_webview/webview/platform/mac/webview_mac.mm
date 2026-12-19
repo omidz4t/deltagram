@@ -937,7 +937,10 @@ Instance::Instance(Config config) {
 		if (@available(macOS 14, *)) {
 			if (config.userDataToken != LegacyStorageIdToken().toStdString()) {
 				NSUUID *uuid = UuidFromToken(config.userDataToken);
-				[configuration setWebsiteDataStore:[WKWebsiteDataStore dataStoreForIdentifier:uuid]];
+				// dataStoreForIdentifier throws on nil, which aborts the app.
+				[configuration setWebsiteDataStore:(uuid
+					? [WKWebsiteDataStore dataStoreForIdentifier:uuid]
+					: [WKWebsiteDataStore nonPersistentDataStore])];
 				[uuid release];
 			}
 		}
