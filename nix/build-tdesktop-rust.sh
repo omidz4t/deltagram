@@ -25,6 +25,12 @@ case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
     STATIC_LIB="tdesktop_rust.lib"
     CDYLIB="tdesktop_rust.dll"
+    # The app links the static C runtime (/MT), and Rust defaults to the DLL one.
+    export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
+    # Git Bash has its own link.exe first on PATH, so name the one beside cl.exe.
+    MSVC_BIN="$(dirname "$(command -v cl.exe)")"
+    CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER="$(cygpath -w "$MSVC_BIN/link.exe")"
+    export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER
     ;;
   *)
     STATIC_LIB="libtdesktop_rust.a"
