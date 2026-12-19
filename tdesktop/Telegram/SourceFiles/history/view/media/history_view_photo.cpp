@@ -288,16 +288,6 @@ void Photo::ensureDataMediaCreated() const {
 void Photo::dataMediaCreated() const {
 	Expects(_dataMedia != nullptr);
 
-	if (!_dataMedia->image(PhotoSize::Large)) {
-		auto [image, bytes] = Delta::PhotoImage(_data);
-		if (!image.isNull()) {
-			_dataMedia->set(
-				PhotoSize::Large,
-				PhotoSize::Large,
-				std::move(image),
-				std::move(bytes));
-		}
-	}
 	if (_data->inlineThumbnailBytes().isEmpty()
 		&& !_dataMedia->image(PhotoSize::Large)
 		&& !_dataMedia->image(PhotoSize::Thumbnail)
