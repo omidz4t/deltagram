@@ -641,7 +641,8 @@ jobs:
             -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
             -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
           if errorlevel 1 exit /b 1
-          cmake --build ..\out --config Release --target Telegram --parallel
+          rem -k 0 reports every error in one run, not just the first.
+          cmake --build ..\out --config Release --target Telegram --parallel -- -k 0
           if errorlevel 1 exit /b 1
           ccache --show-stats -v
 
