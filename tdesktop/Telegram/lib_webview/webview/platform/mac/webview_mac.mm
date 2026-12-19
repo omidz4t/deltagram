@@ -47,6 +47,10 @@ constexpr auto kDataUrlScheme = std::string_view("desktopappresource");
 constexpr auto kFullDomain = std::string_view("desktopappresource://domain/");
 constexpr auto kPartsCacheLimit = 32 * 1024 * 1024;
 constexpr auto kUuidSize = 16;
+constexpr auto kWebxdcProtocol = std::string_view("webxdc");
+constexpr auto kRemoveStorageTries = 10;
+constexpr auto kRemoveStorageRetryDelay = crl::time(500);
+constexpr auto kExternalWindowMinimalSize = 240;
 
 using TaskPointer = id<WKURLSchemeTask>;
 using PermissionRequested = std::function<void(
@@ -112,6 +116,56 @@ using PermissionRequested = std::function<void(
 			initWithData:data
 			encoding:NSUTF8StringEncoding] autorelease]
 		: nil;
+}
+
+[[nodiscard]] NSString *WebxdcContentRules() {
+	auto rules = [NSMutableArray arrayWithObject:@{
+		@"trigger": @{ @"url-filter": @".*" },
+		@"action": @{ @"type": @"block" },
+	}];
+	for (NSString *allowed in @[
+			@"^webxdc://domain/",
+			@"^blob:",
+			@"^data:",
+			@"^about:"]) {
+		[rules addObject:@{
+			@"trigger": @{ @"url-filter": allowed },
+			@"action": @{ @"type": @"ignore-previous-rules" },
+		}];
+	}
+	const auto data = [NSJSONSerialization
+		dataWithJSONObject:rules
+		options:0
+		error:nil];
+	return data
+		? [[[NSString alloc]
+			initWithData:data
+			encoding:NSUTF8StringEncoding] autorelease]
+		: nil;
+}
+
+// Same policy as in the Linux backend.
+[[nodiscard]] NSDictionary *WebxdcSecurityHeaders() {
+	return @{
+		@"Content-Security-Policy": @"default-src 'self'; "
+			"style-src 'self' 'unsafe-inline' blob: ; "
+			"font-src 'self' data: blob: ; "
+			"script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: ; "
+			"connect-src 'self' data: blob: ; "
+			"img-src 'self' data: blob: ; "
+			"media-src 'self' data: blob: ; "
+			"webrtc 'block'",
+		@"X-Content-Type-Options": @"nosniff",
+		@"X-DNS-Prefetch-Control": @"off",
+	};
+}
+
+void DisablePeerConnections(WKPreferences *preferences) {
+	@try {
+		[preferences setValue:@NO forKey:@"peerConnectionEnabled"];
+	} @catch (NSException *exception) {
+		LOG(("WebView Error: Could not disable peer connections."));
+	}
 }
 
 [[nodiscard]] std::unique_ptr<char[]> WrapBytes(const char *data, int64 length) {
@@ -290,6 +344,79 @@ void PermissionDecision::resolve(bool allowed) {
 }
 
 @end // @implementation RedirectDelegate
+
+@interface ExternalWindow : NSWindow {
+}
+
+- (BOOL) performKeyEquivalent:(NSEvent *)event;
+
+@end // @interface ExternalWindow
+
+@implementation ExternalWindow
+
+// The Edit menu of the application sends its shortcuts only to Qt widgets.
+- (BOOL) performKeyEquivalent:(NSEvent *)event {
+	const auto flags = event.modifierFlags
+		& (NSEventModifierFlagCommand
+			| NSEventModifierFlagShift
+			| NSEventModifierFlagOption
+			| NSEventModifierFlagControl);
+	NSString *key = event.charactersIgnoringModifiers.lowercaseString;
+	SEL action = nil;
+	if (flags == NSEventModifierFlagCommand) {
+		if ([key isEqualToString:@"w"]) {
+			action = @selector(performClose:);
+		} else if ([key isEqualToString:@"x"]) {
+			action = @selector(cut:);
+		} else if ([key isEqualToString:@"c"]) {
+			action = @selector(copy:);
+		} else if ([key isEqualToString:@"v"]) {
+			action = @selector(paste:);
+		} else if ([key isEqualToString:@"a"]) {
+			action = @selector(selectAll:);
+		} else if ([key isEqualToString:@"z"]) {
+			action = @selector(undo:);
+		}
+	} else if (flags
+		== (NSEventModifierFlagCommand | NSEventModifierFlagShift)) {
+		if ([key isEqualToString:@"z"]) {
+			action = @selector(redo:);
+		}
+	}
+	if (action && [NSApp sendAction:action to:nil from:self]) {
+		return YES;
+	}
+	return [super performKeyEquivalent:event];
+}
+
+@end // @implementation ExternalWindow
+
+@interface ExternalWindowDelegate : NSObject<NSWindowDelegate> {
+}
+
+- (id) initWithClosed:(std::function<void()>)closed;
+- (BOOL) windowShouldClose:(NSWindow *)window;
+
+@end // @interface ExternalWindowDelegate
+
+@implementation ExternalWindowDelegate {
+	std::function<void()> _closed;
+}
+
+- (id) initWithClosed:(std::function<void()>)closed {
+	if (self = [super init]) {
+		_closed = std::move(closed);
+	}
+	return self;
+}
+
+- (BOOL) windowShouldClose:(NSWindow *)window {
+	[window orderOut:nil];
+	_closed();
+	return NO;
+}
+
+@end // @implementation ExternalWindowDelegate
 
 @interface Handler : NSObject<WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, WKURLSchemeHandler> {
 }
@@ -756,6 +883,7 @@ public:
 	-> rpl::producer<NavigationHistoryState> override;
 
 	void setOpaqueBg(QColor opaqueBg) override;
+	void setVisible(bool visible) override;
 
 private:
 	enum class RestrictedRulesState {
@@ -812,8 +940,12 @@ private:
 	void removeCacheEntry(CacheKey key);
 	void pruneCache();
 
+	void createExternalWindow(QSize size);
+	void notifyExternalWindowClosed();
+
 	void compileRestrictedRules(
-		const std::string &origin,
+		NSString *encoded,
+		NSString *identifier,
 		const std::string &path);
 	void finishRestrictedRules(
 		WKContentRuleList *rules,
@@ -830,6 +962,10 @@ private:
 	WKUserContentController *_manager = nullptr;
 	WKWebView *_webview = nullptr;
 	Handler *_handler = nullptr;
+	ExternalWindow *_externalWindow = nullptr;
+	ExternalWindowDelegate *_externalWindowDelegate = nullptr;
+	std::function<void()> _externalWindowCloseHandler;
+	bool _webxdc = false;
 	base::unique_qptr<QWindow> _window;
 	base::unique_qptr<QWidget> _widget;
 	std::string _dataProtocol;
@@ -855,9 +991,15 @@ private:
 
 [[nodiscard]] NSUUID *UuidFromToken(const std::string &token) {
 	const auto bytes = reinterpret_cast<const unsigned char*>(token.data());
-	return (token.size() == kUuidSize)
-		? [[NSUUID alloc] initWithUUIDBytes:bytes]
-		: nil;
+	if (token.size() != kUuidSize) {
+		return nil;
+	}
+	const auto last = bytes[kUuidSize - 1];
+	const auto reserved = (last <= 1)
+		&& std::all_of(bytes, bytes + kUuidSize - 1, [](unsigned char c) {
+			return !c;
+		});
+	return reserved ? nil : [[NSUUID alloc] initWithUUIDBytes:bytes];
 }
 
 [[nodiscard]] std::string UuidToToken(NSUUID *uuid) {
@@ -900,6 +1042,9 @@ Instance::Instance(Config config) {
 		_dataProtocol = config.dataProtocolOverride;
 		_dataDomain = _dataProtocol + "://domain/";
 	}
+	_webxdc = (_dataProtocol == kWebxdcProtocol);
+	_externalWindowCloseHandler = std::move(
+		config.externalWindowCloseHandler);
 	if (debug) {
 		[configuration.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
 	}
@@ -913,6 +1058,10 @@ Instance::Instance(Config config) {
 			= WKAudiovisualMediaTypeAll;
 		configuration.allowsAirPlayForMediaPlayback = NO;
 		DisableRestrictedEngineFeatures(configuration);
+	}
+	if (_webxdc) {
+		_restrictedRulesState = RestrictedRulesState::Pending;
+		DisablePeerConnections(configuration.preferences);
 	}
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
 	if (restricted && config.mode == WindowMode::Hidden) {
@@ -943,6 +1092,9 @@ Instance::Instance(Config config) {
 					: [WKWebsiteDataStore nonPersistentDataStore])];
 				[uuid release];
 			}
+		} else if (_webxdc) {
+			configuration.websiteDataStore
+				= [WKWebsiteDataStore nonPersistentDataStore];
 		}
 	}
 	_webview = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
@@ -958,7 +1110,9 @@ Instance::Instance(Config config) {
 
 	[configuration release];
 
-	if (config.mode != WindowMode::Hidden) {
+	if (config.mode == WindowMode::External) {
+		createExternalWindow(config.initialSize);
+	} else if (config.mode != WindowMode::Hidden) {
 		_window.reset(QWindow::fromWinId(WId(_webview)));
 		_widget.reset(
 			QWidget::createWindowContainer(
@@ -976,7 +1130,13 @@ window.external = {
 };)");
 	if (restricted) {
 		compileRestrictedRules(
-			config.restrictedOrigin,
+			RestrictedContentRules(config.restrictedOrigin),
+			@"tdesktop-web-proxy-restricted",
+			config.userDataPath);
+	} else if (_webxdc) {
+		compileRestrictedRules(
+			WebxdcContentRules(),
+			@"deltagram-webxdc",
 			config.userDataPath);
 	}
 }
@@ -987,12 +1147,58 @@ Instance::~Instance() {
 		[NSEvent removeMonitor:_eventMonitor];
 		_eventMonitor = nil;
 	}
+	if (_externalWindow) {
+		[_externalWindow setDelegate:nil];
+		[_externalWindow setContentView:nil];
+		[_externalWindow close];
+		[_externalWindow release];
+		[_externalWindowDelegate release];
+	}
 	base::take(_window);
 	base::take(_widget);
+	[_webview removeObserver:_handler forKeyPath:@"URL"];
+	[_webview removeObserver:_handler forKeyPath:@"title"];
 	[_manager removeScriptMessageHandlerForName:@"external"];
 	[_webview setNavigationDelegate:nil];
+	[_webview setUIDelegate:nil];
 	[_handler release];
 	[_webview release];
+}
+
+void Instance::createExternalWindow(QSize size) {
+	_externalWindow = [[ExternalWindow alloc]
+		initWithContentRect:NSMakeRect(
+			0,
+			0,
+			std::max(size.width(), kExternalWindowMinimalSize),
+			std::max(size.height(), kExternalWindowMinimalSize))
+		styleMask:(NSWindowStyleMaskTitled
+			| NSWindowStyleMaskClosable
+			| NSWindowStyleMaskMiniaturizable
+			| NSWindowStyleMaskResizable)
+		backing:NSBackingStoreBuffered
+		defer:NO];
+	_externalWindowDelegate = [[ExternalWindowDelegate alloc]
+		initWithClosed:crl::guard(this, [=] {
+			notifyExternalWindowClosed();
+		})];
+	[_externalWindow setReleasedWhenClosed:NO];
+	[_externalWindow setContentMinSize:NSMakeSize(
+		kExternalWindowMinimalSize,
+		kExternalWindowMinimalSize)];
+	[_externalWindow setTitle:[[NSProcessInfo processInfo] processName]];
+	[_externalWindow setDelegate:_externalWindowDelegate];
+	[_externalWindow setContentView:_webview];
+	[_externalWindow center];
+}
+
+void Instance::notifyExternalWindowClosed() {
+	// The handler destroys this object, so it needs a clean stack.
+	crl::on_main(this, [=] {
+		if (const auto handler = _externalWindowCloseHandler) {
+			handler();
+		}
+	});
 }
 
 void Instance::TaskFail(TaskPointer task) {
@@ -1042,6 +1248,9 @@ void Instance::taskDone(
 			+ std::to_string(offset + length - 1)
 			+ '/'
 			+ std::to_string(total));
+	}
+	if (_webxdc) {
+		[headers addEntriesFromDictionary:WebxdcSecurityHeaders()];
 	}
 	NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc]
 		initWithURL:task.request.URL
@@ -1138,6 +1347,9 @@ void Instance::updateHistoryStates() {
 		.canGoBack = ([_webview canGoBack] == YES),
 		.canGoForward = ([_webview canGoForward] == YES),
 	};
+	if (_externalWindow && maybeTitle.length > 0) {
+		[_externalWindow setTitle:maybeTitle];
+	}
 }
 
 void Instance::removeCacheEntry(CacheKey key) {
@@ -1257,6 +1469,10 @@ void Instance::processDataRequest(TaskPointer task, bool started) {
 			return taskFail(task, index);
 		}
 		const auto length = stream->size();
+		if (!length) {
+			taskDone(task, index, stream->mime(), [NSData data], 0, 0);
+			return;
+		}
 		Assert(length > 0);
 
 		const auto offset = resolved.streamOffset;
@@ -1329,9 +1545,9 @@ void Instance::requestMediaPermission(
 }
 
 void Instance::compileRestrictedRules(
-		const std::string &origin,
+		NSString *encoded,
+		NSString *identifier,
 		const std::string &path) {
-	const auto encoded = RestrictedContentRules(origin);
 	const auto directory = [NSURL fileURLWithPath:
 		[NSString stringWithUTF8String:path.c_str()]
 		isDirectory:YES];
@@ -1342,7 +1558,7 @@ void Instance::compileRestrictedRules(
 	}
 	const auto weak = base::make_weak(this);
 	[store
-		compileContentRuleListForIdentifier:@"tdesktop-web-proxy-restricted"
+		compileContentRuleListForIdentifier:identifier
 		encodedContentRuleList:encoded
 		completionHandler:^(
 				WKContentRuleList *rules,
@@ -1372,6 +1588,9 @@ void Instance::finishRestrictedRules(
 		if (!_pendingNavigation.empty()) {
 			_pendingNavigation.clear();
 			[_handler navigationDone:NO];
+		}
+		if (_externalWindow) {
+			notifyExternalWindowClosed();
 		}
 		return;
 	}
@@ -1439,6 +1658,21 @@ void Instance::eval(std::string js) {
 }
 
 void Instance::focus() {
+	if (_externalWindow) {
+		[NSApp activateIgnoringOtherApps:YES];
+		[_externalWindow makeKeyAndOrderFront:nil];
+		[_externalWindow makeFirstResponder:_webview];
+	}
+}
+
+void Instance::setVisible(bool visible) {
+	if (!_externalWindow) {
+		return;
+	} else if (visible) {
+		[_externalWindow orderFront:nil];
+	} else {
+		[_externalWindow orderOut:nil];
+	}
 }
 
 void Instance::setInteractionHandler(Fn<void()> handler) {
@@ -1485,6 +1719,35 @@ void Instance::setOpaqueBg(QColor opaqueBg) {
 		[_webview setValue: @NO forKey: @"drawsBackground"];
 		[_webview setUnderPageBackgroundColor:[NSColor clearColor]];
 	}
+}
+
+API_AVAILABLE(macos(14.0))
+void RemoveStorage(
+		NSUUID *uuid,
+		int tries,
+		std::function<void(bool)> done) {
+	@autoreleasepool {
+		// Removing a store that wasn't created in this process crashes.
+		WKWebViewConfiguration *configuration
+			= [[WKWebViewConfiguration alloc] init];
+		[configuration setWebsiteDataStore:
+			[WKWebsiteDataStore dataStoreForIdentifier:uuid]];
+		[configuration release];
+	}
+	[WKWebsiteDataStore
+		removeDataStoreForIdentifier:uuid
+		completionHandler:^(NSError *error) {
+			if (!error || tries <= 1) {
+				done(!error);
+				return;
+			}
+			dispatch_after(
+				dispatch_time(
+					DISPATCH_TIME_NOW,
+					kRemoveStorageRetryDelay * NSEC_PER_MSEC),
+				dispatch_get_main_queue(),
+				^{ RemoveStorage(uuid, tries - 1, done); });
+		}];
 }
 
 } // namespace
@@ -1536,6 +1799,19 @@ void ClearStorageDataByToken(const std::string &token) {
 			}
 		}
 	}
+}
+
+void RemoveStorageDataByToken(
+		const std::string &token,
+		std::function<void(bool)> done) {
+	if (@available(macOS 14, *)) {
+		if (NSUUID *uuid = UuidFromToken(token)) {
+			RemoveStorage(uuid, kRemoveStorageTries, std::move(done));
+			[uuid release];
+			return;
+		}
+	}
+	done(false);
 }
 
 bool DeferTemporaryStorageRemoval(const QString &path) {
