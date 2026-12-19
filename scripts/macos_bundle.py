@@ -2,7 +2,8 @@
 """Point a macOS app at its bundled libraries, and check that it is self-contained.
 
   macos_bundle.py relink <app>   rewrite the main binary's build-machine links
-  macos_bundle.py verify <app>   fail if any binary needs a file outside the app
+  macos_bundle.py verify <app>   fail if any binary needs a file outside the app,
+                                 or if the app has another app's identifier
 
 codesign only checks that files are unmodified, and launching the app on the
 build machine finds the libraries it was linked against there. Neither notices
@@ -17,6 +18,8 @@ import sys
 
 # Not all of /System/: /System/Volumes/Data is the writable disk.
 SYSTEM = ('/usr/lib/', '/System/Library/')
+# With upstream's identifier macOS takes the app for Telegram Desktop.
+IDENTIFIER = 'org.deltagram.desktop'
 MACHO_MAGIC = {bytes.fromhex(m) for m in ('cffaedfe', 'cefaedfe', 'cafebabe', 'cafebabf')}
 # Qt opens this at startup by name, so no load command mentions it.
 COCOA = 'Contents/PlugIns/platforms/libqcocoa.dylib'
@@ -43,9 +46,13 @@ def load_commands(binary):
     return parse_load_commands(subprocess.check_output(['otool', '-l', str(binary)], text=True))
 
 
-def main_binary(app):
+def info(app):
     with (app / 'Contents/Info.plist').open('rb') as plist:
-        return app / 'Contents/MacOS' / plistlib.load(plist)['CFBundleExecutable']
+        return plistlib.load(plist)
+
+
+def main_binary(app):
+    return app / 'Contents/MacOS' / info(app)['CFBundleExecutable']
 
 
 def binaries(app):
@@ -136,6 +143,10 @@ def relink(app):
 
 
 def verify(app):
+    identifier = info(app).get('CFBundleIdentifier')
+    if identifier != IDENTIFIER:
+        print(f'The bundle identifier is {identifier}, not {IDENTIFIER}', file=sys.stderr)
+        return 1
     commands = {binary: load_commands(binary) for binary in binaries(app)}
     problems = unresolved(app, commands)
     for binary, dep in problems:

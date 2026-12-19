@@ -21,6 +21,7 @@ When merging a newer upstream Telegram Desktop tag into `tdesktop/`, the followi
   - `tdesktop/Telegram/SourceFiles/core/version.h`
   - `tdesktop/changelog.txt`
   - `tdesktop/AGENTS.md`
+  - `bundle_identifier` in `tdesktop/Telegram/CMakeLists.txt` (`org.deltagram.desktop` for the direct macOS build; upstream's ID makes macOS treat Deltagram and Telegram Desktop as one app)
   - `tdesktop/Telegram/Resources/art/`, `winrc/`, and `icons/`
 - **Toolchain & CI cache stability**:
   - `tdesktop/Telegram/build/qt_version.py` and `tdesktop/Telegram/build/prepare/prepare.py` stay pinned to Qt 6.11.2 unless Nix (`nix/flake.nix`) and the Windows/macOS CI caches are intentionally upgraded together.
