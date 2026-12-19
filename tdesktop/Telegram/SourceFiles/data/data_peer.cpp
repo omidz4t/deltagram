@@ -618,7 +618,7 @@ void PeerData::updateUserpic(
 		PhotoId photoId,
 		MTP::DcId dcId,
 		bool hasVideo) {
-	const auto content = Delta::OwnsSession(&session())
+	auto content = Delta::OwnsSession(&session())
 		? Delta::AvatarContent(photoId)
 		: QByteArray();
 	const auto hash = content.isEmpty()
@@ -631,7 +631,7 @@ void PeerData::updateUserpic(
 		// Core peers are updated all the time, mostly with the same avatar.
 		return;
 	}
-	const auto local = Delta::AvatarImage(content);
+	const auto local = Delta::AvatarImage(std::move(content));
 	if (!local.isNull()) {
 		auto bytes = QByteArray();
 		auto buffer = QBuffer(&bytes);
