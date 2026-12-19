@@ -1774,6 +1774,7 @@ PRIVATE
     delta/account_backend.h
     delta/unread_aggregation.h
     delta/webxdc_send.h
+    delta/webxdc_send_decision.h
     delta/webxdc_send_flow.h
     delta/webxdc_storage.h
     delta/backend_choice.cpp

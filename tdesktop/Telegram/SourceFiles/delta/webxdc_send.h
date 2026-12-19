@@ -5,6 +5,7 @@
 #include <QtCore/QJsonObject>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 
 #include <algorithm>
 #include <optional>
@@ -24,6 +25,8 @@ inline constexpr auto kWebxdcMaxFileSize = 40 * 1024 * 1024;
 inline constexpr auto kWebxdcMaxEncodedFileSize
 	= ((kWebxdcMaxFileSize + 2) / 3) * 4;
 inline constexpr auto kWebxdcFirstRealContact = 10;
+inline constexpr auto kWebxdcShownPeople = 3;
+inline constexpr auto kWebxdcMaxMessage = 64 * 1024 * 1024;
 
 // Characters that aren't drawn, or that change how the others are drawn.
 [[nodiscard]] inline bool WebxdcHiddenCharacter(char32_t code) {
@@ -110,9 +113,10 @@ inline constexpr auto kWebxdcFirstRealContact = 10;
 		const auto mark = (QChar::category(code) == QChar::Mark_NonSpacing);
 		marks = mark ? (marks + 1) : 0;
 		const auto joiner = (code == 0x200C) || (code == 0x200D);
-		const auto base = previous
-			&& !QChar::isSpace(previous)
-			&& !QChar::isPunct(previous);
+		const auto base = QChar::isLetterOrNumber(previous)
+			|| (QChar::category(previous) == QChar::Mark_SpacingCombining)
+			|| (marks > 1 && previous != 0xFE0F
+				&& QChar::category(previous) == QChar::Mark_NonSpacing);
 		const auto shown = (code == U'\n' || code == U'\t')
 			? multiline
 			: joiner
@@ -306,8 +310,10 @@ struct WebxdcDestination {
 }
 
 struct WebxdcContact {
+	int id = 0;
 	QString name;
 	QString address;
+	bool blocked = false;
 
 	friend bool operator==(
 		const WebxdcContact &,
@@ -316,26 +322,65 @@ struct WebxdcContact {
 
 // The own contact is always called "Me", its real name is the authName.
 [[nodiscard]] inline std::optional<WebxdcContact> ParseWebxdcContact(
-		const QJsonObject &reply,
+		const QJsonObject &contact,
 		int contactId) {
-	const auto contact = WebxdcCoreObject(reply);
-	if (!contact) {
-		return std::nullopt;
-	}
-	const auto id = WebxdcCoreId(contact->value(QStringLiteral("id")));
-	const auto name = contact->value(QStringLiteral("authName"));
-	const auto address = contact->value(
+	const auto name = contact.value((contactId == 1)
+		? QStringLiteral("authName")
+		: QStringLiteral("displayName"));
+	const auto address = contact.value(
 		QStringLiteral("address")).toString().trimmed();
-	return (id
-		&& *id == contactId
+	const auto blocked = contact.value(QStringLiteral("isBlocked"));
+	return (WebxdcCoreId(contact.value(QStringLiteral("id"))) == contactId
 		&& name.isString()
+		&& blocked.isBool()
 		&& !address.isEmpty()
 		&& address.size() <= kWebxdcMaxAddress)
 		? std::optional<WebxdcContact>(WebxdcContact{
+			.id = contactId,
 			.name = name.toString().trimmed(),
 			.address = address,
+			.blocked = blocked.toBool(),
 		})
 		: std::nullopt;
+}
+
+// Who is named in the question: the other side, or the first few members.
+[[nodiscard]] inline std::vector<int> WebxdcPeopleToShow(
+		const WebxdcDestination &chat) {
+	auto result = std::vector<int>();
+	if (chat.self || chat.type == QStringLiteral("Mailinglist")) {
+		return result;
+	}
+	for (const auto id : chat.contactIds) {
+		if (id != 1 && int(result.size()) < kWebxdcShownPeople) {
+			result.push_back(id);
+		}
+	}
+	return result;
+}
+
+// From a get_contacts_by_ids reply. A blocked contact can still be written
+// to in Core, but a mini-app must not do that in the name of the user.
+[[nodiscard]] inline std::optional<std::vector<WebxdcContact>>
+ParseWebxdcPeople(
+		const QJsonObject &reply,
+		const WebxdcDestination &chat) {
+	const auto list = WebxdcCoreObject(reply);
+	if (!list) {
+		return std::nullopt;
+	}
+	auto result = std::vector<WebxdcContact>();
+	for (const auto id : WebxdcPeopleToShow(chat)) {
+		const auto contact = ParseWebxdcContact(
+			list->value(QString::number(id)).toObject(),
+			id);
+		if (!contact
+			|| (contact->blocked && chat.type == QStringLiteral("Single"))) {
+			return std::nullopt;
+		}
+		result.push_back(*contact);
+	}
+	return result;
 }
 
 // A mini-app may only send to the chat that it lives in.
@@ -354,7 +399,7 @@ struct WebxdcContact {
 // Everything the user is told before a decision.
 struct WebxdcSnapshot {
 	WebxdcDestination chat;
-	std::optional<WebxdcContact> contact; // Only for a direct chat.
+	std::vector<WebxdcContact> people;
 	WebxdcContact sender;
 
 	friend bool operator==(
@@ -366,29 +411,53 @@ struct WebxdcSnapshot {
 	return WebxdcVisibleText(address, false);
 }
 
+// Core chooses the address to send from, so none is promised here.
 [[nodiscard]] inline QString WebxdcSenderText(const WebxdcContact &sender) {
-	const auto address = WebxdcShownAddress(sender.address);
 	return sender.name.isEmpty()
-		? QStringLiteral("your profile %1").arg(address)
-		: QStringLiteral("your profile \"%1\" (%2)").arg(
-			WebxdcShownName(sender.name),
-			address);
+		? QStringLiteral("your profile without a name (main address %1)").arg(
+			WebxdcShownAddress(sender.address))
+		: QStringLiteral("your profile \"%1\"").arg(
+			WebxdcShownName(sender.name));
+}
+
+[[nodiscard]] inline QString WebxdcPeopleText(
+		const WebxdcSnapshot &snapshot) {
+	const auto &ids = snapshot.chat.contactIds;
+	auto parts = QStringList();
+	for (const auto &contact : snapshot.people) {
+		parts.push_back(QStringLiteral("\"%1\"").arg(WebxdcShownName(
+			contact.name.isEmpty() ? contact.address : contact.name)));
+	}
+	const auto me = (std::find(ids.begin(), ids.end(), 1) != ids.end());
+	if (me) {
+		parts.push_back(QStringLiteral("you"));
+	}
+	const auto more = int(ids.size())
+		- int(snapshot.people.size())
+		- (me ? 1 : 0);
+	if (more > 0) {
+		parts.push_back(QStringLiteral("%1 more").arg(more));
+	}
+	return parts.isEmpty()
+		? QStringLiteral("nobody")
+		: parts.join(QStringLiteral(", "));
 }
 
 [[nodiscard]] inline QString WebxdcDestinationText(
 		const WebxdcSnapshot &snapshot) {
 	const auto &chat = snapshot.chat;
 	const auto name = WebxdcShownName(chat.name);
-	const auto count = QString::number(int(chat.contactIds.size()));
 	if (chat.self) {
 		return QStringLiteral("your own saved messages");
 	} else if (chat.type == QStringLiteral("Group")) {
 		return QStringLiteral("the group \"%1\" (members: %2)").arg(
 			name,
-			count);
+			WebxdcPeopleText(snapshot));
 	} else if (chat.type == QStringLiteral("OutBroadcast")) {
 		return QStringLiteral("your channel \"%1\" (subscribers now: %2, "
-			"later ones may see it too)").arg(name, count);
+			"later ones may see it too)").arg(
+				name,
+				WebxdcPeopleText(snapshot));
 	} else if (chat.type == QStringLiteral("Mailinglist")) {
 		return chat.listAddress.isEmpty()
 			? QStringLiteral("the mailing list \"%1\"").arg(name)
@@ -398,9 +467,9 @@ struct WebxdcSnapshot {
 	}
 	return QStringLiteral("your direct chat with \"%1\" (%2)").arg(
 		name,
-		WebxdcShownAddress(snapshot.contact
-			? snapshot.contact->address
-			: QStringLiteral("unknown")));
+		snapshot.people.empty()
+			? QStringLiteral("unknown")
+			: WebxdcShownAddress(snapshot.people.front().address));
 }
 
 } // namespace Delta

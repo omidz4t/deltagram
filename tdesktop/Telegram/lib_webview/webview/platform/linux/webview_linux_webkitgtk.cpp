@@ -1339,17 +1339,10 @@ if (window === window.top) {
 		+ window.location.href + '\n';
 	const handler = window.webkit.messageHandlers.external;
 	const postMessage = handler.postMessage.bind(handler);
-	const maxSize = )" + std::to_string(kMaxScriptMessageBytes) + R"(;
-	const PageBlob = Blob;
 	const external = Object.freeze({
 		invoke: function(s) {
 			if (typeof s === 'string') {
-				const message = messagePrefix + s;
-				if (message.length > maxSize / 3
-					&& new PageBlob([message]).size > maxSize) {
-					throw new Error('The message is too large.');
-				}
-				postMessage(message);
+				postMessage(messagePrefix + s);
 			}
 		}
 	});
