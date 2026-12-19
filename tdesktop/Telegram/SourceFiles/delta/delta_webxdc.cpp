@@ -865,23 +865,39 @@ private:
 					fail(u"This chat can't take a message now."_q);
 					return;
 				}
+				strong->lookupSender([=, chat = *chat](
+						std::optional<QString> sender) {
+					const auto strong = waiting();
+					if (!strong || !sender) {
+						fail(u"The profile can't send now."_q);
+						return;
+					} else if (!strong->_controller) {
+						fail(u"Open the app again from its chat."_q);
+						return;
+					}
+					strong->askToSend(*sender, chat, *request, allowed);
+				});
+			});
+	}
+
+	// The name of the profile, or its address if it has no name.
+	void lookupSender(Fn<void(std::optional<QString>)> done) {
+		const auto weak = base::make_weak(this);
+		_rpc->call(
+			u"get_config"_q,
+			{ _accountId, u"displayname"_q },
+			[=](QJsonObject reply) {
+				const auto strong = weak.get();
+				const auto name = ParseWebxdcSenderName(reply);
+				if (!strong || !name || !name->isEmpty()) {
+					done(strong ? name : std::nullopt);
+					return;
+				}
 				strong->_rpc->call(
-					u"batch_get_config"_q,
-					{ strong->_accountId, QJsonArray{
-						u"displayname"_q,
-						u"configured_addr"_q,
-					} },
-					[=, chat = *chat](QJsonObject reply) {
-						const auto strong = waiting();
-						const auto sender = ParseWebxdcSender(reply);
-						if (!strong || !sender) {
-							fail(u"The profile can't send now."_q);
-							return;
-						} else if (!strong->_controller) {
-							fail(u"Open the app again from its chat."_q);
-							return;
-						}
-						strong->askToSend(*sender, chat, *request, allowed);
+					u"list_transports"_q,
+					{ strong->_accountId },
+					[=](QJsonObject reply) {
+						done(ParseWebxdcSenderAddress(reply));
 					});
 			});
 	}

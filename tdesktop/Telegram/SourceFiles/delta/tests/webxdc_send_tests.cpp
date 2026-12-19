@@ -182,21 +182,33 @@ private slots:
 			Text("your own saved messages (\"Family\")"));
 	}
 
-	void senderFallsBackToTheAddress() {
-		const auto name = QStringLiteral("displayname");
-		const auto address = QStringLiteral("configured_addr");
-		const auto mail = QStringLiteral("a@example.org");
-		const auto sender = [](const QJsonObject &config) {
-			return ParseWebxdcSender(Reply(config)).value_or(QString());
+	void senderNameMayBeMissing() {
+		const auto name = [](const QJsonValue &value) {
+			return ParseWebxdcSenderName(Reply(value));
 		};
-		QCOMPARE(
-			sender({ { name, QStringLiteral("Ann") }, { address, mail } }),
-			Text("Ann"));
-		QCOMPARE(
-			sender({ { name, QJsonValue::Null }, { address, mail } }),
-			mail);
-		QCOMPARE(sender({ { name, QStringLiteral(" ") } }), QString());
-		QVERIFY(!ParseWebxdcSender(QJsonObject()));
+		QVERIFY(name(QStringLiteral(" Ann ")) == Text("Ann"));
+		QVERIFY(name(QJsonValue::Null) == QString());
+		QVERIFY(name(QStringLiteral(" ")) == QString());
+		QVERIFY(!name(5));
+		QVERIFY(!name(QJsonObject()));
+		QVERIFY(!ParseWebxdcSenderName(QJsonObject()));
+		QVERIFY(!ParseWebxdcSenderName(QJsonObject{
+			{ QStringLiteral("error"), QJsonObject() } }));
+	}
+
+	void senderAddressIsTheFirstTransport() {
+		const auto transport = [](const char *address) {
+			return QJsonObject{
+				{ QStringLiteral("addr"), QString::fromLatin1(address) } };
+		};
+		auto list = QJsonArray();
+		QVERIFY(!ParseWebxdcSenderAddress(Reply(list)));
+		list.append(transport("a@example.org"));
+		list.append(transport("b@example.org"));
+		QVERIFY(ParseWebxdcSenderAddress(Reply(list))
+			== Text("a@example.org"));
+		QVERIFY(!ParseWebxdcSenderAddress(QJsonObject()));
+		QVERIFY(!ParseWebxdcSenderAddress(Reply(QJsonValue::Null)));
 	}
 
 };
