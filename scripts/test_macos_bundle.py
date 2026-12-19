@@ -4,6 +4,7 @@ import plistlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import macos_bundle
@@ -38,6 +39,7 @@ class MacosBundleTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        self.commands = {}
         self.app = self.root / 'Deltagram.app'
         self.main = self.add('MacOS/Telegram')
         with (self.app / 'Contents/Info.plist').open('wb') as plist:
@@ -46,13 +48,13 @@ class MacosBundleTests(unittest.TestCase):
     def add(self, name):
         path = self.app / 'Contents' / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.touch()
+        path.write_bytes(bytes.fromhex('cffaedfe'))
+        self.commands[path] = ([], [])
         return path
 
     def unresolved(self, deps, rpaths=(), binary=None):
-        commands = {self.main: ([], [])}
-        commands[binary or self.main] = (list(deps), list(rpaths))
-        return [dep for _, dep in macos_bundle.unresolved(self.app, commands)]
+        self.commands[binary or self.main] = (list(deps), list(rpaths))
+        return [dep for _, dep in macos_bundle.unresolved(self.app, self.commands)]
 
     def test_parse_skips_the_library_id(self):
         self.assertEqual(macos_bundle.parse_load_commands(OTOOL), (
@@ -97,9 +99,8 @@ class MacosBundleTests(unittest.TestCase):
     def test_verify_searches_the_main_binary_rpaths(self):
         library = self.add('Frameworks/libwebp.7.dylib')
         self.add('Frameworks/libsharpyuv.0.dylib')
-        commands = {self.main: ([], ['@executable_path/../Frameworks']),
-                    library: (['@rpath/libsharpyuv.0.dylib'], [])}
-        self.assertEqual(macos_bundle.unresolved(self.app, commands), [])
+        self.commands[self.main] = ([], ['@executable_path/../Frameworks'])
+        self.assertEqual(self.unresolved(['@rpath/libsharpyuv.0.dylib'], binary=library), [])
 
     def test_verify_rejects_missing_and_outside_rpath_links(self):
         (self.root / 'lib').mkdir()
@@ -110,18 +111,47 @@ class MacosBundleTests(unittest.TestCase):
     def test_verify_does_not_lend_the_main_rpaths_to_helpers(self):
         self.add('Frameworks/libwebp.7.dylib')
         helper = self.add('Helpers/TelegramWidgetHelper')
-        commands = {self.main: ([], ['@executable_path/../Frameworks']),
-                    helper: (['@rpath/libwebp.7.dylib'], [])}
-        self.assertEqual(macos_bundle.unresolved(self.app, commands),
-                         [(helper, '@rpath/libwebp.7.dylib')])
+        self.commands[self.main] = ([], ['@executable_path/../Frameworks'])
+        self.assertEqual(self.unresolved(['@rpath/libwebp.7.dylib'], binary=helper),
+                         ['@rpath/libwebp.7.dylib'])
 
     def test_verify_requires_the_cocoa_plugin(self):
-        self.assertEqual(macos_bundle.verify(self.app), 1)
-        self.add(macos_bundle.COCOA.removeprefix('Contents/'))
-        self.assertEqual(macos_bundle.verify(self.app), 0)
+        plugin = self.app / macos_bundle.COCOA
+        plugin.parent.mkdir(parents=True)
+        with mock.patch.object(macos_bundle, 'load_commands', return_value=([], [])):
+            self.assertEqual(macos_bundle.verify(self.app), 1)
+            plugin.touch()
+            self.assertEqual(macos_bundle.verify(self.app), 1, 'an empty file is no plugin')
+            self.add(macos_bundle.COCOA.removeprefix('Contents/'))
+            self.assertEqual(macos_bundle.verify(self.app), 0)
+
+    def test_verify_rejects_empty_files_and_links_out_of_the_app(self):
+        (self.add('Frameworks/libreal.dylib').parent / 'libempty.dylib').touch()
+        outside = self.root / 'libout.dylib'
+        outside.write_bytes(bytes.fromhex('cffaedfe'))
+        (self.app / 'Contents/Frameworks/libout.dylib').symlink_to(outside)
+        prefix = '@executable_path/../Frameworks/'
+        self.assertEqual(self.unresolved([prefix + 'libreal.dylib', prefix + 'libempty.dylib',
+                                          prefix + 'libout.dylib']),
+                         [prefix + 'libempty.dylib', prefix + 'libout.dylib'])
+
+    def test_verify_rejects_absolute_rpaths_into_the_app(self):
+        self.add('Frameworks/libfoo.dylib')
+        self.assertEqual(self.unresolved(['@rpath/libfoo.dylib'],
+                                         [str(self.app / 'Contents/Frameworks')]),
+                         ['@rpath/libfoo.dylib'])
+
+    def test_the_data_volume_is_not_a_system_path(self):
+        self.add('Frameworks/librnnoise.0.dylib')
+        path = '/System/Volumes/Data' + RNNOISE
+        self.assertEqual(self.unresolved([path]), [path])
+        self.assertEqual(macos_bundle.plan_relink(self.app, [path])[0],
+                         [(path, '@executable_path/../Frameworks/librnnoise.0.dylib')])
 
     def test_verify_accepts_the_system_swift_runtime(self):
         self.assertEqual(self.unresolved(['@rpath/libswiftCore.dylib'], ['/usr/lib/swift']), [])
+        compatibility = '@rpath/libswiftCompatibilitySpan.dylib'
+        self.assertEqual(self.unresolved([compatibility], ['/usr/lib/swift']), [compatibility])
 
 
 if __name__ == '__main__':

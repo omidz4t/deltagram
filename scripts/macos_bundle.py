@@ -15,7 +15,8 @@ import re
 import subprocess
 import sys
 
-SYSTEM = ('/usr/lib/', '/System/')
+# Not all of /System/: /System/Volumes/Data is the writable disk.
+SYSTEM = ('/usr/lib/', '/System/Library/')
 MACHO_MAGIC = {bytes.fromhex(m) for m in ('cffaedfe', 'cefaedfe', 'cafebabe', 'cafebabf')}
 # Qt opens this at startup by name, so no load command mentions it.
 COCOA = 'Contents/PlugIns/platforms/libqcocoa.dylib'
@@ -81,7 +82,7 @@ def unresolved(app, commands):
     commands maps each binary to its (dependencies, rpaths).
     """
     main = main_binary(app)
-    root = app.resolve()
+    bundled = {binary.resolve() for binary in commands}
 
     def expand(path, loader, executable):
         for token, base in (('@executable_path', executable.parent),
@@ -90,28 +91,31 @@ def unresolved(app, commands):
                 return str(base) + path[len(token):]
         return path
 
-    def inside(path):
-        path = Path(path)
-        return path.exists() and path.resolve().is_relative_to(root)
+    def carried(path):
+        return Path(path).resolve() in bundled
 
     problems = []
     for binary, (deps, rpaths) in commands.items():
         # Helpers run as their own process; everything else loads into the app's.
         helper = binary.parent in (main.parent, app / 'Contents/Helpers')
         executable = binary if helper else main
-        search = [expand(p, binary, executable) for p in rpaths]
+        # An absolute rpath, even into this app, stops working once the app moves.
+        search = [expand(p, binary, executable) for p in rpaths if p.startswith('@')]
         if not helper:
-            search += [expand(p, main, main) for p in commands[main][1]]
+            search += [expand(p, main, main) for p in commands[main][1] if p.startswith('@')]
+        swift = '/usr/lib/swift' in rpaths + ([] if helper else commands[main][1])
         for dep in deps:
             if dep.startswith(SYSTEM):
                 continue
             if dep.startswith('@rpath/'):
                 name = dep[len('@rpath/'):]
-                # The Swift runtime is part of macOS, in the dyld cache and not on disk.
-                found = (name.startswith('libswift') and '/usr/lib/swift' in search
-                         or any(inside(f'{p}/{name}') for p in search))
+                # The Swift runtime is part of macOS, in the dyld cache and not on
+                # disk. Its compatibility libraries are not, and must be bundled.
+                found = (swift and name.startswith('libswift')
+                         and not name.startswith('libswiftCompatibility')
+                         or any(carried(f'{p}/{name}') for p in search))
             else:
-                found = dep.startswith('@') and inside(expand(dep, binary, executable))
+                found = dep.startswith('@') and carried(expand(dep, binary, executable))
             if not found:
                 problems.append((binary, dep))
     return problems
@@ -136,8 +140,8 @@ def verify(app):
     problems = unresolved(app, commands)
     for binary, dep in problems:
         print(f'{binary.relative_to(app)} needs {dep}, which is not in the app', file=sys.stderr)
-    if not (app / COCOA).exists():
-        print(f'{COCOA} is missing, so Qt cannot start', file=sys.stderr)
+    if (app / COCOA) not in commands:
+        print(f'{COCOA} is missing or not a library, so Qt cannot start', file=sys.stderr)
         return 1
     if not problems:
         print(f'All {len(commands)} binaries load only bundled and system libraries.')
