@@ -5,7 +5,7 @@
 > [!WARNING]
 > **Experimental Project**
 >
-> - Native Qt desktop client combining [Telegram Desktop](https://github.com/telegramdesktop/tdesktop) (`v7.5.2`) as the UI donor with [Chatmail Core](https://github.com/chatmail/core) as the decentralized messaging backend, alongside real Telegram accounts.
+> - Native Qt desktop client combining [Telegram Desktop](https://github.com/telegramdesktop/tdesktop) (`v7.5.2`) as the UI donor with [Chatmail Core](https://github.com/chatmail/core) as the decentralized messaging backend.
 > - Features are actively evolving and not yet audited for production use.
 
 ---

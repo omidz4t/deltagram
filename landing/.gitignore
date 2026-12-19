@@ -1,0 +1,9 @@
+node_modules/
+.svelte-kit/
+build/
+src/lib/assets/releases.json
+src/lib/assets/repo.json
+.DS_Store
+.env
+.env.*
+!.env.example
