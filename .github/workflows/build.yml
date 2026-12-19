@@ -547,6 +547,7 @@ jobs:
           restore-keys: win64-qt6-v3-
 
       - name: Build Windows third-party libraries and Qt6 (on cache miss)
+        id: win-prepare
         if: steps.win-third-party.outputs.cache-hit != 'true' || steps.win-libs.outputs.cache-hit != 'true' || steps.win-qt6.outputs.cache-hit != 'true'
         shell: cmd
         run: |
@@ -566,7 +567,8 @@ jobs:
         uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
         with:
           path: ${{ env.TBUILD }}\ThirdParty
-          key: ${{ steps.win-third-party.outputs.cache-primary-key }}
+          # A failed build is kept for the next run to finish, never under the final key.
+          key: ${{ steps.win-third-party.outputs.cache-primary-key }}${{ steps.win-prepare.outcome != 'success' && format('-partial-{0}', github.run_id) || '' }}
 
       - name: Save Windows Libraries cache
         if: always() && steps.win-libs.outputs.cache-primary-key != '' && steps.win-libs.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
@@ -578,7 +580,7 @@ jobs:
             !${{ env.LibrariesPath }}\[qQ]t[_-]*
             ${{ env.LibrariesPath }}\cache_keys\*
             !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
-          key: ${{ steps.win-libs.outputs.cache-primary-key }}
+          key: ${{ steps.win-libs.outputs.cache-primary-key }}${{ steps.win-prepare.outcome != 'success' && format('-partial-{0}', github.run_id) || '' }}
 
       - name: Save Windows Qt6 cache
         if: always() && steps.win-qt6.outputs.cache-primary-key != '' && steps.win-qt6.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
@@ -587,7 +589,7 @@ jobs:
           path: |
             ${{ env.LibrariesPath }}\[qQ]t[_-]*
             ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
-          key: ${{ steps.win-qt6.outputs.cache-primary-key }}
+          key: ${{ steps.win-qt6.outputs.cache-primary-key }}${{ steps.win-prepare.outcome != 'success' && format('-partial-{0}', github.run_id) || '' }}
 
       - name: Restore Windows tdesktop_rust cache
         id: win-tdesktop-rust-cache
