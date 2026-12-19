@@ -18,6 +18,7 @@
 #include <vector>
 
 #ifdef Q_OS_UNIX
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -102,61 +103,79 @@ struct WebxdcStorageKey {
 	return folder + QStringLiteral("/deltagram-storage-id");
 }
 
+enum class WebxdcIdState {
+	Missing,
+	Unreadable,
+	Valid,
+};
+
+struct WebxdcStoredId {
+	WebxdcIdState state = WebxdcIdState::Unreadable;
+	QByteArray id;
+};
+
 // Never waits: a pipe with this name could block the startup.
-[[nodiscard]] inline std::optional<QByteArray> ReadWebxdcIdFile(
-		const QString &path) {
+[[nodiscard]] inline WebxdcStoredId LoadWebxdcStorageId(
+		const QString &folder) {
 	constexpr auto kLimit = 64;
+	const auto path = WebxdcStorageIdPath(folder);
+	auto text = QByteArray();
 #ifdef Q_OS_UNIX
+	const auto native = QFile::encodeName(path);
+	struct stat info = {};
+	if (::lstat(native.constData(), &info) != 0) {
+		return { (errno == ENOENT)
+			? WebxdcIdState::Missing
+			: WebxdcIdState::Unreadable };
+	} else if (!S_ISREG(info.st_mode)) {
+		return {};
+	}
 	const auto fd = ::open(
-		QFile::encodeName(path).constData(),
+		native.constData(),
 		O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0) {
-		return std::nullopt;
+		return {};
 	}
-	auto result = std::optional<QByteArray>();
-	struct stat info = {};
 	if (!::fstat(fd, &info) && S_ISREG(info.st_mode)) {
-		auto bytes = QByteArray(kLimit, Qt::Uninitialized);
-		const auto read = ::read(fd, bytes.data(), bytes.size());
-		if (read >= 0) {
-			result = bytes.left(int(read));
-		}
+		text.resize(kLimit);
+		const auto read = ::read(fd, text.data(), text.size());
+		text.resize(std::max(int(read), 0));
 	}
 	::close(fd);
-	return result;
 #else // Q_OS_UNIX
 	const auto info = QFileInfo(path);
+	if (!info.exists() && !info.isSymLink()) {
+		return { WebxdcIdState::Missing };
+	}
 	auto file = QFile(path);
-	return (info.isFile()
+	if (info.isFile()
 		&& !info.isSymLink()
-		&& file.open(QIODevice::ReadOnly))
-		? std::optional<QByteArray>(file.read(kLimit))
-		: std::nullopt;
+		&& file.open(QIODevice::ReadOnly)) {
+		text = file.read(kLimit);
+	}
 #endif // Q_OS_UNIX
+	const auto uuid = QUuid::fromString(QString::fromLatin1(text));
+	return (uuid.version() == QUuid::Random
+		&& text == uuid.toString().toLatin1())
+		? WebxdcStoredId{ WebxdcIdState::Valid, uuid.toRfc4122() }
+		: WebxdcStoredId();
 }
 
 [[nodiscard]] inline std::optional<QByteArray> ReadWebxdcStorageId(
 		const QString &folder) {
-	const auto bytes = ReadWebxdcIdFile(WebxdcStorageIdPath(folder));
-	if (!bytes) {
-		return std::nullopt;
-	}
-	const auto &text = *bytes;
-	const auto uuid = QUuid::fromString(QString::fromLatin1(text));
-	return (uuid.version() == QUuid::Random
-		&& text == uuid.toString().toLatin1())
-		? std::optional<QByteArray>(uuid.toRfc4122())
+	const auto stored = LoadWebxdcStorageId(folder);
+	return (stored.state == WebxdcIdState::Valid)
+		? std::optional<QByteArray>(stored.id)
 		: std::nullopt;
 }
 
 // An unreadable id is never replaced, that would orphan the data behind it.
 [[nodiscard]] inline std::optional<QByteArray> ResolveWebxdcStorageId(
 		const QString &folder) {
-	const auto path = WebxdcStorageIdPath(folder);
-	const auto info = QFileInfo(path);
-	if (info.exists() || info.isSymLink()) {
+	if (LoadWebxdcStorageId(folder).state != WebxdcIdState::Missing) {
 		return ReadWebxdcStorageId(folder);
 	}
+	const auto path = WebxdcStorageIdPath(folder);
 	const auto text = QUuid::createUuid().toString().toLatin1();
 	auto file = QSaveFile(path);
 	if (!file.open(QIODevice::WriteOnly)
@@ -195,7 +214,8 @@ using WebxdcExistingCall = std::function<void(
 	const QJsonArray &msgIds,
 	std::function<void(QJsonObject)> done)>;
 
-// Copied folders share an id, then removing one would empty the other.
+// Copied folders share an id, then removing one would empty the other. An
+// id that can't be read could be such a copy, so then nothing is listed.
 [[nodiscard]] inline std::vector<WebxdcRemoval> StoredWebxdcFolders(
 		const QString &root) {
 	auto result = std::vector<WebxdcRemoval>();
@@ -203,14 +223,16 @@ using WebxdcExistingCall = std::function<void(
 	const auto names = QDir(root).entryList(
 		QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks | QDir::Hidden);
 	for (const auto &name : names) {
-		const auto id = ReadWebxdcStorageId(root + '/' + name);
-		if (!id) {
+		const auto stored = LoadWebxdcStorageId(root + '/' + name);
+		if (stored.state == WebxdcIdState::Unreadable) {
+			return {};
+		} else if (stored.state == WebxdcIdState::Missing) {
 			continue;
 		}
-		++used[*id];
+		++used[stored.id];
 		const auto key = ParseWebxdcFolderName(name);
 		if (key && IsOwnWebxdcFolder(root, name)) {
-			result.push_back({ root, *key, *id });
+			result.push_back({ root, *key, stored.id });
 		}
 	}
 	result.erase(
@@ -269,6 +291,13 @@ inline void FindWebxdcRemovals(
 		}
 	}
 	return std::nullopt;
+}
+
+// Asked again right before each try, the folders may change meanwhile.
+[[nodiscard]] inline bool MayRemoveWebxdcStorage(
+		const WebxdcRemoval &removal) {
+	const auto now = FindWebxdcRemoval(removal.root, removal.key);
+	return now && (now->storageId == removal.storageId);
 }
 
 } // namespace Delta

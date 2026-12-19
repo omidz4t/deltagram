@@ -225,8 +225,10 @@ void ParseRangeHeaderFor(DataRequest &request, std::string_view header);
 void ClearStorageDataByToken(const std::string &token);
 #ifdef Q_OS_MAC
 // Retries while WebKit still holds the store, then reports if it is gone.
+// Before each try `allowed` may stop it.
 void RemoveStorageDataByToken(
 	const std::string &token,
+	std::function<bool()> allowed,
 	std::function<void(bool)> done);
 #endif // Q_OS_MAC
 [[nodiscard]] bool DeferTemporaryStorageRemoval(const QString &path);

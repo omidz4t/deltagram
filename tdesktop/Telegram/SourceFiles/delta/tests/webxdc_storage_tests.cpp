@@ -267,6 +267,65 @@ private slots:
 		QVERIFY(!called);
 	}
 
+	void lateDuplicateStopsTheRemoval() {
+		const auto root = QTemporaryDir();
+		const auto first = makeFolder(
+			root.path(),
+			QStringLiteral("acc1-msg1"));
+		QVERIFY(ResolveWebxdcStorageId(first).has_value());
+		auto held = std::function<void(QJsonObject)>();
+		auto found = std::vector<WebxdcRemoval>();
+		FindWebxdcRemovals(root.path(), [&](
+				int,
+				const QJsonArray &,
+				std::function<void(QJsonObject)> done) {
+			held = std::move(done);
+		}, [&](std::vector<WebxdcRemoval> list) {
+			found = std::move(list);
+		});
+		held(Reply(QJsonArray()));
+		QCOMPARE(int(found.size()), 1);
+		QVERIFY(MayRemoveWebxdcStorage(found.front()));
+		const auto second = makeFolder(
+			root.path(),
+			QStringLiteral("acc2-msg9"));
+		QVERIFY(QFile::copy(
+			WebxdcStorageIdPath(first),
+			WebxdcStorageIdPath(second)));
+		QVERIFY(!MayRemoveWebxdcStorage(found.front()));
+		QVERIFY(QDir(second).removeRecursively());
+		QVERIFY(MayRemoveWebxdcStorage(found.front()));
+	}
+
+	void unreadableIdStopsAllRemovals() {
+		const auto root = QTemporaryDir();
+		const auto good = makeFolder(
+			root.path(),
+			QStringLiteral("acc1-msg1"));
+		QVERIFY(ResolveWebxdcStorageId(good).has_value());
+		const auto removal = FindWebxdcRemoval(root.path(), { 1, 1 });
+		QVERIFY(removal.has_value());
+
+		const auto other = makeFolder(
+			root.path(),
+			QStringLiteral("acc2-msg2"));
+		QVERIFY(LoadWebxdcStorageId(other).state == WebxdcIdState::Missing);
+		QVERIFY(MayRemoveWebxdcStorage(*removal));
+
+		auto file = QFile(WebxdcStorageIdPath(other));
+		QVERIFY(file.open(QIODevice::WriteOnly));
+		file.close();
+		QVERIFY(LoadWebxdcStorageId(other).state
+			== WebxdcIdState::Unreadable);
+		QVERIFY(!MayRemoveWebxdcStorage(*removal));
+		QVERIFY(StoredWebxdcFolders(root.path()).empty());
+		QVERIFY(file.remove());
+		QVERIFY(QDir().mkpath(WebxdcStorageIdPath(other)));
+		QVERIFY(!MayRemoveWebxdcStorage(*removal));
+		QVERIFY(QDir().rmdir(WebxdcStorageIdPath(other)));
+		QVERIFY(MayRemoveWebxdcStorage(*removal));
+	}
+
 	void linksAreNeverFollowed() {
 #ifdef Q_OS_UNIX
 		const auto outside = QTemporaryDir();
