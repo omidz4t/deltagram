@@ -1,6 +1,12 @@
 # Changelog
 
-<!-- release-commit: aae160222a6a0c5ce1ccfad3f1d9309b67fa5d46 -->
+<!-- release-commit: eca76a754ac74a724115e4565b7517d650b24dfa -->
+
+## 0.13.1 (2026-12-19)
+
+### Bug Fixes
+- **macos**: link every bundled library from inside the app ([caa743a](https://github.com/omidz4t/deltagram/commit/caa743a93a53e353791b2534273a4a9102ffcfd0))
+- **macos**: close gaps in the bundle link check ([ef5a0da](https://github.com/omidz4t/deltagram/commit/ef5a0da50db09a9c38149e264eaefe21dd5a3eca))
 
 ## 0.13.0 (2026-12-19)
 
