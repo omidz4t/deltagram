@@ -12,8 +12,16 @@
 #include <QtCore/QUuid>
 
 #include <algorithm>
+#include <functional>
+#include <map>
 #include <optional>
 #include <vector>
+
+#ifdef Q_OS_UNIX
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif // Q_OS_UNIX
 
 // Decides which mini-app data may be deleted. When unsure, data is kept.
 namespace Delta {
@@ -94,14 +102,46 @@ struct WebxdcStorageKey {
 	return folder + QStringLiteral("/deltagram-storage-id");
 }
 
-[[nodiscard]] inline std::optional<QByteArray> ReadWebxdcStorageId(
-		const QString &folder) {
-	auto file = QFile(WebxdcStorageIdPath(folder));
-	if (QFileInfo(file.fileName()).isSymLink()
-		|| !file.open(QIODevice::ReadOnly)) {
+// Never waits: a pipe with this name could block the startup.
+[[nodiscard]] inline std::optional<QByteArray> ReadWebxdcIdFile(
+		const QString &path) {
+	constexpr auto kLimit = 64;
+#ifdef Q_OS_UNIX
+	const auto fd = ::open(
+		QFile::encodeName(path).constData(),
+		O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0) {
 		return std::nullopt;
 	}
-	const auto text = file.read(64);
+	auto result = std::optional<QByteArray>();
+	struct stat info = {};
+	if (!::fstat(fd, &info) && S_ISREG(info.st_mode)) {
+		auto bytes = QByteArray(kLimit, Qt::Uninitialized);
+		const auto read = ::read(fd, bytes.data(), bytes.size());
+		if (read >= 0) {
+			result = bytes.left(int(read));
+		}
+	}
+	::close(fd);
+	return result;
+#else // Q_OS_UNIX
+	const auto info = QFileInfo(path);
+	auto file = QFile(path);
+	return (info.isFile()
+		&& !info.isSymLink()
+		&& file.open(QIODevice::ReadOnly))
+		? std::optional<QByteArray>(file.read(kLimit))
+		: std::nullopt;
+#endif // Q_OS_UNIX
+}
+
+[[nodiscard]] inline std::optional<QByteArray> ReadWebxdcStorageId(
+		const QString &folder) {
+	const auto bytes = ReadWebxdcIdFile(WebxdcStorageIdPath(folder));
+	if (!bytes) {
+		return std::nullopt;
+	}
+	const auto &text = *bytes;
 	const auto uuid = QUuid::fromString(QString::fromLatin1(text));
 	return (uuid.version() == QUuid::Random
 		&& text == uuid.toString().toLatin1())
@@ -142,6 +182,93 @@ inline bool RemoveWebxdcFolder(
 		const QByteArray &storageId) {
 	return OwnsWebxdcStorage(root, name, storageId)
 		&& QDir(root + '/' + name).removeRecursively();
+}
+
+struct WebxdcRemoval {
+	QString root;
+	WebxdcStorageKey key;
+	QByteArray storageId;
+};
+
+using WebxdcExistingCall = std::function<void(
+	int accountId,
+	const QJsonArray &msgIds,
+	std::function<void(QJsonObject)> done)>;
+
+// Copied folders share an id, then removing one would empty the other.
+[[nodiscard]] inline std::vector<WebxdcRemoval> StoredWebxdcFolders(
+		const QString &root) {
+	auto result = std::vector<WebxdcRemoval>();
+	auto used = std::map<QByteArray, int>();
+	const auto names = QDir(root).entryList(
+		QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks | QDir::Hidden);
+	for (const auto &name : names) {
+		const auto id = ReadWebxdcStorageId(root + '/' + name);
+		if (!id) {
+			continue;
+		}
+		++used[*id];
+		const auto key = ParseWebxdcFolderName(name);
+		if (key && IsOwnWebxdcFolder(root, name)) {
+			result.push_back({ root, *key, *id });
+		}
+	}
+	result.erase(
+		std::remove_if(result.begin(), result.end(), [&](const auto &entry) {
+			return used[entry.storageId] > 1;
+		}),
+		result.end());
+	return result;
+}
+
+// Core answers for one profile at a time, with message ids alone, so each
+// answer may only decide about the folders of the profile it was asked for.
+inline void FindWebxdcRemovals(
+		const QString &root,
+		const WebxdcExistingCall &call,
+		std::function<void(std::vector<WebxdcRemoval>)> found) {
+	auto accounts = std::map<int, std::vector<WebxdcRemoval>>();
+	for (const auto &entry : StoredWebxdcFolders(root)) {
+		accounts[entry.key.accountId].push_back(entry);
+	}
+	for (const auto &[accountId, entries] : accounts) {
+		auto requested = std::vector<int>();
+		auto list = QJsonArray();
+		for (const auto &entry : entries) {
+			requested.push_back(entry.key.msgId);
+			list.append(entry.key.msgId);
+		}
+		call(accountId, list, [=, entries = entries](QJsonObject reply) {
+			const auto missing = WebxdcMissingMessages(reply, requested);
+			if (!missing) {
+				return;
+			}
+			auto result = std::vector<WebxdcRemoval>();
+			for (const auto &entry : entries) {
+				if (std::find(
+						missing->begin(),
+						missing->end(),
+						entry.key.msgId) != missing->end()) {
+					result.push_back(entry);
+				}
+			}
+			if (!result.empty()) {
+				found(std::move(result));
+			}
+		});
+	}
+}
+
+// For a message that Core says is deleted.
+[[nodiscard]] inline std::optional<WebxdcRemoval> FindWebxdcRemoval(
+		const QString &root,
+		WebxdcStorageKey key) {
+	for (const auto &entry : StoredWebxdcFolders(root)) {
+		if (entry.key == key) {
+			return entry;
+		}
+	}
+	return std::nullopt;
 }
 
 } // namespace Delta

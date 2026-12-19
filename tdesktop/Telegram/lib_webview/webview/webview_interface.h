@@ -172,6 +172,7 @@ struct Config {
 	std::function<void()> navigationStartHandler;
 	std::function<void(bool)> navigationDoneHandler;
 	std::function<void()> externalWindowCloseHandler;
+	std::function<void()> networkBlockFailedHandler; // Only on macOS.
 	std::function<void(bool)> fullscreenChangedHandler;
 	std::function<DialogResult(DialogArgs)> dialogHandler;
 	AsyncDialogHandler asyncDialogHandler;

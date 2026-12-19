@@ -653,6 +653,7 @@ private:
 	std::string _shellMessageToken;
 	std::string _messageToken = GenerateSecret();
 	bool _loadFailed = false;
+	int _hiddenGeneration = 0;
 	bool _externalWindowCloseAllowed = false;
 	bool _externalWindowClosePending = false;
 
@@ -2326,11 +2327,18 @@ void Instance::focus() {
 
 		// Give Wayland QPA time to process focus window change
 		// in case we're called by a click on unfocused window
+		const auto generation = _hiddenGeneration;
 		InvokeQueued(qApp, crl::guard(this, [=] {
+			if (_hiddenGeneration != generation) {
+				return;
+			}
 			::base::Platform::RunWithXdgActivationToken(crl::guard(
 				this,
 				[=](const QString &token) {
-					_helper.call_focus(token.toStdString(), nullptr);
+					// Focusing would show a window that was hidden meanwhile.
+					if (_helper && _hiddenGeneration == generation) {
+						_helper.call_focus(token.toStdString(), nullptr);
+					}
 				}));
 		}));
 		return;
@@ -2656,6 +2664,9 @@ void Instance::setInputBlocked(bool blocked) {
 
 void Instance::setVisible(bool visible) {
 	if (_remoting) {
+		if (!visible) {
+			++_hiddenGeneration;
+		}
 		if (!_helper) {
 			return;
 		}

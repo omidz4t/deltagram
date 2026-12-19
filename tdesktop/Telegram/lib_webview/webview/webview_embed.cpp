@@ -167,6 +167,7 @@ bool Window::createWebView(QWidget *parent, const WindowConfig &config) {
 		.navigationStartHandler = navigationStartHandler(),
 		.navigationDoneHandler = navigationDoneHandler(),
 		.externalWindowCloseHandler = externalWindowCloseHandler(),
+		.networkBlockFailedHandler = networkBlockFailedHandler(),
 		.fullscreenChangedHandler = fullscreenChangedHandler(),
 		.dialogHandler = dialogHandler(),
 		.asyncDialogHandler = asyncDialogHandler(),
@@ -426,6 +427,10 @@ void Window::setExternalWindowCloseHandler(Fn<void()> handler) {
 	_externalWindowCloseHandler = std::move(handler);
 }
 
+void Window::setNetworkBlockFailedHandler(Fn<void()> handler) {
+	_networkBlockFailedHandler = std::move(handler);
+}
+
 void Window::setFullscreenChangedHandler(Fn<void(bool)> handler) {
 	_fullscreenChangedHandler = std::move(handler);
 }
@@ -493,6 +498,16 @@ Fn<void()> Window::externalWindowCloseHandler() const {
 		if (_externalWindowCloseHandler) {
 			base::Integration::Instance().enterFromEventLoop([&] {
 				_externalWindowCloseHandler();
+			});
+		}
+	};
+}
+
+Fn<void()> Window::networkBlockFailedHandler() const {
+	return [=] {
+		if (_networkBlockFailedHandler) {
+			base::Integration::Instance().enterFromEventLoop([&] {
+				_networkBlockFailedHandler();
 			});
 		}
 	};
