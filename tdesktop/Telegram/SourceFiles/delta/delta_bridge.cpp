@@ -6,6 +6,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "delta/delta_calls.h"
 #include "delta/delta_theme.h"
 #include "delta/delta_webxdc.h"
+#include "delta/webxdc_storage.h"
 #include "delta/compose_queue_sender.h"
 #include "delta/profile_activity.h"
 #include "delta/profile_pause.h"
@@ -1320,6 +1321,7 @@ public:
 		QObject::connect(&_draftDebounce, &QTimer::timeout, [=] {
 			flushPendingDraft();
 		});
+		CleanupWebxdcStorage(_rpc);
 	}
 	~Bridge() {
 		CloseWebxdcForAccount(_accountId);
@@ -5109,7 +5111,21 @@ private:
 		if (kind == u"AccountsChanged"_q || kind == u"AccountsItemChanged"_q) {
 			refreshCachedProfiles();
 		}
+		if (kind == u"AccountsChanged"_q) {
+			CleanupWebxdcStorage(_rpc);
+		}
 		const auto context = envelope.value(u"contextId"_q);
+		if (const auto eventAccount = WebxdcPositiveId(context)) {
+			if (kind == u"WebxdcInstanceDeleted"_q) {
+				const auto msgId = WebxdcPositiveId(
+					event.value(u"msgId"_q));
+				NotifyWebxdcInstanceDeleted(
+					*eventAccount,
+					msgId.value_or(0));
+			} else if (kind == u"ChatDeleted"_q) {
+				NotifyWebxdcChatDeleted(*eventAccount, CoreEventChatId(event));
+			}
+		}
 		if (kind == u"IncomingCall"_q
 			|| kind == u"OutgoingCallAccepted"_q
 			|| kind == u"IncomingCallAccepted"_q
@@ -5145,7 +5161,6 @@ private:
 		if (kind == u"WebxdcInstanceDeleted"_q) {
 			const auto msgId = event.value(u"msgId"_q).toInt();
 			if (msgId > 0) {
-				NotifyWebxdcInstanceDeleted(_accountId, msgId);
 				WebxdcInfos.remove(msgId);
 				WebxdcIcons.remove(msgId);
 				WebxdcFetching.remove(msgId);
@@ -5158,7 +5173,6 @@ private:
 		if (kind == u"ChatDeleted"_q) {
 			if (eventChat > 0) {
 				_permissions->forget(_accountId, eventChat);
-				NotifyWebxdcChatDeleted(_accountId, eventChat);
 			}
 		} else if (kind == u"ChatModified"_q
 			|| kind == u"IncomingMsg"_q
@@ -7148,15 +7162,22 @@ void OpenWebxdcItem(
 		return;
 	}
 	const auto weakCtrl = base::make_weak(controller.get());
+	const auto request = RequestWebxdcOpen(accountId, chatId, parentId);
 	GlobalBridge->call(
 		u"get_webxdc_href"_q,
 		{ accountId, id },
-		[weakCtrl, accountId, chatId, parentId](QJsonObject reply) {
+		[weakCtrl, accountId, chatId, parentId, request](QJsonObject reply) {
 			if (const auto ctrl = weakCtrl.get()) {
 				const auto href = HasError(reply)
 					? QString()
 					: reply.value(u"result"_q).toString();
-				OpenWebxdc(ctrl, accountId, chatId, parentId, href);
+				OpenWebxdc(
+					ctrl,
+					accountId,
+					chatId,
+					parentId,
+					href,
+					request);
 			}
 		});
 }

@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "core/application.h"
 #include "delta/delta_bridge.h"
+#include "delta/delta_webxdc.h"
 #include "delta/unread_aggregation.h"
 
 #include "data/data_abstract_structure.h"
@@ -292,6 +293,7 @@ Application::~Application() {
 	// For example Domain::removeRedundantAccounts() is called from
 	// Domain::finish() and there is a violation on Ensures(started()).
 	closeAdditionalWindows();
+	Delta::CloseAllWebxdc();
 
 	_private->proxyRotation = nullptr;
 	_domain->finish();
@@ -1494,6 +1496,7 @@ void Application::lockByPasscode() {
 	_passcodeLock = true;
 	// After the lock observers: closing windows may run queued callbacks.
 	closeAdditionalWindows();
+	Delta::CloseAllWebxdc();
 	enumerateWindows([&](not_null<Window::Controller*> w) {
 		w->setupPasscodeLock();
 	});

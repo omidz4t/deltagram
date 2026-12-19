@@ -6,13 +6,16 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "delta/core_accounts_path.h"
 #include "delta/delta_bridge.h"
 #include "delta/delta_rpc.h"
+#include "delta/webxdc_storage.h"
 
 #include "base/weak_ptr.h"
+#include "core/application.h"
 #include "core/click_handler_types.h"
 #include "core/file_utilities.h"
 #include "main/main_session.h"
 #include "ui/boxes/confirm_box.h"
 #include "webview/webview_data_stream_memory.h"
+#include "webview/webview_dialog.h"
 #include "webview/webview_embed.h"
 #include "webview/webview_interface.h"
 #include "window/window_session_controller.h"
@@ -28,6 +31,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <QTemporaryFile>
 #include <QUrl>
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <tuple>
@@ -65,16 +69,18 @@ struct InstanceKey {
 	return u"Webxdc request failed."_q;
 }
 
-[[nodiscard]] QString ResolveWebxdcStorageDir(int accountId, int msgId) {
-	auto base = ResolveCoreAccountsPath();
+[[nodiscard]] QString WebxdcStorageRoot(
+		const std::shared_ptr<DeltaRpc> &rpc) {
+	// The saved path may already name a folder used only after a restart.
+	auto base = rpc ? rpc->accountsPath() : QString();
+	if (base.isEmpty()) {
+		base = ResolveCoreAccountsPath();
+	}
 	if (base.isEmpty()) {
 		base = QStandardPaths::writableLocation(
 			QStandardPaths::AppLocalDataLocation);
 	}
-	const auto dir = base
-		+ u"/.webxdc-storage/acc%1-msg%2"_q.arg(accountId).arg(msgId);
-	QDir().mkpath(dir);
-	return dir;
+	return base + u"/.webxdc-storage"_q;
 }
 
 [[nodiscard]] QString CleanArchivePath(const std::string &rawId) {
@@ -422,10 +428,12 @@ public:
 	[[nodiscard]] int chatId() const { return _chatId; }
 	[[nodiscard]] int msgId() const { return _msgId; }
 
-	void start(
+	// The webview constructor may run nested event loops.
+	[[nodiscard]] bool create(
 			const QJsonObject &info,
 			const QString &selfName,
-			const QString &href,
+			const QString &storageDir,
+			const QByteArray &storageId,
 			Fn<void()> onClosed) {
 		_onClosed = std::move(onClosed);
 		const auto name = info.value(u"name"_q).toString();
@@ -443,12 +451,11 @@ public:
 			info.value(u"isBroadcast"_q).toBool(false),
 			title);
 
-		const auto storageDir = ResolveWebxdcStorageDir(_accountId, _msgId);
 		Webview::WindowConfig config;
 		config.opaqueBg = st::windowBg->c;
 		config.storageId = Webview::StorageId{
 			.path = storageDir,
-			.token = u"webxdc-acc%1-msg%2"_q.arg(_accountId).arg(_msgId).toUtf8(),
+			.token = storageId,
 		};
 		config.dataProtocolOverride = u"webxdc"_q;
 		config.mode = Webview::WindowMode::External;
@@ -459,8 +466,7 @@ public:
 			if (const auto ctrl = _controller.get()) {
 				ctrl->showToast(u"WebKitGTK is unavailable; cannot open Webxdc app."_q);
 			}
-			closeNow();
-			return;
+			return false;
 		}
 
 		const auto weak = base::make_weak(this);
@@ -480,9 +486,13 @@ public:
 			if (scheme == u"about"_q || scheme == u"blob"_q) {
 				return !newWindow;
 			}
+#ifdef Q_OS_MAC
+			const auto isLocalData = (scheme == u"webxdc"_q);
+#else // Q_OS_MAC
 			const auto host = parsed.host().toLower();
 			const auto isLocalData = (scheme == u"http"_q && host == u"127.0.0.1"_q)
 				|| scheme == u"webxdc"_q;
+#endif // Q_OS_MAC
 			if (isLocalData && !newWindow) {
 				return true;
 			}
@@ -513,8 +523,7 @@ public:
 			}
 			return strong->handleDataRequest(std::move(request));
 		});
-
-		navigateHref(href);
+		return true;
 	}
 
 	void focus() {
@@ -544,6 +553,19 @@ public:
 		}
 		_window->navigateToData(target);
 		_window->focus();
+	}
+
+	// After this nothing more is done on behalf of the mini-app.
+	void detach() {
+		leaveRealtimeIfNeeded();
+		_onClosed = nullptr;
+		invalidate_weak_ptrs(this);
+	}
+
+	void hide() {
+		if (_window && _window->valid()) {
+			_window->setVisible(false);
+		}
 	}
 
 	void notifyStatusUpdate() {
@@ -832,23 +854,142 @@ private:
 	Fn<void()> _onClosed;
 };
 
+struct PendingOpen {
+	int chatId = 0;
+	int generation = 0;
+};
+
+struct StorageRemoval {
+	QString root;
+	InstanceKey key;
+};
+
 std::map<InstanceKey, std::unique_ptr<WebxdcInstance>> OpenInstances;
+std::vector<std::unique_ptr<WebxdcInstance>> ClosingInstances;
+std::vector<StorageRemoval> StorageRemovals;
+std::map<InstanceKey, PendingOpen> PendingOpens;
+int PendingOpenGeneration = 0;
+int InsideWebviewCall = 0;
+
+void RemoveStorages() {
+#ifdef Q_OS_MAC
+	for (const auto &[root, key] : base::take(StorageRemovals)) {
+		const auto name = WebxdcFolderName({ key.accountId, key.msgId });
+		const auto id = IsOwnWebxdcFolder(root, name)
+			? ReadWebxdcStorageId(root + '/' + name)
+			: std::nullopt;
+		if (!id || OpenInstances.contains(key)) {
+			continue;
+		}
+		// The folder is the only record of the data, so it has to go last.
+		Webview::RemoveStorageDataByToken(
+			id->toStdString(),
+			[=, root = root, id = *id](bool removed) {
+				if (removed) {
+					RemoveWebxdcFolder(root, name, id);
+				}
+			});
+	}
+#endif // Q_OS_MAC
+}
+
+void DestroyClosingInstances() {
+	Webview::RunWhenBlockingPopupFinished([] {
+		if (InsideWebviewCall) {
+			return;
+		}
+		base::take(ClosingInstances);
+
+		// WebKit refuses to remove data that a webview still uses.
+		RemoveStorages();
+	});
+}
+
+// Keeps all instances alive while one of them may run a nested loop.
+template <typename Callback>
+void CallWebview(Callback &&callback) {
+	++InsideWebviewCall;
+	callback();
+	--InsideWebviewCall;
+	DestroyClosingInstances();
+}
+
+void Navigate(not_null<WebxdcInstance*> instance, const QString &href) {
+	CallWebview([&] {
+		instance->navigateHref(href);
+	});
+}
+
+void CloseInstances(Fn<bool(InstanceKey, int chatId)> filter) {
+	for (auto i = begin(PendingOpens); i != end(PendingOpens);) {
+		if (filter(i->first, i->second.chatId)) {
+			i = PendingOpens.erase(i);
+		} else {
+			++i;
+		}
+	}
+	for (auto i = begin(OpenInstances); i != end(OpenInstances);) {
+		if (filter(i->first, i->second->chatId())) {
+			i->second->detach();
+			if (Webview::InsideBlockingPopup()) {
+				i->second->hide();
+			}
+			ClosingInstances.push_back(std::move(i->second));
+			i = OpenInstances.erase(i);
+		} else {
+			++i;
+		}
+	}
+	DestroyClosingInstances();
+}
+
+void CloseFromCallback(InstanceKey key) {
+	const auto i = OpenInstances.find(key);
+	if (i == end(OpenInstances)) {
+		return;
+	}
+	i->second->detach();
+	ClosingInstances.push_back(std::move(i->second));
+	OpenInstances.erase(i);
+
+	// The webview backend is still on the stack here.
+	crl::on_main([] {
+		DestroyClosingInstances();
+	});
+}
 
 } // namespace
+
+int RequestWebxdcOpen(int accountId, int chatId, int msgId) {
+	const auto generation = ++PendingOpenGeneration;
+	PendingOpens[InstanceKey{ accountId, msgId }] = {
+		.chatId = chatId,
+		.generation = generation,
+	};
+	return generation;
+}
 
 void OpenWebxdc(
 		not_null<Window::SessionController*> controller,
 		int accountId,
 		int chatId,
 		int msgId,
-		const QString &href) {
-	if (accountId <= 0 || msgId <= 0) {
+		const QString &href,
+		int request) {
+	if (accountId <= 0 || msgId <= 0 || Core::App().passcodeLocked()) {
 		return;
 	}
 	const auto key = InstanceKey{ accountId, msgId };
+	if (request) {
+		const auto i = PendingOpens.find(key);
+		if (i == end(PendingOpens) || i->second.generation != request) {
+			return;
+		}
+	}
 	if (const auto it = OpenInstances.find(key); it != OpenInstances.end()) {
+		PendingOpens.erase(key);
 		if (!href.isEmpty()) {
-			it->second->navigateHref(href);
+			Navigate(it->second.get(), href);
 		} else {
 			it->second->focus();
 		}
@@ -860,46 +1001,104 @@ void OpenWebxdc(
 		return;
 	}
 	const auto weakCtrl = base::make_weak(controller.get());
-	rpc->call(
+	const auto generation = request
+		? request
+		: RequestWebxdcOpen(accountId, chatId, msgId);
+	const auto finishPending = [=] {
+		const auto i = PendingOpens.find(key);
+		if (i == end(PendingOpens) || i->second.generation != generation) {
+			return;
+		}
+		PendingOpens.erase(i);
+	};
+	const auto stillWanted = [=, current = CaptureAccountGuard()] {
+		const auto i = PendingOpens.find(key);
+		return (i != end(PendingOpens))
+			&& (i->second.generation == generation)
+			&& current
+			&& current()
+			&& rpc->running()
+			&& !Core::App().passcodeLocked();
+	};
+	CallOwnedDeltaRpc(
+		rpc,
 		u"get_webxdc_info"_q,
 		{ accountId, msgId },
-		[weakCtrl, rpc, accountId, chatId, msgId, href](QJsonObject infoReply) {
+		[=](QJsonObject infoReply) {
 			const auto ctrl = weakCtrl.get();
-			if (!ctrl) {
+			if (!ctrl || !stillWanted()) {
+				finishPending();
 				return;
 			}
 			if (HasError(infoReply)) {
+				finishPending();
 				ctrl->showToast(ErrorText(infoReply));
 				return;
 			}
 			const auto info = infoReply.value(u"result"_q).toObject();
-			rpc->call(
+			CallOwnedDeltaRpc(
+				rpc,
 				u"get_config"_q,
 				{ accountId, u"displayname"_q },
-				[weakCtrl, rpc, accountId, chatId, msgId, href, info](QJsonObject cfgReply) {
+				[=](QJsonObject cfgReply) {
 					const auto ctrl = weakCtrl.get();
-					if (!ctrl) {
+					if (!ctrl || !stillWanted()) {
+						finishPending();
 						return;
 					}
-					const auto key = InstanceKey{ accountId, msgId };
 					if (const auto it = OpenInstances.find(key); it != OpenInstances.end()) {
+						finishPending();
 						if (href.isEmpty()) {
 							it->second->focus();
 						} else {
-							it->second->navigateHref(href);
+							Navigate(it->second.get(), href);
 						}
 						return;
 					}
 					const auto selfName = HasError(cfgReply)
 						? QString()
 						: cfgReply.value(u"result"_q).toString();
+					const auto root = WebxdcStorageRoot(rpc);
+					const auto name = WebxdcFolderName({ accountId, msgId });
+					const auto dir = root + '/' + name;
+					auto ready = QDir().mkpath(dir);
+					auto storageId = QByteArray();
+#ifdef Q_OS_MAC
+					if (ready && IsOwnWebxdcFolder(root, name)) {
+						storageId = ResolveWebxdcStorageId(dir).value_or(
+							QByteArray());
+					}
+					ready = !storageId.isEmpty();
+#endif // Q_OS_MAC
+					if (!ready) {
+						finishPending();
+						ctrl->showToast(u"Could not open the storage of this app, so it was not started."_q);
+						return;
+					}
 					auto instance = std::make_unique<WebxdcInstance>(
 						ctrl, rpc, accountId, chatId, msgId);
+					auto created = false;
+					CallWebview([&] {
+						created = instance->create(
+							info,
+							selfName,
+							dir,
+							storageId,
+							[key] { CloseFromCallback(key); });
+					});
+
+					// Anything could happen in a nested event loop.
+					const auto wanted = created
+						&& stillWanted()
+						&& !OpenInstances.contains(key);
+					finishPending();
+					if (!wanted) {
+						instance->detach();
+						return;
+					}
 					const auto raw = instance.get();
 					OpenInstances.emplace(key, std::move(instance));
-					raw->start(info, selfName, href, [key] {
-						OpenInstances.erase(key);
-					});
+					Navigate(raw, href);
 				});
 		});
 }
@@ -920,36 +1119,83 @@ void NotifyWebxdcRealtimeData(int accountId, int msgId, const QJsonArray &data) 
 }
 
 void NotifyWebxdcInstanceDeleted(int accountId, int msgId) {
-	OpenInstances.erase(InstanceKey{ accountId, msgId });
+	if (accountId <= 0 || msgId <= 0) {
+		return;
+	}
+	CloseInstances([=](InstanceKey key, int) {
+		return (key.accountId == accountId) && (key.msgId == msgId);
+	});
+#ifdef Q_OS_MAC
+	if (const auto rpc = SharedRpc()) {
+		StorageRemovals.push_back({
+			.root = WebxdcStorageRoot(rpc),
+			.key = { accountId, msgId },
+		});
+		DestroyClosingInstances();
+	}
+#endif // Q_OS_MAC
 }
 
 void NotifyWebxdcChatDeleted(int accountId, int chatId) {
-	std::vector<InstanceKey> toRemove;
-	for (const auto &[key, inst] : OpenInstances) {
-		if (key.accountId == accountId && inst->chatId() == chatId) {
-			toRemove.push_back(key);
-		}
+	if (accountId <= 0 || chatId <= 0) {
+		return;
 	}
-	for (const auto &key : toRemove) {
-		OpenInstances.erase(key);
-	}
+	CloseInstances([=](InstanceKey key, int keyChatId) {
+		return (key.accountId == accountId) && (keyChatId == chatId);
+	});
+	CleanupWebxdcStorage(SharedRpc());
 }
 
 void CloseWebxdcForAccount(int accountId) {
-	std::vector<InstanceKey> toRemove;
-	for (const auto &[key, inst] : OpenInstances) {
-		(void)inst;
-		if (key.accountId == accountId) {
-			toRemove.push_back(key);
-		}
-	}
-	for (const auto &key : toRemove) {
-		OpenInstances.erase(key);
-	}
+	CloseInstances([=](InstanceKey key, int) {
+		return (key.accountId == accountId);
+	});
 }
 
 void CloseAllWebxdc() {
-	OpenInstances.clear();
+	CloseInstances([](InstanceKey, int) { return true; });
+}
+
+void CleanupWebxdcStorage(std::shared_ptr<DeltaRpc> rpc) {
+#ifdef Q_OS_MAC
+	if (!rpc || !rpc->running()) {
+		return;
+	}
+	const auto root = WebxdcStorageRoot(rpc);
+	auto stored = std::map<int, std::vector<int>>();
+	const auto names = QDir(root).entryList(
+		QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+	for (const auto &name : names) {
+		if (const auto key = ParseWebxdcFolderName(name)) {
+			stored[key->accountId].push_back(key->msgId);
+		}
+	}
+	for (const auto &[accountId, msgIds] : stored) {
+		auto list = QJsonArray();
+		for (const auto msgId : msgIds) {
+			list.append(msgId);
+		}
+		// WHY: Core answers with an empty list for a removed profile. Only
+		// the folder is captured: dropping the last reference to the rpc
+		// inside of its own reply handler would destroy it there.
+		rpc->call(
+			u"get_existing_msg_ids"_q,
+			{ accountId, list },
+			[=, accountId = accountId, msgIds = msgIds](QJsonObject reply) {
+				const auto missing = WebxdcMissingMessages(reply, msgIds);
+				if (!missing) {
+					return;
+				}
+				for (const auto msgId : *missing) {
+					StorageRemovals.push_back({
+						.root = root,
+						.key = { accountId, msgId },
+					});
+				}
+				DestroyClosingInstances();
+			});
+	}
+#endif // Q_OS_MAC
 }
 
 } // namespace Delta

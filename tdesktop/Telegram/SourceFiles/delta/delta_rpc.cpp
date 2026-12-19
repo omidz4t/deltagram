@@ -295,6 +295,7 @@ void DeltaRpc::start(const QString &program, const QString &accountsPath) {
 	stop();
 	_stopping = false;
 	_failed = false;
+	_accountsPath = accountsPath;
 	_buffer.clear();
 	_stderrTail.clear();
 	_queuedWrites.clear();
