@@ -134,6 +134,10 @@ if [[ -f "$PLIST" ]]; then
     || /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "$PLIST"
 fi
 
+# Drop local symbols, about 600 MB that only a debugger reads. This breaks the
+# signature, so it must come before signing
+strip -x "$MAIN_BIN"
+
 # Ad-hoc sign so Apple Silicon macOS executes the bundle cleanly
 codesign --force --sign - "$APP_DST/Contents/MacOS/deltachat-rpc-server"
 codesign --force --sign - "$MAIN_BIN"
