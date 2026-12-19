@@ -23,7 +23,7 @@ When merging a newer upstream Telegram Desktop tag into `tdesktop/`, the followi
   - `tdesktop/AGENTS.md`
   - `tdesktop/Telegram/Resources/art/`, `winrc/`, and `icons/`
 - **Toolchain & CI cache stability**:
-  - `tdesktop/Telegram/build/qt_version.py` and `tdesktop/Telegram/build/prepare/prepare.py` stay pinned to Qt 6.11.2 unless Nix (`nix/flake.nix`) and the Windows/macOS CI caches are intentionally upgraded together.
+  - `tdesktop/Telegram/build/qt_version.py` and `tdesktop/Telegram/build/prepare/prepare.py` build the Windows libraries that `tdesktop/cmake` links, so take both from the same upstream commit as `tdesktop/cmake` (Qt 6.12.1 for `v7.5.2`). Linux (Nix) and macOS (Homebrew) get Qt elsewhere. Changing `prepare.py` makes Windows CI rebuild every library, about two hours.
   - `tdesktop/Telegram/CMakeLists.txt` keeps optional `ZXing` / `Qt6Multimedia` (`DELTA_HAS_ZXING`, `DELTA_HAS_QT_MULTIMEDIA`) for static Windows builds and includes all `delta/` sources.
 - **Submodule patches**:
   - `tdesktop/Telegram/lib_ui`: `ripple_animation.cpp` (empty-size guard), `gl_detection.cpp` (`QT_OPENGL=software` guard), `layer_widget.cpp` (smooth layer slide/fade transitions).
