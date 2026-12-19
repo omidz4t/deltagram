@@ -25,6 +25,8 @@ case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
     STATIC_LIB="tdesktop_rust.lib"
     CDYLIB="tdesktop_rust.dll"
+    # The app links the static C runtime (/MT), and Rust defaults to the DLL one.
+    export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
     ;;
   *)
     STATIC_LIB="libtdesktop_rust.a"
