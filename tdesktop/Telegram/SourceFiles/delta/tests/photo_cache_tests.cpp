@@ -1,6 +1,5 @@
 #include "photo_cache.h"
 
-#include <QImageWriter>
 #include <QtTest/QtTest>
 
 using namespace Delta;
@@ -33,6 +32,18 @@ void SetModified(const QString &path, qint64 msecs) {
 
 [[nodiscard]] PhotoStamp Stamp(const QString &path) {
 	return { .path = path, .size = 1, .modified = 1 };
+}
+
+// Orientation 6: stored on its side, shown rotated by 90 degrees.
+[[nodiscard]] QByteArray WithExifRotation(const QString &jpeg) {
+	auto file = QFile(jpeg);
+	if (!file.open(QIODevice::ReadOnly)) {
+		return {};
+	}
+	const auto exif = QByteArray::fromHex(
+		"ffe10022" "457869660000" "4d4d002a00000008"
+		"0001" "0112000300000001" "00060000" "00000000");
+	return file.readAll().insert(2, exif);
 }
 
 } // namespace
@@ -134,6 +145,39 @@ private slots:
 		QVERIFY(cache.find(1, Stamp(u"b"_s)).first.isNull());
 	}
 
+	void decodesOncePerFileContents() {
+		auto dir = QTemporaryDir();
+		const auto path = dir.filePath(u"a.jpg"_s);
+		WriteFile(path, "one");
+		SetModified(path, 1'000'000'000'000);
+
+		auto cache = PhotoCache(1000);
+		auto decoded = 0;
+		auto result = MakeContent(10, "first");
+		const auto read = [&] {
+			return cache.read(1, path, [&](const QString &) {
+				++decoded;
+				return result;
+			});
+		};
+		QCOMPARE(read().second, QByteArray("first"));
+		QCOMPARE(read().second, QByteArray("first"));
+		QCOMPARE(decoded, 1);
+
+		// Replaced by a file of the same size.
+		WriteFile(path, "two");
+		SetModified(path, 1'000'000'000'001);
+		result = MakeContent(10, "second");
+		QCOMPARE(read().second, QByteArray("second"));
+		QCOMPARE(decoded, 2);
+
+		// A missing file drops its entry and is not decoded.
+		QVERIFY(QFile::remove(path));
+		QVERIFY(read().first.isNull());
+		QCOMPARE(decoded, 2);
+		QCOMPARE(cache.used(), qint64(0));
+	}
+
 	void removesAndClears() {
 		auto cache = PhotoCache(1000);
 		cache.put(1, Stamp(u"1"_s), MakeContent(10));
@@ -157,10 +201,14 @@ private slots:
 		QCOMPARE(ReadPhotoDimensions(plain), QSize(40, 30));
 
 		const auto rotated = dir.filePath(u"rotated.jpg"_s);
-		auto writer = QImageWriter(rotated, "JPG");
-		writer.setTransformation(QImageIOHandler::TransformationRotate90);
-		QVERIFY(writer.write(image));
+		WriteFile(rotated, WithExifRotation(plain));
+		QCOMPARE(QImageReader(rotated).size(), QSize(40, 30));
 		QCOMPARE(ReadPhotoDimensions(rotated), QSize(30, 40));
+
+		const auto svg = dir.filePath(u"svg.jpg"_s);
+		WriteFile(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\""
+			" width=\"40\" height=\"30\"></svg>");
+		QVERIFY(ReadPhotoDimensions(svg).isEmpty());
 
 		// The extension does not decide the format.
 		const auto renamed = dir.filePath(u"png.jpg"_s);

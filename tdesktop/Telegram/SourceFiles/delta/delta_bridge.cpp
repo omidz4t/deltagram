@@ -452,6 +452,22 @@ QHash<QString, PendingUpload> PendingUploads;
 	return u"audio/ogg"_q;
 }
 
+[[nodiscard]] PhotoCache::Content ReadPhotoFile(
+		quint64 photoId,
+		const QString &path) {
+	return PhotoImages.read(photoId, path, [](const QString &file) {
+		const auto limit = PhotoData::SideLimit();
+		auto read = Images::Read({
+			.path = file,
+			.maxSize = QSize(limit, limit),
+			.returnContent = true,
+		});
+		return PhotoCache::Content(
+			std::move(read.image),
+			std::move(read.content));
+	});
+}
+
 [[nodiscard]] MTPMessageMedia MakePhotoMedia(
 		int id,
 		const QString &path,
@@ -459,19 +475,19 @@ QHash<QString, PendingUpload> PendingUploads;
 		int height,
 		qint64 bytes,
 		int date) {
+	const auto photoId = MessageMediaId(id);
 	auto w = width;
 	auto h = height;
 	if (w <= 0 || h <= 0) {
 		auto size = ReadPhotoDimensions(path);
 		if (size.isEmpty()) {
-			size = QImage(path).size();
+			size = ReadPhotoFile(photoId, path).first.size();
 		}
 		w = size.width();
 		h = size.height();
 	}
-	const auto photoId = MessageMediaId(id);
 	PhotoFiles.insert(photoId, path);
-	// The file is not read here: this runs for each photo in a history page
+	// The file is not decoded here: this runs for each photo in a history page
 	// and for each event on a message, shown or not. PhotoImage() decodes it
 	// when a media view is created.
 	const auto size = MTP_photoSize(
@@ -1339,7 +1355,7 @@ public:
 		DeleteChatHistory(_rpc, _accountScope, _accountId,
 			chatForPeerUser(self ? kSelfUserId : userId),
 			!justClear && !self, revoke, [=](HistoryDeletionResult result) {
-				for (const auto id : result.deletedIds) _deletedMessages.insert(id);
+				for (const auto id : result.deletedIds) markDeleted(id);
 				_reload.start();
 				if (!result.error.isEmpty()) reportError(result.error);
 				if (done) done(std::move(result));
@@ -2488,6 +2504,13 @@ public:
 			});
 	}
 
+	void markDeleted(int messageId) {
+		_deletedMessages.insert(messageId);
+		const auto photoId = MessageMediaId(messageId);
+		PhotoFiles.remove(photoId);
+		PhotoImages.remove(photoId);
+	}
+
 	[[nodiscard]] MTPMessage buildMessageFromJson(
 			int userId,
 			const QJsonObject &data) {
@@ -2824,7 +2847,7 @@ public:
 					reportError(error);
 					return fail(instance, requestId, u"DELTA_DELETE_FAILED"_q);
 				}
-				for (const auto &id : ids) _deletedMessages.insert(id.toInt());
+				for (const auto &id : ids) markDeleted(id.toInt());
 				_reload.start();
 				const auto boxed = MTPmessages_AffectedMessages(
 					MTP_messages_affectedMessages(MTP_int(0), MTP_int(0)));
@@ -5177,8 +5200,7 @@ private:
 			const auto chatId = event.value(u"chatId"_q).toInt();
 			const auto msgId = event.value(u"msgId"_q).toInt();
 			if (chatId > 0 && msgId > 0) {
-				_deletedMessages.insert(msgId);
-				PhotoImages.remove(MessageMediaId(msgId));
+				markDeleted(msgId);
 				const auto peerId = peerFromUser(UserId(peerUserForChat(chatId)));
 				if (const auto item = _session->data().message(peerId, MsgId(msgId))) {
 					item->destroy();
@@ -6757,7 +6779,7 @@ void DeleteMessages(const QVector<int> &ids, bool revoke, Fn<void()> done) {
 			if (!error.isEmpty()) {
 				bridge->reportError(error);
 			} else {
-				for (const auto id : ids) bridge->_deletedMessages.insert(id);
+				for (const auto id : ids) bridge->markDeleted(id);
 				bridge->_reload.start();
 				if (done) done();
 			}
@@ -7434,24 +7456,7 @@ std::pair<QImage, QByteArray> PhotoImage(not_null<PhotoData*> photo) {
 	if (!OwnsSession(&photo->session())) {
 		return {};
 	}
-	// Taken before reading, so a file replaced meanwhile won't match later.
-	const auto stamp = ReadPhotoStamp(PhotoFiles.value(qint64(photo->id)));
-	if (!stamp) {
-		return {};
-	}
-	auto cached = PhotoImages.find(photo->id, stamp);
-	if (!cached.first.isNull()) {
-		return cached;
-	}
-	const auto limit = PhotoData::SideLimit();
-	auto read = Images::Read({
-		.path = stamp.path,
-		.maxSize = QSize(limit, limit),
-		.returnContent = true,
-	});
-	auto result = std::pair(std::move(read.image), std::move(read.content));
-	PhotoImages.put(photo->id, stamp, result);
-	return result;
+	return ReadPhotoFile(photo->id, PhotoFiles.value(qint64(photo->id)));
 }
 
 void FetchUrl(const QString &url, Fn<void(QByteArray, QString)> done) {

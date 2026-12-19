@@ -46,9 +46,13 @@ struct PhotoStamp {
 }
 
 // Dimensions as shown, with the EXIF rotation applied, from the header only.
+// Empty for an SVG: Qt would load the whole document, without sanitizing it.
 [[nodiscard]] inline QSize ReadPhotoDimensions(const QString &path) {
 	auto reader = QImageReader(path);
 	reader.setDecideFormatFromContent(true);
+	if (reader.format().toLower().startsWith("svg")) {
+		return {};
+	}
 	const auto size = reader.size();
 	const auto rotated = reader.transformation()
 		& QImageIOHandler::TransformationRotate90;
@@ -65,6 +69,22 @@ public:
 	}
 	PhotoCache(const PhotoCache &) = delete;
 	PhotoCache &operator=(const PhotoCache &) = delete;
+
+	// Calls decode(path) only when the file is not here as it is on disk now.
+	template <typename Decode>
+	[[nodiscard]] Content read(
+			quint64 id,
+			const QString &path,
+			Decode &&decode) {
+		// Taken before reading, so a file replaced meanwhile won't match.
+		const auto stamp = ReadPhotoStamp(path);
+		auto result = find(id, stamp);
+		if (stamp && result.first.isNull()) {
+			result = decode(path);
+			put(id, stamp, result);
+		}
+		return result;
+	}
 
 	// An entry made from other file contents is dropped, not returned.
 	[[nodiscard]] Content find(quint64 id, const PhotoStamp &stamp) {
