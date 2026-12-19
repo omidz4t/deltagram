@@ -15,7 +15,7 @@ The root file [`TDESKTOP_UPSTREAM`](../TDESKTOP_UPSTREAM) is the single source o
 
 When merging a newer upstream Telegram Desktop tag into `tdesktop/`, the following Deltagram-owned files and customizations must always be preserved:
 
-- **Core backend & UI**: everything under `tdesktop/Telegram/SourceFiles/delta/` and `tdesktop/Telegram/ThirdParty/tgcalls/tgcalls/DeltaCallEngine.{h,cpp}`.
+- **Core backend & UI**: everything under `tdesktop/Telegram/SourceFiles/delta/` and `tdesktop/Telegram/ThirdParty/tgcalls/tgcalls/DeltaCallEngine.{h,cpp}`, `DeltaLazyCapturer.h`.
 - **Deltagram branding & versioning**:
   - `tdesktop/Telegram/build/version`
   - `tdesktop/Telegram/SourceFiles/core/version.h`

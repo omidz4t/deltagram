@@ -79,6 +79,7 @@ PRIVATE
     v2/InstanceV2Impl.h
     DeltaCallEngine.cpp
     DeltaCallEngine.h
+    DeltaLazyCapturer.h
     v2/MtProtoIceTransport.cpp
     v2/MtProtoIceTransport.h
     v2/NativeNetworkingImpl.cpp
