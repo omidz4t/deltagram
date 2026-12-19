@@ -385,6 +385,27 @@ jobs:
             macos-compile-v3-${{ runner.arch }}-
             macos-compile-v2-${{ runner.arch }}-${{ env.MACOS_CACHE_KEY }}-
 
+      - name: Run the mini-app storage tests
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wst"
+          cat > "$RUNNER_TEMP/wst/CMakeLists.txt" <<CM
+          cmake_minimum_required(VERSION 3.25)
+          project(wst CXX)
+          set(CMAKE_CXX_STANDARD 20)
+          set(CMAKE_AUTOMOC ON)
+          find_package(Qt6 REQUIRED COMPONENTS Core Test)
+          enable_testing()
+          set(d "$GITHUB_WORKSPACE/tdesktop/Telegram/SourceFiles/delta")
+          add_executable(t "\${d}/tests/webxdc_storage_tests.cpp")
+          target_include_directories(t PRIVATE "\${d}")
+          target_link_libraries(t PRIVATE Qt6::Core Qt6::Test)
+          add_test(NAME t COMMAND t)
+          CM
+          cmake -S "$RUNNER_TEMP/wst" -B "$RUNNER_TEMP/wst/b" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_PREFIX_PATH=/opt/homebrew
+          cmake --build "$RUNNER_TEMP/wst/b"
+          "$RUNNER_TEMP/wst/b/t"
+
       - name: Compile Deltagram for macOS arm64
         env:
           TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
@@ -439,6 +460,15 @@ jobs:
 
       - name: Package macOS DMG with bundled Core v2.69.0
         run: bash scripts/package-macos.sh data/tdesktop-macos
+
+      - name: Keep the preview DMG
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: preview-dmg
+          path: |
+            dist/Deltagram-*.dmg
+            dist/Deltagram-*.dmg.sha256
+          retention-days: 3
 
       - name: Save macOS deploy cache
         if: steps.macos-deploy-cache.outputs.cache-primary-key != '' && steps.macos-deploy-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
