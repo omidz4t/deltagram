@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: 4a2bc872712fcfdf42e95755bb594a4055796548 -->
+<!-- release-commit: d1aed13c2beb8523db79b11ba194692b9022646c -->
+
+## 0.12.1 (2026-12-19)
+
+### Bug Fixes
+- **landing**: ensure src/lib/assets exists before writing GitHub snapshots ([d1aed13](https://github.com/omidz4t/deltagram/commit/d1aed13c2beb8523db79b11ba194692b9022646c))
 
 ## 0.12.0 (2026-12-15)
 

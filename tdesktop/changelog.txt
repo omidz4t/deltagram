@@ -1,3 +1,7 @@
+0.12.1 (19.12.26)
+
+- landing: ensure src/lib/assets exists before writing GitHub snapshots
+
 0.12.0 (15.12.26)
 
 - linux: bundle and enable xdgdesktopportal platform theme
