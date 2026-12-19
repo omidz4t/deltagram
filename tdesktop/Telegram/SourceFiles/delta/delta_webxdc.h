@@ -9,6 +9,9 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <QJsonArray>
 #include <QString>
 
+#include <memory>
+
+class DeltaRpc;
 class HistoryItem;
 
 namespace Window {
@@ -33,5 +36,8 @@ void NotifyWebxdcInstanceDeleted(int accountId, int msgId);
 void NotifyWebxdcChatDeleted(int accountId, int chatId);
 void CloseWebxdcForAccount(int accountId);
 void CloseAllWebxdc();
+
+// Removes the data of mini-apps that Core doesn't have, for all profiles.
+void CleanupWebxdcStorage(std::shared_ptr<DeltaRpc> rpc);
 
 } // namespace Delta

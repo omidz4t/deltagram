@@ -1320,6 +1320,7 @@ public:
 		QObject::connect(&_draftDebounce, &QTimer::timeout, [=] {
 			flushPendingDraft();
 		});
+		CleanupWebxdcStorage(_rpc);
 	}
 	~Bridge() {
 		CloseWebxdcForAccount(_accountId);
@@ -5109,7 +5110,19 @@ private:
 		if (kind == u"AccountsChanged"_q || kind == u"AccountsItemChanged"_q) {
 			refreshCachedProfiles();
 		}
+		if (kind == u"AccountsChanged"_q) {
+			CleanupWebxdcStorage(_rpc);
+		}
 		const auto context = envelope.value(u"contextId"_q);
+		if (const auto eventAccount = context.toInt(_accountId)) {
+			if (kind == u"WebxdcInstanceDeleted"_q) {
+				NotifyWebxdcInstanceDeleted(
+					eventAccount,
+					event.value(u"msgId"_q).toInt());
+			} else if (kind == u"ChatDeleted"_q) {
+				NotifyWebxdcChatDeleted(eventAccount, CoreEventChatId(event));
+			}
+		}
 		if (kind == u"IncomingCall"_q
 			|| kind == u"OutgoingCallAccepted"_q
 			|| kind == u"IncomingCallAccepted"_q
@@ -5145,7 +5158,6 @@ private:
 		if (kind == u"WebxdcInstanceDeleted"_q) {
 			const auto msgId = event.value(u"msgId"_q).toInt();
 			if (msgId > 0) {
-				NotifyWebxdcInstanceDeleted(_accountId, msgId);
 				WebxdcInfos.remove(msgId);
 				WebxdcIcons.remove(msgId);
 				WebxdcFetching.remove(msgId);
@@ -5158,7 +5170,6 @@ private:
 		if (kind == u"ChatDeleted"_q) {
 			if (eventChat > 0) {
 				_permissions->forget(_accountId, eventChat);
-				NotifyWebxdcChatDeleted(_accountId, eventChat);
 			}
 		} else if (kind == u"ChatModified"_q
 			|| kind == u"IncomingMsg"_q

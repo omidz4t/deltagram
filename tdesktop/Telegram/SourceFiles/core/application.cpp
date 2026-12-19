@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "core/application.h"
 #include "delta/delta_bridge.h"
+#include "delta/delta_webxdc.h"
 #include "delta/unread_aggregation.h"
 
 #include "data/data_abstract_structure.h"
@@ -267,6 +268,7 @@ void Application::closeAdditionalWindows() {
 	}
 	_iv->closeAll();
 	Iv::Editor::CloseAllWindows();
+	Delta::CloseAllWebxdc();
 }
 
 Application::~Application() {
