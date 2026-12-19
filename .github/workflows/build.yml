@@ -533,8 +533,8 @@ jobs:
             !${{ env.LibrariesPath }}\[qQ]t[_-]*
             ${{ env.LibrariesPath }}\cache_keys\*
             !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
-          key: win64-libs-v2-${{ env.WIN_CACHE_KEY }}
-          restore-keys: win64-libs-v2-
+          key: win64-libs-v3-${{ env.WIN_CACHE_KEY }}
+          restore-keys: win64-libs-v3-
 
       - name: Restore Windows Qt6 cache
         id: win-qt6
@@ -543,14 +543,14 @@ jobs:
           path: |
             ${{ env.LibrariesPath }}\[qQ]t[_-]*
             ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
-          key: win64-qt6-v2-${{ env.WIN_CACHE_KEY }}
-          restore-keys: win64-qt6-v2-
+          key: win64-qt6-v3-${{ env.WIN_CACHE_KEY }}
+          restore-keys: win64-qt6-v3-
 
       - name: Build Windows third-party libraries and Qt6 (on cache miss)
         if: steps.win-third-party.outputs.cache-hit != 'true' || steps.win-libs.outputs.cache-hit != 'true' || steps.win-qt6.outputs.cache-hit != 'true'
         shell: cmd
         run: |
-          call "%TBUILD%\tdesktop\Telegram\build\prepare\win.bat" silent qt6
+          call "%TBUILD%\tdesktop\Telegram\build\prepare\win.bat" silent
 
       - name: Prune intermediate build objects in Windows Libraries
         if: always() && env.LibrariesPath != '' && (steps.win-libs.outputs.cache-hit != 'true' || steps.win-qt6.outputs.cache-hit != 'true')
@@ -638,7 +638,6 @@ jobs:
           cd /d "%TBUILD%\tdesktop\Telegram"
           call configure.bat ^
             -G "Ninja Multi-Config" ^
-            qt6 ^
             %API_ARGS% ^
             -D CMAKE_CONFIGURATION_TYPES=Release ^
             -D CMAKE_C_COMPILER_LAUNCHER=ccache ^
