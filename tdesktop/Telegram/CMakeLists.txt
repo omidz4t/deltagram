@@ -1773,6 +1773,7 @@ PRIVATE
     delta/core_profile_actions.h
     delta/account_backend.h
     delta/unread_aggregation.h
+    delta/webxdc_storage.h
     delta/backend_choice.cpp
     delta/backend_choice.h
     delta/full_message.h
