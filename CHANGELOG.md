@@ -1,6 +1,31 @@
 # Changelog
 
-<!-- release-commit: 5f361aa5d413b6ddd27182e730cf9694978afeea -->
+<!-- release-commit: 87398c721577bbcd8785bb7655d51eae4594a5c2 -->
+
+## 0.14.1 (2026-12-19)
+
+### Bug Fixes
+- **webxdc**: keep data when its folder or core's answer is unclear ([9ecc7b5](https://github.com/omidz4t/deltagram/commit/9ecc7b530612c29a6424f397bf14a45cdac10ad9))
+- **webxdc**: look up the sender with keys that core knows ([87398c7](https://github.com/omidz4t/deltagram/commit/87398c721577bbcd8785bb7655d51eae4594a5c2))
+
+## 0.14.0 (2026-12-19)
+
+### Features
+- **webxdc**: ask before a mini-app sends a message ([a960c8e](https://github.com/omidz4t/deltagram/commit/a960c8eb8af847030e9bf8992abc6a6f2a643e24))
+
+### Bug Fixes
+- **windows**: check out the rust patches with lf endings ([eb781ef](https://github.com/omidz4t/deltagram/commit/eb781ef00dff7ce10d10d195db4caec477a44850))
+- **windows**: build tdesktop_rust against the static c runtime ([841e579](https://github.com/omidz4t/deltagram/commit/841e579a4c09941aa49f70f47579756186321b40))
+- **windows**: link tdesktop_rust with the msvc linker ([06d6e7a](https://github.com/omidz4t/deltagram/commit/06d6e7a83da9c63204f3a22933759bdac14c89da))
+- **webxdc**: stop the crash when opening a mini-app on macos ([ca5409c](https://github.com/omidz4t/deltagram/commit/ca5409cf869bec8894ef6cc97c8b525553675fd6))
+- **webview**: keep malformed storage tokens away from webkit on macos ([f5e4ee9](https://github.com/omidz4t/deltagram/commit/f5e4ee99cf6c534f9a6d93467a7fecd533bdb7b1))
+- **webview**: open mini-apps in a real, offline window on macos ([f386d35](https://github.com/omidz4t/deltagram/commit/f386d3506f5ef02740c976acdc50f5c6771e76c9))
+- **webxdc**: close mini-apps safely and remove their data on macos ([0da6182](https://github.com/omidz4t/deltagram/commit/0da618261405129b5e9110b477342d0b98353846))
+- **macos**: give deltagram its own bundle identifier ([0da6dc4](https://github.com/omidz4t/deltagram/commit/0da6dc4c74436bf51491d8418eb411eece328b45))
+- **webview**: cut mini-apps off the network below webkit's rules ([61dd023](https://github.com/omidz4t/deltagram/commit/61dd0236527fb5e596963487aa24f1ac20410519))
+- **webxdc**: keep mini-app data apart and delete only what is certain ([a327fe7](https://github.com/omidz4t/deltagram/commit/a327fe73c080f9eea03c5261dfb6095be4b58b41))
+- **macos**: refuse to package the app under another identifier ([b2216be](https://github.com/omidz4t/deltagram/commit/b2216be339b94395eb06e66e8c9c4d64d50dc819))
+- **webxdc**: send only what the user was shown ([db0b68b](https://github.com/omidz4t/deltagram/commit/db0b68b2cd84e6117ae9dc3eac0609e3e02d5550))
 
 ## 0.13.2 (2026-12-19)
 
