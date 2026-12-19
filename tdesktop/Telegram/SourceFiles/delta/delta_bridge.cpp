@@ -30,6 +30,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "delta/message_download.h"
 #include "delta/message_capabilities.h"
 #include "delta/media_identity.h"
+#include "delta/photo_cache.h"
 #include "delta/avatar_image.h"
 
 #include "base/weak_ptr.h"
@@ -115,6 +116,8 @@ namespace {
 
 constexpr int kSelfUserId = int(Main::kCoreSessionSelfBare);
 static_assert(kSelfUserId == 1'000'000);
+// About 19 photos of 1280x960, or 4 at the 2560 px side limit.
+constexpr auto kPhotoCacheLimit = qint64(96) * 1024 * 1024;
 [[nodiscard]] qint64 MessageMediaId(int messageId);
 
 [[nodiscard]] bool HasError(const QJsonObject &reply) {
@@ -257,6 +260,7 @@ void RememberSubtitle(int userId, qint64 lastSeen, const QString &line) {
 }
 
 QHash<qint64, QString> PhotoFiles;
+PhotoCache PhotoImages(kPhotoCacheLimit);
 QHash<qint64, QString> DocumentFiles;
 QHash<int, QJsonObject> CoreMessages;
 QHash<int, int> CoreReadReceipts;
@@ -458,55 +462,23 @@ QHash<QString, PendingUpload> PendingUploads;
 	auto w = width;
 	auto h = height;
 	if (w <= 0 || h <= 0) {
-		const auto image = QImage(path);
-		if (!image.isNull()) {
-			w = image.width();
-			h = image.height();
+		auto size = ReadPhotoDimensions(path);
+		if (size.isEmpty()) {
+			size = QImage(path).size();
 		}
+		w = size.width();
+		h = size.height();
 	}
 	const auto photoId = MessageMediaId(id);
 	PhotoFiles.insert(photoId, path);
-	auto read = Images::Read({
-		.path = path,
-		.maxSize = QSize(1280, 1280),
-		.returnContent = true,
-	});
-	auto shown = std::move(read.image);
-	auto fileBytes = std::move(read.content);
-	if (fileBytes.isEmpty() && bytes > 0 && bytes <= 8 * 1024 * 1024) {
-		auto file = QFile(path);
-		if (file.open(QIODevice::ReadOnly)) {
-			fileBytes = file.readAll();
-		}
-	}
-	if (!shown.isNull()) {
-		auto ready = fileBytes;
-		if (ready.isEmpty()) {
-			auto buffer = QBuffer(&ready);
-			shown.save(&buffer, "JPG", 85);
-		}
-		KeepReadyPhoto(PhotoId(photoId), shown, ready);
-		if (fileBytes.isEmpty()) {
-			fileBytes = ready;
-		}
-		if (w <= 0) {
-			w = shown.width();
-		}
-		if (h <= 0) {
-			h = shown.height();
-		}
-	}
-	const auto size = fileBytes.isEmpty()
-		? MTP_photoSize(
-			MTP_string("y"),
-			MTP_int(w > 0 ? w : 800),
-			MTP_int(h > 0 ? h : 600),
-			MTP_int(int(bytes)))
-		: MTP_photoCachedSize(
-			MTP_string("y"),
-			MTP_int(w > 0 ? w : 800),
-			MTP_int(h > 0 ? h : 600),
-			MTP_bytes(fileBytes));
+	// The file is not read here: this runs for each photo in a history page
+	// and for each event on a message, shown or not. PhotoImage() decodes it
+	// when a media view is created.
+	const auto size = MTP_photoSize(
+		MTP_string("y"),
+		MTP_int(w > 0 ? w : 800),
+		MTP_int(h > 0 ? h : 600),
+		MTP_int(int(bytes)));
 	return MTP_messageMediaPhoto(
 		MTP_flags(MTPDmessageMediaPhoto::Flags(
 			MTPDmessageMediaPhoto::Flag::f_photo)),
@@ -1329,6 +1301,7 @@ public:
 		_backups.reset();
 		if (GlobalBridge == this) {
 			PendingUploads.clear();
+			PhotoImages.clear();
 			GlobalBridge = nullptr;
 			ProfileActivityRevision = ProfileActivityRevision.current() + 1;
 			GlobalSelfAvatarColor = QColor();
@@ -3563,6 +3536,7 @@ public:
 		WebxdcIconFetching.clear();
 		WebxdcIconWaiters.clear();
 		PhotoFiles.clear();
+		PhotoImages.clear();
 		DocumentFiles.clear();
 		AvatarFiles.clear();
 		AvatarPng.clear();
@@ -5204,6 +5178,7 @@ private:
 			const auto msgId = event.value(u"msgId"_q).toInt();
 			if (chatId > 0 && msgId > 0) {
 				_deletedMessages.insert(msgId);
+				PhotoImages.remove(MessageMediaId(msgId));
 				const auto peerId = peerFromUser(UserId(peerUserForChat(chatId)));
 				if (const auto item = _session->data().message(peerId, MsgId(msgId))) {
 					item->destroy();
@@ -7469,15 +7444,28 @@ QColor SelfAvatarColor() {
 	return GlobalSelfAvatarColor;
 }
 
-QImage PhotoImage(uint64 photoId) {
-	const auto path = PhotoFiles.value(qint64(photoId));
-	if (path.isEmpty() || !QFileInfo::exists(path)) {
+std::pair<QImage, QByteArray> PhotoImage(not_null<PhotoData*> photo) {
+	if (!OwnsSession(&photo->session())) {
 		return {};
 	}
-	return Images::Read({
-		.path = path,
-		.maxSize = QSize(1280, 1280),
-	}).image;
+	// Taken before reading, so a file replaced meanwhile won't match later.
+	const auto stamp = ReadPhotoStamp(PhotoFiles.value(qint64(photo->id)));
+	if (!stamp) {
+		return {};
+	}
+	auto cached = PhotoImages.find(photo->id, stamp);
+	if (!cached.first.isNull()) {
+		return cached;
+	}
+	const auto limit = PhotoData::SideLimit();
+	auto read = Images::Read({
+		.path = stamp.path,
+		.maxSize = QSize(limit, limit),
+		.returnContent = true,
+	});
+	auto result = std::pair(std::move(read.image), std::move(read.content));
+	PhotoImages.put(photo->id, stamp, result);
+	return result;
 }
 
 void FetchUrl(const QString &url, Fn<void(QByteArray, QString)> done) {
