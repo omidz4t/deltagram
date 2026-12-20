@@ -1,3 +1,10 @@
+0.14.3 (20.12.26)
+
+- windows: build the libraries the 7.5.2 cmake files expect
+- windows: complete the windows library set
+- windows: keep webrtc at the version tgcalls is written for
+- windows: rebuild qt and the rust libraries when their inputs change
+
 0.14.2 (19.12.26)
 
 - calls: open the camera only while video is on
