@@ -1,6 +1,14 @@
 # Changelog
 
-<!-- release-commit: b8801ee8b3f2882cb27095468480b6e653bceb66 -->
+<!-- release-commit: 17ddc41f2967b114680db5067177ce2a70770931 -->
+
+## 0.14.3 (2026-12-20)
+
+### Bug Fixes
+- **windows**: build the libraries the 7.5.2 cmake files expect ([2816e0d](https://github.com/omidz4t/deltagram/commit/2816e0db70ebb84b6922215922737f9262bc1cf2))
+- **windows**: complete the windows library set ([a6fe0b8](https://github.com/omidz4t/deltagram/commit/a6fe0b8195fea5c567cdcfeec01649c18237e365))
+- **windows**: keep webrtc at the version tgcalls is written for ([edc042a](https://github.com/omidz4t/deltagram/commit/edc042ab04b9886a8fa7203e9d69d738df930b6c))
+- **windows**: rebuild qt and the rust libraries when their inputs change ([17ddc41](https://github.com/omidz4t/deltagram/commit/17ddc41f2967b114680db5067177ce2a70770931))
 
 ## 0.14.2 (2026-12-19)
 
