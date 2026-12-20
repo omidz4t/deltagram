@@ -6255,11 +6255,14 @@ void HistoryWidget::saveEditMessage(Api::SendOptions options) {
 	const auto weak = base::make_weak(this);
 	const auto history = _history;
 
+	const auto editingId = _editMsgId;
 	const auto done = [=](mtpRequestId requestId) {
 		crl::guard(weak, [=] {
 			if (requestId == _saveEditMsgRequestId) {
 				_saveEditMsgRequestId = 0;
-				cancelEdit();
+				if (_editMsgId == editingId) {
+					cancelEdit();
+				}
 			}
 		})();
 		if (const auto editDraft = history->localEditDraft({}, {})) {

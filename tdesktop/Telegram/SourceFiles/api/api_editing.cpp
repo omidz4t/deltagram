@@ -781,6 +781,32 @@ mtpRequestId EditTextMessage(
 		return performRequest(performRequest, 0);
 	}
 
+	const auto session = &item->history()->session();
+	if (Delta::UsesCoreBackend(session) && !IsClientMsgId(item->id)) {
+		// Core edits have no request id. The composer needs one to know that
+		// a save is running and which edit an answer belongs to.
+		const auto requestId = session->api().allocateRequestId();
+		const auto answered = std::make_shared<bool>(false);
+		const auto accepted = [=](Fn<void()> applyUpdates, mtpRequestId) {
+			*answered = true;
+			applyUpdates();
+			done(requestId);
+		};
+		const auto failed = [=](const QString &error, mtpRequestId) {
+			*answered = true;
+			fail(error, requestId);
+		};
+		EditMessage(
+			item,
+			caption,
+			webpage,
+			options,
+			accepted,
+			failed,
+			std::nullopt);
+		return *answered ? mtpRequestId(0) : requestId;
+	}
+
 	const auto callback = [=](Fn<void()> applyUpdates, mtpRequestId id) {
 		applyUpdates();
 		done(id);
