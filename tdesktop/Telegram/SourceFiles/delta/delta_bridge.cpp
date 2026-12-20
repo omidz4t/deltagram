@@ -21,6 +21,8 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "delta/full_message.h"
 
 #include "apiwrap.h"
+#include "api/api_common.h"
+#include "api/api_editing.h"
 #include "delta/account_scope.h"
 #include "delta/backup_transfer.h"
 #include "delta/backup_export.h"
@@ -54,6 +56,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "dialogs/dialogs_row.h"
 #include "history/history.h"
 #include "history/history_item.h"
+#include "history/history_item_components.h"
 #include "history/history_item_helpers.h"
 #include "main/backend_session_identity.h"
 #include "main/backend_startup.h"
@@ -72,6 +75,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "window/window_session_controller.h"
 #include "window/notifications_manager.h"
 
+#include <QApplication>
 #include <QBuffer>
 #include <QDateTime>
 #include <QJsonArray>
@@ -6219,6 +6223,86 @@ private:
 		}
 	}
 
+	// Test only, never merge.
+	void startCaptionTest() {
+		static auto started = false;
+		const auto path = qEnvironmentVariable("DG_CT_CMD");
+		if (started || path.isEmpty()) return;
+		started = true;
+		const auto guard = _alive;
+		const auto log = [=](const QString &line) {
+			auto f = QFile(path + u".log"_q);
+			if (f.open(QIODevice::Append)) {
+				f.write((QString::number(QDateTime::currentMSecsSinceEpoch()) + ' ' + line + '\n').toUtf8());
+			}
+		};
+		const auto timer = new QTimer(qApp);
+		const auto seen = std::make_shared<QHash<QString, QString>>();
+		const auto position = std::make_shared<qint64>(0);
+		QObject::connect(timer, &QTimer::timeout, qApp, [=] {
+			if (guard.expired()) return;
+			auto f = QFile(path);
+			if (f.open(QIODevice::ReadOnly) && f.seek(*position)) {
+				while (f.canReadLine()) {
+					const auto c = QJsonDocument::fromJson(f.readLine()).object();
+					const auto chat = c.value(u"chat"_q).toInt();
+					const auto msg = c.value(u"msg"_q).toInt();
+					const auto peer = peerFromUser(UserId(peerUserForChat(chat)));
+					const auto op = c.value(u"op"_q).toString();
+					if (op == u"open"_q) {
+						for (const auto &window : _session->windows()) {
+							window->showPeerHistory(peer);
+						}
+					} else if (op == u"watch"_q) {
+						seen->insert(u"%1 %2"_q.arg(peer.value).arg(msg), QString());
+					} else if (op == u"edit"_q) {
+						const auto item = _session->data().message(peer, MsgId(msg));
+						if (!item) {
+							log(u"edit %1 no item"_q.arg(msg));
+							continue;
+						}
+						log(u"edit %1 start allowed=%2"_q.arg(msg).arg(item->allowsEdit(0) ? 1 : 0));
+						Api::EditTextMessage(
+							item,
+							TextWithEntities{ c.value(u"text"_q).toString() },
+							Data::WebPageDraft(),
+							Api::SendOptions(),
+							[=](mtpRequestId) { log(u"edit %1 done"_q.arg(msg)); },
+							[=](const QString &error, mtpRequestId) {
+								log(u"edit %1 fail %2"_q.arg(msg).arg(error));
+							},
+							false);
+					}
+				}
+				*position = f.pos();
+			}
+			for (auto i = seen->begin(); i != seen->end(); ++i) {
+				const auto parts = i.key().split(' ');
+				const auto item = _session->data().message(
+					PeerId(PeerIdHelper{ parts[0].toULongLong() }),
+					MsgId(parts[1].toInt()));
+				const auto media = item ? item->media() : nullptr;
+				const auto now = !item
+					? u"none"_q
+					: u"media=%1 view=%2 edited=%3 link=%4 text=%5"_q
+						.arg(!media ? u"NONE"_q : media->photo()
+							? u"photo%1"_q.arg(media->photo()->id)
+							: media->document()
+							? u"doc%1"_q.arg(media->document()->id)
+							: u"other"_q)
+						.arg(item->mainView() ? 1 : 0)
+						.arg(item->Has<HistoryMessageEdited>() ? 1 : 0)
+						.arg(item->hasTextLinks() ? 1 : 0)
+						.arg(item->originalText().text);
+				if (i.value() != now) {
+					i.value() = now;
+					log(u"state %1 %2"_q.arg(parts[1], now));
+				}
+			}
+		});
+		timer->start(5);
+	}
+
 	void finishItems(
 			const std::vector<Entry> &entries,
 			const std::vector<MTPMessage> &messages,
@@ -6228,6 +6312,7 @@ private:
 		if (!partial && revision != _dialogsRevision) return;
 		if (!partial) {
 			_dialogsLoaded = true;
+			startCaptionTest();
 		}
 		auto users = QVector<MTPUser>();
 		auto dialogs = QVector<MTPDialog>();

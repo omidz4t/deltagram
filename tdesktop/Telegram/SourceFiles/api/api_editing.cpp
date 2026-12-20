@@ -327,7 +327,8 @@ mtpRequestId EditMessage(
 				return;
 			}
 			const auto current = session->data().message(fullId);
-			if (current && !current->isEditingMedia()) {
+			if (current && !current->isEditingMedia()
+				&& !qEnvironmentVariableIsSet("DG_CT_OLD")) {
 				current->applyBackendTextEdit(text, base::unixtime::now());
 			} else if (current) {
 				auto edition = HistoryMessageEdition();
