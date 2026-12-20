@@ -69,6 +69,8 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "mtproto/mtproto_response.h"
 #include "rpl/variable.h"
 #include "storage/storage_account.h"
+#include "storage/storage_facade.h"
+#include "storage/storage_shared_media.h"
 #include "storage/file_upload.h"
 #include "ui/image/image_location.h"
 #include "ui/image/image_prepare.h"
@@ -6236,6 +6238,16 @@ private:
 				f.write((QString::number(QDateTime::currentMSecsSinceEpoch()) + ' ' + line + '\n').toUtf8());
 			}
 		};
+		const auto inList = [=](HistoryItem *item, Storage::SharedMediaType type) {
+			const auto found = _session->storage().snapshot(
+				Storage::SharedMediaQuery(Storage::SharedMediaKey(
+					item->history()->peer->id,
+					MsgId(0),
+					PeerId(0),
+					type,
+					item->id), 50, 50));
+			return found.messageIds.contains(item->id) ? 1 : 0;
+		};
 		const auto timer = new QTimer(qApp);
 		const auto seen = std::make_shared<QHash<QString, QString>>();
 		const auto position = std::make_shared<qint64>(0);
@@ -6292,7 +6304,9 @@ private:
 							: u"other"_q)
 						.arg(item->mainView() ? 1 : 0)
 						.arg(item->Has<HistoryMessageEdited>() ? 1 : 0)
-						.arg(item->hasTextLinks() ? 1 : 0)
+						.arg(inList(item, Storage::SharedMediaType::Link)
+							+ inList(item, Storage::SharedMediaType::Photo) * 2
+							+ inList(item, Storage::SharedMediaType::File) * 4)
 						.arg(item->originalText().text);
 				if (i.value() != now) {
 					i.value() = now;
