@@ -1,6 +1,12 @@
 # Changelog
 
-<!-- release-commit: 17ddc41f2967b114680db5067177ce2a70770931 -->
+<!-- release-commit: 947a0c434d4b6a8be12ee8e2a204ccc6f6472d44 -->
+
+## 0.14.4 (2026-12-20)
+
+### Performance
+- **core**: skip re-encoding avatars that did not change ([a8328ed](https://github.com/omidz4t/deltagram/commit/a8328ed4b1e8ecc43f42e50417a82dc258f83206))
+- **core**: release the avatar file before scaling it ([947a0c4](https://github.com/omidz4t/deltagram/commit/947a0c434d4b6a8be12ee8e2a204ccc6f6472d44))
 
 ## 0.14.3 (2026-12-20)
 
