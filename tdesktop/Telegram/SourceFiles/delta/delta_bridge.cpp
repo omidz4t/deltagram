@@ -6273,7 +6273,7 @@ private:
 							log(u"edit %1 no item"_q.arg(msg));
 							continue;
 						}
-						log(u"edit %1 start allowed=%2"_q.arg(msg).arg(item->allowsEdit(0) ? 1 : 0));
+						log(u"edit %1 start allowed=%2 media=%3"_q.arg(msg).arg(item->allowsEdit(0) ? 1 : 0).arg(item->allowsEditMedia() ? 1 : 0));
 						Api::EditTextMessage(
 							item,
 							TextWithEntities{ c.value(u"text"_q).toString() },
