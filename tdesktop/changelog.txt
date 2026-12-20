@@ -1,3 +1,8 @@
+0.14.6 (20.12.26)
+
+- webxdc: show and check exactly where a mini-app message goes
+- webxdc: name the members, refuse blocked contacts and test the decision
+
 0.14.5 (20.12.26)
 
 - media: label only jpeg photos as jpeg when copying or dragging

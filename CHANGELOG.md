@@ -1,6 +1,12 @@
 # Changelog
 
-<!-- release-commit: d5008ae8c79af30d986b3102543c3cb4dd2bce82 -->
+<!-- release-commit: e6a55921c02ff3e53da854f295f3a765493cbf44 -->
+
+## 0.14.6 (2026-12-20)
+
+### Bug Fixes
+- **webxdc**: show and check exactly where a mini-app message goes ([aa9c128](https://github.com/omidz4t/deltagram/commit/aa9c128967a69d5ba03107893cd240f171d50d40))
+- **webxdc**: name the members, refuse blocked contacts and test the decision ([e6a5592](https://github.com/omidz4t/deltagram/commit/e6a55921c02ff3e53da854f295f3a765493cbf44))
 
 ## 0.14.5 (2026-12-20)
 
