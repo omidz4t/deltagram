@@ -2558,7 +2558,6 @@ public:
 		const auto guard = _alive;
 		const auto epoch = _dialogsEpoch;
 		const auto accountId = _accountId;
-		const auto asked = _messageChanges.now();
 		const auto unavailable = [=] {
 			done(QJsonObject{{ u"error"_q, u"Message no longer available"_q }});
 		};
@@ -2571,10 +2570,6 @@ public:
 				}
 				if (epoch != _dialogsEpoch || _deletedMessages.contains(msgId)) {
 					unavailable();
-					return;
-				}
-				if (!HasError(one) && _messageChanges.changedSince(msgId, asked)) {
-					fetchMessage(msgId, done);
 					return;
 				}
 				const auto data = one.value(u"result"_q).toObject();
@@ -2594,11 +2589,6 @@ public:
 							if (ChannelInfos.value(chatId).value(u"chatType"_q).toString() == u"OutBroadcast"_q) {
 								ChannelViews.insert(msgId, count.value(u"result"_q).toInt());
 							}
-						}
-						if (_messageChanges.changedSince(msgId, asked)) {
-							// The message changed while the count was requested.
-							fetchMessage(msgId, done);
-							return;
 						}
 						done(one);
 						// Refresh after the callback has applied Core's new state.
@@ -3125,9 +3115,6 @@ public:
 					return;
 				}
 				const auto failed = HasError(reply);
-				if (!failed) {
-					_messageChanges.changed(messageId);
-				}
 				if (done) {
 					done(failed ? ErrorText(reply) : QString());
 				}
@@ -3135,6 +3122,7 @@ public:
 					.value(u"chatId"_q).toInt();
 				if (!failed && chatId > 0) {
 					// A later edit may have been answered before this one.
+					_messageChanges.changed(messageId);
 					addIncoming(chatId, messageId);
 				}
 			});
@@ -5517,6 +5505,7 @@ private:
 				for (const auto id : *tail) {
 					batchIds.append(id);
 				}
+				const auto asked = _messageChanges.now();
 				call(
 					u"get_messages"_q,
 					{ accountId, batchIds },
@@ -5550,6 +5539,9 @@ private:
 							if (const auto item = _session->data().message(peerId, MsgId(msgId))) {
 								ApplyMessageData(item);
 							}
+							if (_messageChanges.changedSince(msgId, asked)) {
+								addIncoming(chatId, msgId);
+							}
 						}
 						_session->data().sendHistoryChangeNotifications();
 					});
@@ -5581,10 +5573,16 @@ private:
 		const auto peerId = peerFromUser(UserId(userId));
 		const auto guard = _alive;
 		const auto load = [=] {
+			const auto asked = _messageChanges.now();
 			fetchMessage(
 				msgId,
 				[=](QJsonObject one) {
 					if (guard.expired() || HasError(one)) {
+						return;
+					}
+					if (origin == IncomingEventKind::Existing
+						&& _messageChanges.changedSince(msgId, asked)) {
+						// Every change is followed by a read of its own.
 						return;
 					}
 					const auto data = one.value(u"result"_q).toObject();
@@ -5666,6 +5664,10 @@ private:
 								ApplyMessageData(item);
 							}
 						} else {
+							if (currentItem && built.type() == mtpc_message) {
+								// processMessages(Existing) keeps its old text.
+								_session->data().updateExistingMessage(built.c_message());
+							}
 							_session->data().processMessages(
 								QVector<MTPMessage>{ built },
 								::NewMessageType::Existing);
