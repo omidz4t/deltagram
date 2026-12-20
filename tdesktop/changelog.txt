@@ -1,3 +1,8 @@
+0.14.2 (19.12.26)
+
+- calls: open the camera only while video is on
+- calls: stop the camera in one step and invite with the current choice
+
 0.14.1 (19.12.26)
 
 - webxdc: keep data when its folder or core's answer is unclear

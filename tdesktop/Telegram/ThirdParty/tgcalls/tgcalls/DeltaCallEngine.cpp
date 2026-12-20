@@ -31,8 +31,9 @@
 #include "libyuv.h"
 
 #include "StaticThreads.h"
+#include "DeltaLazyCapturer.h"
 #include "VideoCaptureInterface.h"
-#include "VideoCaptureInterfaceImpl.h"
+#include "VideoCapturerInterface.h"
 #include "platform/PlatformInterface.h"
 
 namespace tgcalls {
@@ -159,7 +160,8 @@ struct DeltaCallEngine::Impl final
 	webrtc::scoped_refptr<webrtc::AudioTrackInterface> localAudioTrack;
 	webrtc::scoped_refptr<webrtc::VideoTrackInterface> localVideoTrack;
 	webrtc::scoped_refptr<webrtc::VideoTrackInterface> remoteVideoTrack;
-	std::unique_ptr<VideoCaptureInterfaceObject> videoCaptureObj;
+	webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> videoSource;
+	std::unique_ptr<DeltaLazyCapturer<VideoCapturerInterface>> camera;
 	std::shared_ptr<rtc::VideoSinkInterface<webrtc::VideoFrame>> localSink;
 	std::shared_ptr<rtc::VideoSinkInterface<webrtc::VideoFrame>> remoteSink;
 
@@ -269,29 +271,55 @@ struct DeltaCallEngine::Impl final
 			localAudioTrack->set_enabled(audioEnabled);
 		}
 
-		// Cross-platform camera capture constructed synchronously on mediaThread
-		// so source() is immediately non-null.
-		videoCaptureObj = std::make_unique<VideoCaptureInterfaceObject>(
-			config.cameraDeviceId,
-			false,
-			nullptr,
-			*threads);
-		if (videoCaptureObj) {
-			if (config.localVideoSink) {
-				localSink = config.localVideoSink;
-				videoCaptureObj->setOutput(localSink);
-			} else if (config.onLocalVideoFrame) {
-				localSink = std::make_shared<ArgbVideoSink>(config.onLocalVideoFrame);
-				videoCaptureObj->setOutput(localSink);
-			}
-			videoCaptureObj->setState(videoEnabled ? VideoState::Active : VideoState::Inactive);
-			if (auto src = videoCaptureObj->source()) {
-				localVideoTrack = factory->CreateVideoTrack(src, "video0");
-				if (localVideoTrack) {
-					localVideoTrack->set_enabled(videoEnabled);
-				}
-			}
+		if (config.localVideoSink) {
+			localSink = config.localVideoSink;
+		} else if (config.onLocalVideoFrame) {
+			localSink = std::make_shared<ArgbVideoSink>(config.onLocalVideoFrame);
 		}
+
+		// The track is always negotiated, so video can be turned on later. The
+		// source behind it opens no camera, only a capturer does.
+		videoSource = PlatformInterface::SharedInstance()->makeVideoSource(
+			threads->getMediaThread(),
+			threads->getWorkerThread());
+		if (videoSource) {
+			localVideoTrack = factory->CreateVideoTrack(videoSource, "video0");
+			if (localVideoTrack) {
+				localVideoTrack->set_enabled(videoEnabled);
+			}
+			camera = std::make_unique<DeltaLazyCapturer<VideoCapturerInterface>>(
+				config.cameraDeviceId,
+				[this](const std::string &deviceId) {
+					return openCapturer(deviceId);
+				},
+				[]([[maybe_unused]] VideoCapturerInterface &capturer) {
+#ifndef WEBRTC_MAC
+					// Here the output is added to the source, which lives on.
+					capturer.setUncroppedOutput(nullptr);
+#endif // !WEBRTC_MAC
+					// Destroying the capturer stops the camera. Pausing it first
+					// would race with the frames that are still coming.
+				});
+			camera->setEnabled(videoEnabled);
+		}
+	}
+
+	std::unique_ptr<VideoCapturerInterface> openCapturer(const std::string &deviceId) {
+		// The callbacks may be called after the capturer is gone, and macOS
+		// calls them without checking that there are any.
+		auto resolution = std::pair<int, int>();
+		auto result = PlatformInterface::SharedInstance()->makeVideoCapturer(
+			videoSource,
+			deviceId,
+			[](VideoState) {},
+			[](PlatformCaptureInfo) {},
+			nullptr,
+			resolution);
+		if (result) {
+			result->setUncroppedOutput(localSink);
+			result->setState(VideoState::Active);
+		}
+		return result;
 	}
 
 	void attachOutgoingTransceivers() {
@@ -410,11 +438,7 @@ struct DeltaCallEngine::Impl final
 		}
 		remoteVideoTrack = nullptr;
 		remoteSink = nullptr;
-		if (videoCaptureObj) {
-			videoCaptureObj->setState(VideoState::Inactive);
-			videoCaptureObj->setOutput(nullptr);
-			videoCaptureObj.reset();
-		}
+		camera = nullptr;
 		localSink = nullptr;
 		if (iceChannel) {
 			iceChannel->UnregisterObserver();
@@ -429,6 +453,7 @@ struct DeltaCallEngine::Impl final
 		iceBuffer.clear();
 		localAudioTrack = nullptr;
 		localVideoTrack = nullptr;
+		videoSource = nullptr;
 		if (pc) {
 			pc->Close();
 			pc = nullptr;
@@ -821,8 +846,8 @@ void DeltaCallEngine::setVideoEnabled(bool enabled) {
 			return;
 		}
 		impl->videoEnabled = enabled;
-		if (impl->videoCaptureObj) {
-			impl->videoCaptureObj->setState(enabled ? VideoState::Active : VideoState::Inactive);
+		if (impl->camera) {
+			impl->camera->setEnabled(enabled);
 		}
 		if (impl->localVideoTrack) {
 			impl->localVideoTrack->set_enabled(enabled);
@@ -838,8 +863,8 @@ void DeltaCallEngine::switchCamera(const std::string &deviceId) {
 			return;
 		}
 		impl->config.cameraDeviceId = deviceId;
-		if (impl->videoCaptureObj) {
-			impl->videoCaptureObj->switchToDevice(deviceId, false);
+		if (impl->camera) {
+			impl->camera->setDevice(deviceId);
 		}
 	});
 }

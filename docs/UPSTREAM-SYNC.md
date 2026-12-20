@@ -15,7 +15,7 @@ The root file [`TDESKTOP_UPSTREAM`](../TDESKTOP_UPSTREAM) is the single source o
 
 When merging a newer upstream Telegram Desktop tag into `tdesktop/`, the following Deltagram-owned files and customizations must always be preserved:
 
-- **Core backend & UI**: everything under `tdesktop/Telegram/SourceFiles/delta/` and `tdesktop/Telegram/ThirdParty/tgcalls/tgcalls/DeltaCallEngine.{h,cpp}`.
+- **Core backend & UI**: everything under `tdesktop/Telegram/SourceFiles/delta/` and `tdesktop/Telegram/ThirdParty/tgcalls/tgcalls/DeltaCallEngine.{h,cpp}`, `DeltaLazyCapturer.h`.
 - **Deltagram branding & versioning**:
   - `tdesktop/Telegram/build/version`
   - `tdesktop/Telegram/SourceFiles/core/version.h`
@@ -24,7 +24,7 @@ When merging a newer upstream Telegram Desktop tag into `tdesktop/`, the followi
   - `bundle_identifier` in `tdesktop/Telegram/CMakeLists.txt` (`org.deltagram.desktop` for the direct macOS build; upstream's ID makes macOS treat Deltagram and Telegram Desktop as one app)
   - `tdesktop/Telegram/Resources/art/`, `winrc/`, and `icons/`
 - **Toolchain & CI cache stability**:
-  - `tdesktop/Telegram/build/qt_version.py` and `tdesktop/Telegram/build/prepare/prepare.py` stay pinned to Qt 6.11.2 unless Nix (`nix/flake.nix`) and the Windows/macOS CI caches are intentionally upgraded together.
+  - `tdesktop/Telegram/build/qt_version.py` and `tdesktop/Telegram/build/prepare/prepare.py` build the Windows libraries that `tdesktop/cmake` links, so take both from the same upstream commit as `tdesktop/cmake` (Qt 6.12.1 for `v7.5.2`). The one exception is `tg_owt`: keep it at `TG_OWT_REV` from `.github/workflows/build.yml` until `ThirdParty/tgcalls` is synced too, because newer versions drop the `rtc` and `cricket` names it uses. Linux (Nix) and macOS (Homebrew) get Qt elsewhere. After a change to `prepare.py`, Windows CI starts from the last cached libraries and rebuilds only the stages whose steps or inputs changed. Without a cache, building all of them takes about two hours.
   - `tdesktop/Telegram/CMakeLists.txt` keeps optional `ZXing` / `Qt6Multimedia` (`DELTA_HAS_ZXING`, `DELTA_HAS_QT_MULTIMEDIA`) for static Windows builds and includes all `delta/` sources.
 - **Submodule patches**:
   - `tdesktop/Telegram/lib_ui`: `ripple_animation.cpp` (empty-size guard), `gl_detection.cpp` (`QT_OPENGL=software` guard), `layer_widget.cpp` (smooth layer slide/fade transitions).

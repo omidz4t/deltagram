@@ -464,6 +464,8 @@ jobs:
     env:
       TBUILD: ${{ github.workspace }}
       LibrariesPath: ${{ github.workspace }}\Libraries\win64
+      CMAKE_HELPERS_REV: 1a83ea88ff3efcbad4cb6dd723126e8ebe7c1879
+      D3DCOMPILER_SHA256: a05d04a270f68c8c6d6ea2d23bebf8cd1d5453b26b5442fa54965f90f1c62082
       CCACHE_DIR: ${{ github.workspace }}\data\ccache-win64
       CCACHE_MAXSIZE: 5G
       CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
@@ -490,7 +492,9 @@ jobs:
           }
           "SDK=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-          $prepHash = (Get-FileHash -Path (Join-Path $env:GITHUB_WORKSPACE "tdesktop\Telegram\build\prepare\prepare.py") -Algorithm SHA256).Hash.ToLowerInvariant()
+          $inputs = "prepare\prepare.py", "qt_version.py" | ForEach-Object { "tdesktop\Telegram\build\$_" }
+          $inputs += "tdesktop\Telegram\build\prune_libraries.sh", "tdesktop\cmake\external\angle\qt.cmake"
+          $prepHash = ($inputs | ForEach-Object { (Get-FileHash -Path (Join-Path $env:GITHUB_WORKSPACE $_) -Algorithm SHA256).Hash.ToLowerInvariant() }) -join "`n"
           $keyInput = "windows-2022`n$prepHash`n$sdk`n"
           $sha256 = [System.Security.Cryptography.SHA256]::Create()
           $keyHash = ([BitConverter]::ToString($sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($keyInput))) -replace '-', '').ToLowerInvariant()
@@ -533,8 +537,8 @@ jobs:
             !${{ env.LibrariesPath }}\[qQ]t[_-]*
             ${{ env.LibrariesPath }}\cache_keys\*
             !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
-          key: win64-libs-v2-${{ env.WIN_CACHE_KEY }}
-          restore-keys: win64-libs-v2-
+          key: win64-libs-v3-${{ env.WIN_CACHE_KEY }}
+          restore-keys: win64-libs-v3-
 
       - name: Restore Windows Qt6 cache
         id: win-qt6
@@ -543,14 +547,15 @@ jobs:
           path: |
             ${{ env.LibrariesPath }}\[qQ]t[_-]*
             ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
-          key: win64-qt6-v2-${{ env.WIN_CACHE_KEY }}
-          restore-keys: win64-qt6-v2-
+          key: win64-qt6-v3-${{ env.WIN_CACHE_KEY }}
+          restore-keys: win64-qt6-v3-
 
       - name: Build Windows third-party libraries and Qt6 (on cache miss)
+        id: win-prepare
         if: steps.win-third-party.outputs.cache-hit != 'true' || steps.win-libs.outputs.cache-hit != 'true' || steps.win-qt6.outputs.cache-hit != 'true'
         shell: cmd
         run: |
-          call "%TBUILD%\tdesktop\Telegram\build\prepare\win.bat" silent qt6
+          call "%TBUILD%\tdesktop\Telegram\build\prepare\win.bat" silent
 
       - name: Prune intermediate build objects in Windows Libraries
         if: always() && env.LibrariesPath != '' && (steps.win-libs.outputs.cache-hit != 'true' || steps.win-qt6.outputs.cache-hit != 'true')
@@ -558,7 +563,7 @@ jobs:
         run: |
           LIBS_POSIX="$(cygpath -u "$LibrariesPath")"
           if [[ -d "$LIBS_POSIX" ]]; then
-            find "$LIBS_POSIX" '(' '(' ! '(' -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.dll' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' ')' -type f ')' -o -empty ')' -delete
+            bash tdesktop/Telegram/build/prune_libraries.sh "$LIBS_POSIX" tdesktop_rust/out -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.dll' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*'
           fi
 
       - name: Save Windows ThirdParty cache
@@ -566,7 +571,8 @@ jobs:
         uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
         with:
           path: ${{ env.TBUILD }}\ThirdParty
-          key: ${{ steps.win-third-party.outputs.cache-primary-key }}
+          # A failed build is kept for the next run to finish, never under the final key.
+          key: ${{ steps.win-third-party.outputs.cache-primary-key }}${{ steps.win-prepare.outcome != 'success' && format('-partial-{0}-{1}', github.run_id, github.run_attempt) || '' }}
 
       - name: Save Windows Libraries cache
         if: always() && steps.win-libs.outputs.cache-primary-key != '' && steps.win-libs.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
@@ -578,7 +584,7 @@ jobs:
             !${{ env.LibrariesPath }}\[qQ]t[_-]*
             ${{ env.LibrariesPath }}\cache_keys\*
             !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
-          key: ${{ steps.win-libs.outputs.cache-primary-key }}
+          key: ${{ steps.win-libs.outputs.cache-primary-key }}${{ steps.win-prepare.outcome != 'success' && format('-partial-{0}-{1}', github.run_id, github.run_attempt) || '' }}
 
       - name: Save Windows Qt6 cache
         if: always() && steps.win-qt6.outputs.cache-primary-key != '' && steps.win-qt6.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
@@ -587,29 +593,18 @@ jobs:
           path: |
             ${{ env.LibrariesPath }}\[qQ]t[_-]*
             ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
-          key: ${{ steps.win-qt6.outputs.cache-primary-key }}
+          key: ${{ steps.win-qt6.outputs.cache-primary-key }}${{ steps.win-prepare.outcome != 'success' && format('-partial-{0}-{1}', github.run_id, github.run_attempt) || '' }}
 
-      - name: Restore Windows tdesktop_rust cache
-        id: win-tdesktop-rust-cache
-        uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
-        with:
-          path: ${{ env.LibrariesPath }}\tdesktop_rust\out
-          key: win64-tdesktop-rust-v2-${{ hashFiles('nix/build-tdesktop-rust.sh', 'tdesktop/Telegram/ThirdParty/patches/tdesktop_rust/Cargo.lock') }}
-
-      - name: Build Windows tdesktop_rust (on cache miss)
-        if: steps.win-tdesktop-rust-cache.outputs.cache-hit != 'true'
-        shell: bash
+      # Upstream keeps this DLL in git, this repository publishes no binaries.
+      - name: Fetch the Direct3D compiler for ANGLE
+        shell: pwsh
         run: |
-          set -euo pipefail
-          LIBS_POSIX="$(cygpath -u "$LibrariesPath")"
-          TDESKTOP_RUST_DIR="$LIBS_POSIX/tdesktop_rust" bash nix/build-tdesktop-rust.sh
-
-      - name: Save Windows tdesktop_rust cache
-        if: steps.win-tdesktop-rust-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
-        uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
-        with:
-          path: ${{ env.LibrariesPath }}\tdesktop_rust\out
-          key: ${{ steps.win-tdesktop-rust-cache.outputs.cache-primary-key }}
+          $ErrorActionPreference = "Stop"
+          $dir = Join-Path $env:GITHUB_WORKSPACE "tdesktop\cmake\win_directx_helper\modules\x64\d3d"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $dll = Join-Path $dir "d3dcompiler_47.dll"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/desktop-app/cmake_helpers/$env:CMAKE_HELPERS_REV/win_directx_helper/modules/x64/d3d/d3dcompiler_47.dll" -OutFile $dll
+          if ((Get-FileHash -Path $dll -Algorithm SHA256).Hash -ne $env:D3DCOMPILER_SHA256) { throw "d3dcompiler_47.dll does not match its pinned SHA-256" }
 
       - name: Restore Windows ccache and prebuilt Core cache
         id: win-ccache
@@ -638,7 +633,6 @@ jobs:
           cd /d "%TBUILD%\tdesktop\Telegram"
           call configure.bat ^
             -G "Ninja Multi-Config" ^
-            qt6 ^
             %API_ARGS% ^
             -D CMAKE_CONFIGURATION_TYPES=Release ^
             -D CMAKE_C_COMPILER_LAUNCHER=ccache ^
@@ -647,7 +641,8 @@ jobs:
             -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
             -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
           if errorlevel 1 exit /b 1
-          cmake --build ..\out --config Release --target Telegram --parallel
+          rem -k 0 reports every error in one run, not just the first.
+          cmake --build ..\out --config Release --target Telegram --parallel -- -k 0
           if errorlevel 1 exit /b 1
           ccache --show-stats -v
 

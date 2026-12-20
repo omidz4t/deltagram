@@ -338,13 +338,13 @@ public:
 			|| !privacy.p2pNeverAllow.isEmpty();
 		if (!needsPeerCheck) {
 			_active->forceRelay = (privacy.p2p == CallPrivacyOption::Nobody);
-			fetchIceAndStart(guard, true, withVideo, QString());
+			fetchIceAndStart(guard, true, QString());
 		} else {
 			CallOwnedDeltaRpc(
 				rpc,
 				u"get_full_chat_by_id"_q,
 				QJsonArray{ accountId, chatId },
-				[this, weakGuard = std::weak_ptr<bool>(guard), withVideo, privacy](QJsonObject reply) {
+				[this, weakGuard = std::weak_ptr<bool>(guard), privacy](QJsonObject reply) {
 					if (weakGuard.expired() || !_active) {
 						return;
 					}
@@ -358,7 +358,7 @@ public:
 						addr,
 						isMyContact);
 					_active->forceRelay = !allowP2p;
-					fetchIceAndStart(weakGuard, true, withVideo, QString());
+					fetchIceAndStart(weakGuard, true, QString());
 				});
 		}
 	}
@@ -412,7 +412,7 @@ private:
 			if (const auto call = _active->call.get()) {
 				call->applyCoreState(Calls::Call::State::ExchangingKeys);
 			}
-			fetchIceAndStart(weakGuard, false, video, _active->pendingOfferSdp);
+			fetchIceAndStart(weakGuard, false, _active->pendingOfferSdp);
 		};
 		cb.hangup = [this, weakGuard] {
 			if (weakGuard.expired() || !_active) {
@@ -720,7 +720,6 @@ private:
 	void fetchIceAndStart(
 			std::weak_ptr<bool> weakGuard,
 			bool outgoing,
-			bool withVideo,
 			const QString &remoteOffer) {
 		if (weakGuard.expired() || !_active || !_active->rpc) {
 			return;
@@ -729,13 +728,13 @@ private:
 			_active->rpc,
 			u"ice_servers"_q,
 			QJsonArray{ _active->accountId },
-			[this, weakGuard, outgoing, withVideo, remoteOffer](QJsonObject reply) {
+			[this, weakGuard, outgoing, remoteOffer](QJsonObject reply) {
 				if (weakGuard.expired() || !_active) {
 					return;
 				}
 				const auto raw = reply.value(u"result"_q).toString();
 				const auto servers = ParseIceServers(raw);
-				startEngine(weakGuard, servers, outgoing, withVideo, remoteOffer);
+				startEngine(weakGuard, servers, outgoing, remoteOffer);
 			});
 	}
 
@@ -743,7 +742,6 @@ private:
 			std::weak_ptr<bool> weakGuard,
 			const std::vector<tgcalls::DeltaIceServer> &servers,
 			bool outgoing,
-			bool withVideo,
 			const QString &remoteOffer) {
 		if (weakGuard.expired() || !_active) {
 			return;
@@ -757,7 +755,8 @@ private:
 
 		tgcalls::DeltaCallEngineConfig cfg;
 		cfg.iceServers = servers;
-		cfg.startWithVideo = withVideo;
+		// The user may have turned video on or off since the call was started.
+		cfg.startWithVideo = _active->withVideo;
 		cfg.forceRelay = _active->forceRelay;
 		cfg.cameraDeviceId = Core::App().settings().cameraDeviceId().toStdString();
 		cfg.localVideoSink = call->videoOutgoing()->sink();
@@ -771,8 +770,8 @@ private:
 				});
 			});
 
-		cfg.onLocalSdpReady = [this, weakGuard, outgoing, withVideo](std::string sdp) {
-			crl::on_main([this, weakGuard, outgoing, withVideo, sdp = QString::fromStdString(sdp)] {
+		cfg.onLocalSdpReady = [this, weakGuard, outgoing](std::string sdp) {
+			crl::on_main([this, weakGuard, outgoing, sdp = QString::fromStdString(sdp)] {
 				if (weakGuard.expired() || !_active || !_active->rpc) {
 					return;
 				}
@@ -780,7 +779,11 @@ private:
 					CallOwnedDeltaRpc(
 						_active->rpc,
 						u"place_outgoing_call"_q,
-						QJsonArray{ _active->accountId, _active->chatId, sdp, withVideo },
+						QJsonArray{
+							_active->accountId,
+							_active->chatId,
+							sdp,
+							_active->withVideo },
 						[this, weakGuard](QJsonObject reply) {
 							if (weakGuard.expired() || !_active) {
 								return;
