@@ -5904,6 +5904,7 @@ private:
 								.arg(crl::now() - loader->startedAt)
 								.arg(total));
 							_dialogsLoaded = true;
+							startCaptionTest();
 							_session->api().setInitialDialogs(
 								ApiWrap::InitialDialogs::FirstPage);
 						}
@@ -6371,8 +6372,8 @@ private:
 		if (!partial && revision != _dialogsRevision) return;
 		if (!partial) {
 			_dialogsLoaded = true;
-			startCaptionTest();
 		}
+		startCaptionTest();
 		auto users = QVector<MTPUser>();
 		auto dialogs = QVector<MTPDialog>();
 		auto list = QVector<MTPMessage>();
