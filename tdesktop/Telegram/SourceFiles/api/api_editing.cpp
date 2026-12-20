@@ -326,7 +326,10 @@ mtpRequestId EditMessage(
 				}
 				return;
 			}
-			if (const auto current = session->data().message(fullId)) {
+			const auto current = session->data().message(fullId);
+			if (current && !current->isEditingMedia()) {
+				current->applyBackendTextEdit(text, base::unixtime::now());
+			} else if (current) {
 				auto edition = HistoryMessageEdition();
 				edition.editDate = base::unixtime::now();
 				edition.textWithEntities = textWithEntities;

@@ -2626,6 +2626,33 @@ void HistoryItem::applyEdition(HistoryMessageEdition &&edition) {
 	finishEdition(keyboardTop);
 }
 
+// Core can change only the text of a message, so everything else stays.
+void HistoryItem::applyBackendTextEdit(const QString &text, TimeId editDate) {
+	if (_isServiceMessage) {
+		return;
+	}
+	if (!Has<HistoryMessageEdited>()) {
+		AddComponents(HistoryMessageEdited::Bit());
+	}
+	Get<HistoryMessageEdited>()->date = editDate;
+
+	const auto hadLinks = hasTextLinks();
+	const auto updated = TextWithEntities{ text };
+	setText(_media ? updated : EnsureNonEmpty(updated));
+	if (isRegular() && !hadLinks && hasTextLinks()) {
+		// Only this id is known here, not everything that is newer.
+		_history->session().storage().add(Storage::SharedMediaAddExisting(
+			_history->peer->id,
+			topicRootId(),
+			sublistPeerId(),
+			Storage::SharedMediaType::Link,
+			id,
+			{ id, id },
+			true));
+	}
+	finishEdition(-1);
+}
+
 void HistoryItem::applyChanges(not_null<Data::Story*> story) {
 	Expects(_flags & MessageFlag::StoryItem);
 	Expects(StoryIdFromMsgId(id) == story->id());
