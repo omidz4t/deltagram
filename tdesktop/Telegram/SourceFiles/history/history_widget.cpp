@@ -782,7 +782,7 @@ HistoryWidget::HistoryWidget(
 	_attachDragAreas = DragArea::SetupDragAreaToContainer(
 		this,
 		crl::guard(this, [=](not_null<const QMimeData*> d) {
-			if (!_peer || isRecording()) {
+			if (!_peer || isRecording() || deltaEditingMessage()) {
 				return false;
 			}
 			const auto topic = resolveReplyToTopic();
@@ -1651,6 +1651,9 @@ void HistoryWidget::offerRichPaste(not_null<const QMimeData*> data) {
 			.cancel = _field->changes(),
 			.offer = decision->offer,
 			.action = crl::guard(this, [=] {
+				if (deltaEditingMessage()) {
+					return;
+				}
 				const auto unchanged = (_field->getTextWithTags() == now);
 				if (decision->offer == ChatHelpers::RichPasteOffer::Field) {
 					if (!unchanged) {
@@ -1689,7 +1692,7 @@ void HistoryWidget::showRichEditorWithPaste(
 }
 
 void HistoryWidget::showRichEditor() {
-	if (!_history) {
+	if (!_history || deltaEditingMessage()) {
 		return;
 	}
 	const auto window = controller();
@@ -4493,6 +4496,10 @@ bool HistoryWidget::deltaSendAllowed() const {
 			&& Delta::ComposerSendAllowed(int(peerToUser(_peer->id).bare)));
 }
 
+bool HistoryWidget::deltaEditingMessage() const {
+	return _editMsgId && Delta::UsesCoreBackend(&session());
+}
+
 bool HistoryWidget::deltaRefuseSend() {
 	if (deltaComposerLocked()) return true;
 	if (deltaSendAllowed()) return false;
@@ -4988,7 +4995,10 @@ void HistoryWidget::updateControlsVisibility() {
 			_replaceMedia->show();
 			_attachToggle->hide();
 		} else {
-			_attachToggle->show();
+			_attachToggle->setVisible(!deltaEditingMessage());
+			if (_attachBotsMenu && deltaEditingMessage()) {
+				_attachBotsMenu->hideFast();
+			}
 		}
 		if (_botMenu) {
 			_botMenu->show();
@@ -8447,6 +8457,7 @@ bool HistoryWidget::canShowRichEditor() const {
 		&& _send->isVisible()
 		&& _field->isVisible()
 		&& !_voiceRecordBar->isActive()
+		&& !deltaEditingMessage()
 		&& (editingMessage() || _canSendTexts)
 		&& (!textExceedsMaxSize() || editingMessage())
 		&& !(_editMsgId
@@ -12566,7 +12577,7 @@ void HistoryWidget::updateReplyEditTexts(bool force) {
 				Data::PhotoSize::Large,
 				_replyEditMsg->fullId());
 		}
-		if (updateReplaceMediaButton()) {
+		if (updateReplaceMediaButton() || deltaEditingMessage()) {
 			updateControlsVisibility();
 			updateControlsGeometry();
 		}
