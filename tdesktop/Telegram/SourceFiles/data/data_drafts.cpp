@@ -68,7 +68,8 @@ Draft::Draft(
 , reply(std::move(reply))
 , suggest(suggest)
 , cursor(field)
-, webpage(webpage) {
+, webpage(webpage)
+, saveRequestId(saveRequestId) {
 }
 
 bool DraftIsNull(const Draft *draft) {
