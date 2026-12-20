@@ -977,6 +977,10 @@ QHash<QString, PendingUpload> PendingUploads;
 	const auto path = data.value(u"file"_q).toString();
 	const auto mime = data.value(u"fileMime"_q).toString();
 	const auto downloadState = data.value(u"downloadState"_q).toString();
+	const auto caption = CoreCaptionBeforeDownloadNote(
+		text,
+		downloadState,
+		data.value(u"fileName"_q).toString());
 	const auto pendingDownload = (CanDownloadMessageState(downloadState)
 		|| downloadState == u"InProgress"_q)
 		&& (path.isEmpty() || !QFileInfo::exists(path));
@@ -984,7 +988,10 @@ QHash<QString, PendingUpload> PendingUploads;
 	if (kind == u"Webxdc"_q) {
 		const auto info = WebxdcInfos.value(id);
 		const auto iconPath = WebxdcIcons.value(id);
-		text = FormatWebxdcCardText(info, data.value(u"fileName"_q).toString(), text);
+		text = FormatWebxdcCardText(
+			info,
+			data.value(u"fileName"_q).toString(),
+			caption.value_or(text));
 		if (!iconPath.isEmpty() && QFileInfo::exists(iconPath)) {
 			media = MakeWebxdcIconMedia(id, iconPath, date);
 		}
@@ -997,7 +1004,7 @@ QHash<QString, PendingUpload> PendingUploads;
 			data.value(u"duration"_q).toInt(),
 			data.value(u"fileBytes"_q).toInteger(),
 			date);
-		if (IsCoreMediaPlaceholderText(text, kind)) {
+		if (!caption && IsCoreMediaPlaceholderText(text, kind)) {
 			text.clear();
 		}
 	} else if (!path.isEmpty()
@@ -1026,16 +1033,10 @@ QHash<QString, PendingUpload> PendingUploads;
 		const auto name = data.value(u"fileName"_q).toString();
 		text = name.isEmpty() ? u"[%1]"_q.arg(kind) : u"[%1] %2"_q.arg(kind, name);
 	}
-	if (media.type() != mtpc_messageMediaEmpty) {
-		const auto mark = text.lastIndexOf(u" ["_q);
-		const auto start = (mark >= 0)
-			? mark + 1
-			: (text.startsWith('[') ? 0 : -1);
-		if (start >= 0
-			&& text.endsWith(']')
-			&& text.mid(start).contains(u" – "_q)) {
-			text = text.left(start).trimmed();
-		}
+	if (caption
+		&& kind != u"Webxdc"_q
+		&& media.type() != mtpc_messageMediaEmpty) {
+		text = *caption;
 	}
 	const auto quote = data.value(u"quote"_q).toObject();
 	const auto quoteText = quote.value(u"text"_q).toString();

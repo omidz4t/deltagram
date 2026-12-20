@@ -3371,6 +3371,31 @@ private slots:
 		QVERIFY(Delta::CanEditCoreMessage(caption));
 	}
 
+	void downloadNoteIsRemovedOnlyWhileDownloading() {
+		const auto own = u"Trip [Paris \u2013 Lyon]"_s;
+		const auto cut = [](const QString &text, const QString &state,
+				const QString &name = QString()) {
+			return Delta::CoreCaptionBeforeDownloadNote(text, state, name);
+		};
+		QVERIFY(!cut(own, u"Done"_s));
+		QVERIFY(!cut(own, QString()));
+		for (const auto &state : {u"Available"_s, u"Failure"_s,
+				u"InProgress"_s, u"Undecipherable"_s}) {
+			QCOMPARE(cut(own + u" [Image \u2013 1 MiB]"_s, state), own);
+			QCOMPARE(cut(u" [Image \u2013 1 MiB]"_s, state), QString());
+			QCOMPARE(cut(u"[Image \u2013 1 MiB]"_s, state), QString());
+			QVERIFY(!cut(u"Trip"_s, state));
+			QVERIFY(!cut(u"Trip [a]"_s, state));
+		}
+		QCOMPARE(cut(u"[Paris \u2013 Lyon] [Image \u2013 1 MiB]"_s, u"Available"_s),
+			u"[Paris \u2013 Lyon]"_s);
+		QCOMPARE(cut(u"Image [Image \u2013 1 MiB]"_s, u"Available"_s), u"Image"_s);
+		QCOMPARE(cut(u"Two spaces  [Image \u2013 ?]"_s, u"Available"_s),
+			u"Two spaces "_s);
+		QCOMPARE(cut(u"Trip [report [draft].pdf \u2013 1 MiB]"_s,
+			u"Available"_s, u"report [draft].pdf"_s), u"Trip"_s);
+	}
+
 	void accountDiscoveryRequiresConfirmedState() {
 		for (const auto reply : {QJsonObject{{u"result"_s, QJsonArray()}},
 				QJsonObject{{u"result"_s, QJsonValue()}}, QJsonObject{{u"error"_s, u"unavailable"_s}}}) {
