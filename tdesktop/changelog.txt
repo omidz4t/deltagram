@@ -1,3 +1,11 @@
+0.14.5 (20.12.26)
+
+- media: label only jpeg photos as jpeg when copying or dragging
+- media: decode a core photo once, when it is first shown
+- media: after review, read broken, missing and svg photos safely
+- webxdc: keep hidden mini-apps hidden and shared data in place
+- webxdc: check stored data again before every removal
+
 0.14.4 (20.12.26)
 
 - core: skip re-encoding avatars that did not change

@@ -1,6 +1,17 @@
 # Changelog
 
-<!-- release-commit: 947a0c434d4b6a8be12ee8e2a204ccc6f6472d44 -->
+<!-- release-commit: d5008ae8c79af30d986b3102543c3cb4dd2bce82 -->
+
+## 0.14.5 (2026-12-20)
+
+### Bug Fixes
+- **media**: label only jpeg photos as jpeg when copying or dragging ([5d5acac](https://github.com/omidz4t/deltagram/commit/5d5acacf169484fac4488aebf1b20f1fca97b9ce))
+- **media**: after review, read broken, missing and svg photos safely ([7b1fd40](https://github.com/omidz4t/deltagram/commit/7b1fd40d5d2429d42ccd4eb2adf218f7b43953c9))
+- **webxdc**: keep hidden mini-apps hidden and shared data in place ([2e1cd54](https://github.com/omidz4t/deltagram/commit/2e1cd54acbe509d2cd217f214a3b33a004a75b26))
+- **webxdc**: check stored data again before every removal ([d5008ae](https://github.com/omidz4t/deltagram/commit/d5008ae8c79af30d986b3102543c3cb4dd2bce82))
+
+### Performance
+- **media**: decode a core photo once, when it is first shown ([9ef313b](https://github.com/omidz4t/deltagram/commit/9ef313bf8eb7db32ce18000455c557aa826faca8))
 
 ## 0.14.4 (2026-12-20)
 
