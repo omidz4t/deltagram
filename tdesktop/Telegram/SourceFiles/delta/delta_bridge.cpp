@@ -29,6 +29,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "delta/message_visibility.h"
 #include "delta/message_download.h"
 #include "delta/message_capabilities.h"
+#include "delta/message_changes.h"
 #include "delta/media_identity.h"
 #include "delta/photo_cache.h"
 #include "delta/avatar_image.h"
@@ -2534,6 +2535,7 @@ public:
 	}
 
 	void requestMessageData(int userId, int messageId, Fn<void()> done) {
+		const auto asked = _messageChanges.now();
 		ReadVisibleMessage(_rpc, _accountScope,
 			_accountId, userId ? chatForPeerUser(userId) : 0,
 			messageId, [=](QJsonObject message) {
@@ -2544,6 +2546,9 @@ public:
 					_session->data().processMessages(
 						QVector<MTPMessage>{ buildMessageFromJson(peerUser, message) },
 						NewMessageType::Existing);
+					if (_messageChanges.changedSince(messageId, asked)) {
+						addIncoming(chatId, messageId);
+					}
 				}
 				if (done) done();
 			});
@@ -2553,6 +2558,10 @@ public:
 		const auto guard = _alive;
 		const auto epoch = _dialogsEpoch;
 		const auto accountId = _accountId;
+		const auto asked = _messageChanges.now();
+		const auto unavailable = [=] {
+			done(QJsonObject{{ u"error"_q, u"Message no longer available"_q }});
+		};
 		call(
 			u"get_message"_q,
 			{ accountId, msgId },
@@ -2561,7 +2570,11 @@ public:
 					return;
 				}
 				if (epoch != _dialogsEpoch || _deletedMessages.contains(msgId)) {
-					done(QJsonObject{{ u"error"_q, u"Message no longer available"_q }});
+					unavailable();
+					return;
+				}
+				if (!HasError(one) && _messageChanges.changedSince(msgId, asked)) {
+					fetchMessage(msgId, done);
 					return;
 				}
 				const auto data = one.value(u"result"_q).toObject();
@@ -2571,12 +2584,21 @@ public:
 						|| (data.value(u"fromId"_q).toInt() == 1
 							&& data.value(u"state"_q).toInt() >= 26))) {
 					call(u"get_message_read_receipt_count"_q, { accountId, msgId }, [=](QJsonObject count) {
-						if (guard.expired() || epoch != _dialogsEpoch || _deletedMessages.contains(msgId)) return;
+						if (guard.expired() || epoch != _dialogsEpoch) return;
+						if (_deletedMessages.contains(msgId)) {
+							unavailable();
+							return;
+						}
 						if (!HasError(count)) {
 							CoreReadReceipts.insert(msgId, count.value(u"result"_q).toInt());
 							if (ChannelInfos.value(chatId).value(u"chatType"_q).toString() == u"OutBroadcast"_q) {
 								ChannelViews.insert(msgId, count.value(u"result"_q).toInt());
 							}
+						}
+						if (_messageChanges.changedSince(msgId, asked)) {
+							// The message changed while the count was requested.
+							fetchMessage(msgId, done);
+							return;
 						}
 						done(one);
 						// Refresh after the callback has applied Core's new state.
@@ -3099,8 +3121,21 @@ public:
 			u"send_edit_request"_q,
 			{ _accountId, messageId, text },
 			[=](QJsonObject reply) {
-				if (!guard.expired() && done) {
-					done(HasError(reply) ? ErrorText(reply) : QString());
+				if (guard.expired()) {
+					return;
+				}
+				const auto failed = HasError(reply);
+				if (!failed) {
+					_messageChanges.changed(messageId);
+				}
+				if (done) {
+					done(failed ? ErrorText(reply) : QString());
+				}
+				const auto chatId = CoreMessages.value(messageId)
+					.value(u"chatId"_q).toInt();
+				if (!failed && chatId > 0) {
+					// A later edit may have been answered before this one.
+					addIncoming(chatId, messageId);
 				}
 			});
 	}
@@ -3518,6 +3553,7 @@ public:
 		_session->data().histories().resetBackendRequests();
 		++_selfAvatarRevision;
 		_deletedMessages.clear();
+		_messageChanges.clear();
 		_pendingMuteChats.clear();
 		_pendingContactBlocks.clear();
 		_pendingContactRequests.clear();
@@ -4825,6 +4861,7 @@ private:
 						batchIds.append(ids[i]);
 					}
 					const auto accountId = _accountId;
+					const auto asked = _messageChanges.now();
 					call(
 						u"get_messages"_q,
 						{ accountId, batchIds },
@@ -4857,6 +4894,9 @@ private:
 								}
 								const auto built = buildMessageFromJson(userId, one);
 								messages.push_back(built);
+								if (_messageChanges.changedSince(msgId, asked)) {
+									addIncoming(chatId, msgId);
+								}
 								const auto msgState = one.value(u"state"_q).toInt();
 								if (!one.value(u"isInfo"_q).toBool()
 									&& (isOutBroadcast
@@ -5222,6 +5262,8 @@ private:
 			if (chatId > 0 && msgId > 0) {
 				if (kind == u"IncomingMsg"_q) {
 					onPerfIncomingMsg(chatId);
+				} else if (kind == u"MsgsChanged"_q) {
+					_messageChanges.changed(msgId);
 				}
 				addIncoming(chatId, msgId, IncomingEventKindFromName(kind));
 			}
@@ -6447,6 +6489,7 @@ public:
 	std::map<PeerId, ChatListSummaryData> _chatListSummaries;
 	AccountScope _accountScope;
 	QSet<int> _deletedMessages;
+	MessageChanges _messageChanges;
 	QSet<int> _pendingMuteChats;
 	QSet<int> _pendingContactBlocks;
 	std::set<std::pair<int, int>> _pendingContactRequests;
