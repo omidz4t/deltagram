@@ -6489,6 +6489,7 @@ void ChatWidget::setupDragArea() {
 	const auto filter = [=](const auto &d) {
 		if (!_history
 			|| _composeControls->isRecording()
+			|| _composeControls->deltaEditingMessage()
 			|| monoforumReplyRequired()) {
 			return false;
 		}

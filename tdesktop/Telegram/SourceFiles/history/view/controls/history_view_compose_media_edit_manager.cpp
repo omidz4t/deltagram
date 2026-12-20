@@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_peer.h"
 #include "data/data_photo.h"
 #include "data/data_session.h"
+#include "delta/account_backend.h"
 #include "history/view/history_view_message.h"
 #include "history/history.h"
 #include "history/history_item.h"
@@ -308,7 +309,8 @@ bool MediaEditManager::videoCoverUploading() const {
 SendMenu::Details MediaEditManager::sendMenuDetails(
 		bool hasCaptionText) const {
 	const auto media = _item ? _item->media() : nullptr;
-	if (!media) {
+	if (!media
+		|| Delta::UsesCoreBackend(&_item->history()->session())) {
 		return {};
 	}
 	const auto editingMedia = media->allowsEditMedia();
