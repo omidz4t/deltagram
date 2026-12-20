@@ -11,6 +11,7 @@
 #include "message_visibility.h"
 #include "message_download.h"
 #include "message_capabilities.h"
+#include "message_changes.h"
 #include "history_mutations.h"
 #include "media_identity.h"
 #include "prepared_attachment.h"
@@ -3394,6 +3395,24 @@ private slots:
 			u"Two spaces "_s);
 		QCOMPARE(cut(u"Trip [report [draft].pdf \u2013 1 MiB]"_s,
 			u"Available"_s, u"report [draft].pdf"_s), u"Trip"_s);
+	}
+
+	void answersOlderThanAChangeAreNoticed() {
+		auto changes = Delta::MessageChanges();
+		const auto before = changes.now();
+		QVERIFY(!changes.changedSince(7, before));
+		changes.changed(7);
+		QVERIFY(changes.changedSince(7, before));
+		QVERIFY(!changes.changedSince(8, before));
+		const auto after = changes.now();
+		QVERIFY(!changes.changedSince(7, after));
+		changes.changed(8);
+		QVERIFY(!changes.changedSince(7, after));
+		changes.clear();
+		QVERIFY(!changes.changedSince(7, before));
+		QVERIFY(changes.now() > after);
+		changes.changed(7);
+		QVERIFY(changes.changedSince(7, after));
 	}
 
 	void accountDiscoveryRequiresConfirmedState() {
