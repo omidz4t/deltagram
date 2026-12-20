@@ -2636,19 +2636,24 @@ void HistoryItem::applyBackendTextEdit(const QString &text, TimeId editDate) {
 	}
 	Get<HistoryMessageEdited>()->date = editDate;
 
-	const auto hadLinks = hasTextLinks();
 	const auto updated = TextWithEntities{ text };
 	setText(_media ? updated : EnsureNonEmpty(updated));
-	if (isRegular() && !hadLinks && hasTextLinks()) {
-		// Only this id is known here, not everything that is newer.
-		_history->session().storage().add(Storage::SharedMediaAddExisting(
-			_history->peer->id,
-			topicRootId(),
-			sublistPeerId(),
-			Storage::SharedMediaType::Link,
-			id,
-			{ id, id },
-			true));
+	if (isRegular() && hasTextLinks()) {
+		// The refresh after Core's event may have set the text already, but
+		// it does not index a link. Only this id is known, nothing newer.
+		const auto add = [&](PeerId monoforumPeerId) {
+			_history->session().storage().add(Storage::SharedMediaAddExisting(
+				_history->peer->id,
+				MsgId(0),
+				monoforumPeerId,
+				Storage::SharedMediaType::Link,
+				id,
+				{ id, id }));
+		};
+		add(PeerId(0));
+		if (const auto sublistPeer = sublistPeerId()) {
+			add(sublistPeer);
+		}
 	}
 	finishEdition(-1);
 }
