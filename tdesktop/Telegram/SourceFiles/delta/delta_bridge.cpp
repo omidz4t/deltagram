@@ -6301,8 +6301,11 @@ private:
 			if (guard.expired()) return;
 			auto f = QFile(path);
 			if (f.open(QIODevice::ReadOnly) && f.seek(*position)) {
-				while (f.canReadLine()) {
-					const auto c = QJsonDocument::fromJson(f.readLine()).object();
+				const auto all = f.readAll();
+				const auto end = all.lastIndexOf('\n') + 1;
+				for (const auto &line : all.left(end).split('\n')) {
+					if (line.trimmed().isEmpty()) continue;
+					const auto c = QJsonDocument::fromJson(line).object();
 					const auto chat = c.value(u"chat"_q).toInt();
 					const auto msg = c.value(u"msg"_q).toInt();
 					const auto peer = peerFromUser(UserId(peerUserForChat(chat)));
@@ -6332,7 +6335,7 @@ private:
 							false);
 					}
 				}
-				*position = f.pos();
+				*position += end;
 			}
 			for (auto i = seen->begin(); i != seen->end(); ++i) {
 				const auto parts = i.key().split(' ');
