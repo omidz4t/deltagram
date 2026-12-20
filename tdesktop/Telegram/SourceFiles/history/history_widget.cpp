@@ -782,7 +782,7 @@ HistoryWidget::HistoryWidget(
 	_attachDragAreas = DragArea::SetupDragAreaToContainer(
 		this,
 		crl::guard(this, [=](not_null<const QMimeData*> d) {
-			if (!_peer || isRecording()) {
+			if (!_peer || isRecording() || deltaEditingMessage()) {
 				return false;
 			}
 			const auto topic = resolveReplyToTopic();
@@ -4493,6 +4493,10 @@ bool HistoryWidget::deltaSendAllowed() const {
 			&& Delta::ComposerSendAllowed(int(peerToUser(_peer->id).bare)));
 }
 
+bool HistoryWidget::deltaEditingMessage() const {
+	return _editMsgId && Delta::UsesCoreBackend(&session());
+}
+
 bool HistoryWidget::deltaRefuseSend() {
 	if (deltaComposerLocked()) return true;
 	if (deltaSendAllowed()) return false;
@@ -4988,7 +4992,7 @@ void HistoryWidget::updateControlsVisibility() {
 			_replaceMedia->show();
 			_attachToggle->hide();
 		} else {
-			_attachToggle->show();
+			_attachToggle->setVisible(!deltaEditingMessage());
 		}
 		if (_botMenu) {
 			_botMenu->show();
@@ -8447,6 +8451,7 @@ bool HistoryWidget::canShowRichEditor() const {
 		&& _send->isVisible()
 		&& _field->isVisible()
 		&& !_voiceRecordBar->isActive()
+		&& !deltaEditingMessage()
 		&& (editingMessage() || _canSendTexts)
 		&& (!textExceedsMaxSize() || editingMessage())
 		&& !(_editMsgId
@@ -12566,7 +12571,7 @@ void HistoryWidget::updateReplyEditTexts(bool force) {
 				Data::PhotoSize::Large,
 				_replyEditMsg->fullId());
 		}
-		if (updateReplaceMediaButton()) {
+		if (updateReplaceMediaButton() || deltaEditingMessage()) {
 			updateControlsVisibility();
 			updateControlsGeometry();
 		}

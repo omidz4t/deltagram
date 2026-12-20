@@ -1325,6 +1325,11 @@ void EditCaptionBox::save() {
 	options.invertCaption = _mediaEditManager.invertCaption();
 
 	if (!_preparedList.files.empty()) {
+		if (!item->allowsEditMedia()) {
+			_error = tr::lng_edit_caption_attach(tr::now);
+			update();
+			return;
+		}
 		if ((_albumType != Ui::AlbumType::None)
 				&& !_preparedList.files.front().canBeInAlbumType(
 					_albumType)) {

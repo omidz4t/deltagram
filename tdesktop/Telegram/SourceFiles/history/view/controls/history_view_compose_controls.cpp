@@ -56,6 +56,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_compose_stash.h"
 #include "data/data_document.h"
 #include "data/data_drafts.h"
+#include "delta/account_backend.h"
 #include "data/data_file_origin.h"
 #include "data/data_forum.h"
 #include "data/data_forum_topic.h"
@@ -3070,7 +3071,9 @@ void ComposeControls::init() {
 	) | rpl::on_next([=](const auto &id) {
 		unregisterDraftSources();
 		updateSendButtonType();
-		if (_history && updateSendAsButton(nullptr)) {
+		if (_history
+			&& (updateSendAsButton(nullptr)
+				|| Delta::UsesCoreBackend(&_show->session()))) {
 			updateControlsVisibility();
 			updateControlsGeometry(_wrap->size());
 			orderControls();
@@ -5544,7 +5547,7 @@ void ComposeControls::updateControlsVisibility() {
 		_botMenu->show();
 	}
 	if (_attachToggle) {
-		_attachToggle->setVisible(!_replaceMedia);
+		_attachToggle->setVisible(!_replaceMedia && !deltaEditingMessage());
 	}
 	if (_scheduled) {
 		_scheduled->setVisible(!hide);
@@ -5585,6 +5588,11 @@ void ComposeControls::updateAiButtonVisibility() {
 	}
 }
 
+bool ComposeControls::deltaEditingMessage() const {
+	return isEditingMessage()
+		&& Delta::UsesCoreBackend(&_show->session());
+}
+
 bool ComposeControls::canShowRichEditor() const {
 	const auto item = (_history && isEditingMessage())
 		? _history->owner().message(_header->editMsgId())
@@ -5603,6 +5611,7 @@ bool ComposeControls::canShowRichEditor() const {
 		&& (isEditingMessage()
 			|| Data::CanSendTexts(_history->peer, !_topicRootId))
 		&& (composeEligible || isEditingMessage())
+		&& !deltaEditingMessage()
 		&& !textExceedsMaxSize()
 		&& !(media && !media->webpage())
 		&& Iv::Editor::CanAuthorRichMessages(&_show->session());

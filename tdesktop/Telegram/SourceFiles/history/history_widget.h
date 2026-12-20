@@ -617,6 +617,7 @@ private:
 	[[nodiscard]] bool canWriteMessage() const;
 	[[nodiscard]] bool deltaComposerLocked() const;
 	[[nodiscard]] bool deltaSendAllowed() const;
+	[[nodiscard]] bool deltaEditingMessage() const;
 	[[nodiscard]] bool deltaRefuseSend();
 	[[nodiscard]] bool deltaContactRequest() const;
 	void deltaAcceptContactRequest();

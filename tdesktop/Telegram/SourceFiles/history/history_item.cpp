@@ -3527,7 +3527,9 @@ bool HistoryItem::allowsEdit(TimeId now) const {
 }
 
 bool HistoryItem::allowsEditMedia() const {
-	return !awaitingVideoProcessing()
+	// Core can change only the text of a sent message.
+	return !Delta::UsesCoreBackend(&_history->session())
+		&& !awaitingVideoProcessing()
 		&& !richPage()
 		&& (!_media || _media->allowsEditMedia() || _media->webpage())
 		&& !isWelcomeTemplate();
