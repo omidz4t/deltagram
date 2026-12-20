@@ -1651,6 +1651,9 @@ void HistoryWidget::offerRichPaste(not_null<const QMimeData*> data) {
 			.cancel = _field->changes(),
 			.offer = decision->offer,
 			.action = crl::guard(this, [=] {
+				if (deltaEditingMessage()) {
+					return;
+				}
 				const auto unchanged = (_field->getTextWithTags() == now);
 				if (decision->offer == ChatHelpers::RichPasteOffer::Field) {
 					if (!unchanged) {
@@ -1689,7 +1692,7 @@ void HistoryWidget::showRichEditorWithPaste(
 }
 
 void HistoryWidget::showRichEditor() {
-	if (!_history) {
+	if (!_history || deltaEditingMessage()) {
 		return;
 	}
 	const auto window = controller();
@@ -4993,6 +4996,9 @@ void HistoryWidget::updateControlsVisibility() {
 			_attachToggle->hide();
 		} else {
 			_attachToggle->setVisible(!deltaEditingMessage());
+			if (_attachBotsMenu && deltaEditingMessage()) {
+				_attachBotsMenu->hideFast();
+			}
 		}
 		if (_botMenu) {
 			_botMenu->show();

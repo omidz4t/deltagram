@@ -2392,6 +2392,9 @@ void ComposeControls::offerRichPaste(not_null<const QMimeData*> data) {
 			.cancel = _field->changes(),
 			.offer = decision->offer,
 			.action = crl::guard(_wrap.get(), [=] {
+				if (deltaEditingMessage()) {
+					return;
+				}
 				const auto unchanged = (_field->getTextWithTags() == now);
 				if (decision->offer == ChatHelpers::RichPasteOffer::Field) {
 					if (!unchanged) {
@@ -4954,7 +4957,10 @@ void ComposeControls::initExpandButton() {
 }
 
 void ComposeControls::showRichEditor() {
-	if (!_regularWindow || !_history || !_sendActionFactory) {
+	if (!_regularWindow
+		|| !_history
+		|| !_sendActionFactory
+		|| deltaEditingMessage()) {
 		return;
 	}
 	_aiRewrite->cancel();
@@ -5548,6 +5554,9 @@ void ComposeControls::updateControlsVisibility() {
 	}
 	if (_attachToggle) {
 		_attachToggle->setVisible(!_replaceMedia && !deltaEditingMessage());
+		if (_attachBotsMenu && deltaEditingMessage()) {
+			_attachBotsMenu->hideFast();
+		}
 	}
 	if (_scheduled) {
 		_scheduled->setVisible(!hide);
