@@ -6265,15 +6265,33 @@ void HistoryWidget::saveEditMessage(Api::SendOptions options) {
 	const auto weak = base::make_weak(this);
 	const auto history = _history;
 
+	const auto core = Delta::UsesCoreBackend(&session());
+	const auto editingId = item->fullId();
+	const auto saved = _field->getTextWithTags();
 	const auto done = [=](mtpRequestId requestId) {
 		crl::guard(weak, [=] {
-			if (requestId == _saveEditMsgRequestId) {
+			const auto current = (requestId == _saveEditMsgRequestId);
+			if (current) {
 				_saveEditMsgRequestId = 0;
+			}
+			// A core edit can't be cancelled, so its answer may find another
+			// edit here, or the same one after leaving the chat and returning.
+			const auto close = core
+				? (!_saveEditMsgRequestId
+					&& _history == history
+					&& _editMsgId == editingId.msg
+					&& _field->getTextWithTags() == saved)
+				: current;
+			if (close) {
 				cancelEdit();
 			}
 		})();
 		if (const auto editDraft = history->localEditDraft({}, {})) {
-			if (editDraft->saveRequestId == requestId) {
+			const auto finished = core
+				? (editDraft->reply.messageId == editingId
+					&& editDraft->textWithTags == saved)
+				: (editDraft->saveRequestId == requestId);
+			if (finished) {
 				history->clearLocalEditDraft(MsgId(), PeerId());
 				history->session().local().writeDrafts(history);
 			}

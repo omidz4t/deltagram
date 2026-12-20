@@ -20,6 +20,29 @@ inline bool CanEditCoreMessage(const QJsonObject &message) {
 		&& !message.value(QStringLiteral("text")).toString().isEmpty();
 }
 
+// Core adds " [name or type – size]" to the text of a message until it is fully
+// downloaded. Returns the text before that note, or nullopt if there is none.
+[[nodiscard]] inline std::optional<QString> CoreCaptionBeforeDownloadNote(
+		const QString &text,
+		const QString &downloadState,
+		const QString &fileName) {
+	if (downloadState.isEmpty()
+		|| downloadState == QStringLiteral("Done")
+		|| !text.endsWith(QChar(']'))) {
+		return std::nullopt;
+	}
+	const auto dash = QStringLiteral(" \u2013 ");
+	const auto named = fileName.isEmpty()
+		? -1
+		: text.lastIndexOf(QChar('[') + fileName + dash);
+	const auto start = (named >= 0) ? named : text.lastIndexOf(QChar('['));
+	if (start < 0 || text.indexOf(dash, start) < 0) {
+		return std::nullopt;
+	}
+	const auto space = (start > 0 && text[start - 1] == QChar(' '));
+	return text.left(space ? (start - 1) : start);
+}
+
 [[nodiscard]] inline QString CoreOverrideSenderName(const QJsonObject &json) {
 	const auto value = json.value(QStringLiteral("overrideSenderName"));
 	return value.isString() ? value.toString() : QString();
