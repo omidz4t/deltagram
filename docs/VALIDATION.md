@@ -3836,6 +3836,19 @@ machine has no camera device. The portable bundle includes the Qt FFmpeg media
 plugin and its dependency closure; the alternate GStreamer media stack is
 excluded.
 
+### Camera access on macOS — 2026-12-21
+
+The scanner asks macOS for camera access before starting the camera and joins
+the camera to the capture session only once access is given: Qt remembers a
+camera set without access and never attaches it. Checked by hand on an Apple
+Silicon Mac with a test build of 0.14.7: after
+`tccutil reset Camera org.deltagram.desktop`, opening Scan QR Code showed the
+macOS prompt with the QR scanning purpose text, and after Allow the camera
+picture appeared without restarting the app. Before the fix, the same steps
+ended in "The camera did not provide an image" until the app was restarted.
+Denied access, and a camera unplugged while the prompt is open, are handled in
+code but were not checked by hand.
+
 
 ## Portable startup — 2026-10-07
 
