@@ -106,6 +106,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <QtMultimedia/QMediaCaptureSession>
 #include <QtMultimedia/QVideoSink>
 #include <QtMultimedia/QVideoFrame>
+#include "platform/platform_specific.h"
 #endif // DELTA_HAS_QT_MULTIMEDIA
 
 #include <algorithm>
@@ -2515,7 +2516,11 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 			canvasWrap->toggle(false, anim::type::instant);
 			status->setText(u"The camera did not provide an image. Open or paste a QR image instead."_q);
 		});
+		// Bumped whenever the camera is stopped or started, so an answer
+		// to an older access request does not start the camera.
+		const auto cameraAttempt = canvas->lifetime().make_state<int>(0);
 		const auto stopCamera = [=] {
+			++*cameraAttempt;
 			cameraTimeout->stop();
 			camera->stop();
 		};
@@ -2583,19 +2588,51 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 				canvasWrap->toggle(false, anim::type::instant);
 				status->setText(u"Camera unavailable: %1. Open or paste a QR image instead."_q.arg(message));
 			});
+		const auto cameraDenied = [=] {
+			canvasWrap->toggle(false, anim::type::instant);
+			status->setText(u"Camera access is off for Deltagram. Turn it on in System Settings → Privacy & Security → Camera, or open or paste a QR image instead."_q);
+		};
 		const auto startCamera = [=] {
 			const auto device = QMediaDevices::defaultVideoInput();
 			if (device.isNull()) {
 				status->setText(u"No camera found. Open or paste a QR image instead."_q);
 				return;
 			}
-			*preview = QImage();
-			field->setText(QString());
-			camera->setCameraDevice(device);
-			canvasWrap->toggle(true, anim::type::instant);
-			status->setText(u"Point the camera at an invite QR code."_q);
-			cameraTimeout->start();
-			camera->start();
+			const auto attempt = ++*cameraAttempt;
+			const auto begin = [=] {
+				*preview = QImage();
+				field->setText(QString());
+				camera->setCameraDevice(device);
+				canvasWrap->toggle(true, anim::type::instant);
+				status->setText(u"Point the camera at an invite QR code."_q);
+				cameraTimeout->start();
+				camera->start();
+			};
+			// Qt only checks camera access and stays silent when it was
+			// never given, so ask for it first, as calls do.
+			using Status = Platform::PermissionStatus;
+			using Type = Platform::PermissionType;
+			switch (Platform::GetPermissionStatus(Type::Camera)) {
+			case Status::Granted:
+				begin();
+				break;
+			case Status::Denied:
+				cameraDenied();
+				break;
+			case Status::CanRequest:
+				status->setText(u"Allow camera access to scan a QR code."_q);
+				Platform::RequestPermission(Type::Camera, [=](Status result) {
+					if (!weak || !*scanning || *cameraAttempt != attempt) {
+						return;
+					}
+					if (result == Status::Granted) {
+						begin();
+					} else {
+						cameraDenied();
+					}
+				});
+				break;
+			}
 		};
 #else // DELTA_HAS_QT_MULTIMEDIA
 		const auto startCamera = [=] {
