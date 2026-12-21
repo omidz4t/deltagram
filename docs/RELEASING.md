@@ -17,7 +17,8 @@ semantic-release's plugin, prerelease, revert or publishing behavior.
 
 ## Automated GitHub releases
 
-The public repository publishes experimental Linux x86_64 releases from `main`.
+The public repository publishes Linux x86_64, macOS arm64 and Windows x64
+releases from `main`.
 The first release is **v0.1.0**. Subsequent versions use the rules above and the
 latest merged release tag. Documentation-only commits do not create releases.
 Pull requests run checks and builds without publication.
@@ -38,8 +39,15 @@ CMake cache is not uploaded.
 
 The workflow prepares version metadata and changelogs in its workspace, builds
 Core and the Qt client, checks RPC, verifies the portable executable, and creates
-packages. It publishes a draft only after uploading all assets, then marks the
-release as an experimental prerelease. Failed builds do not publish a release.
+packages. The release starts as a draft. The `Publish release` job publishes it
+only after all three platforms have built and uploaded their files, and
+`scripts/publish-release.sh` checks that each expected file is there.
+
+If a platform fails, the release stays a draft. Its version commit and tag are
+already on `main` by then. After a temporary failure, choose "Re-run failed jobs"
+on that run: it uploads the missing files and publishes the draft. If the code
+needs a fix, the next release gets a new version and its notes start after the
+unpublished tag, so copy the notes of the draft into it and delete the draft.
 
 Assets include `deltagram.stripped`, the portable `deltagram` executable, Debian,
 RPM and Arch packages, release notes, checksums and a matching source archive.
