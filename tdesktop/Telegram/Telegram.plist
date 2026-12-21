@@ -73,7 +73,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>We need access to your microphone so that you can record voice messages and make calls.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>We need access to your camera so that you can record video messages and make video calls.</string>
+	<string>We need access to your camera so that you can scan invite QR codes, record video messages and make video calls.</string>
 	<key>NSLocationUsageDescription</key>
 	<string>We need access to your location so that you can send your current locations.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>

@@ -2588,20 +2588,30 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 				canvasWrap->toggle(false, anim::type::instant);
 				status->setText(u"Camera unavailable: %1. Open or paste a QR image instead."_q.arg(message));
 			});
-		const auto cameraDenied = [=] {
-			canvasWrap->toggle(false, anim::type::instant);
-			status->setText(u"Camera access is off for Deltagram. Turn it on in System Settings → Privacy & Security → Camera, or open or paste a QR image instead."_q);
-		};
 		const auto startCamera = [=] {
-			const auto device = QMediaDevices::defaultVideoInput();
-			if (device.isNull()) {
+#ifndef DELTA_HAS_ZXING
+			// The camera is no use when its frames cannot be decoded.
+			status->setText(u"QR image decoding is unavailable on this build. Paste an invite link instead."_q);
+#else // !DELTA_HAS_ZXING
+			if (QMediaDevices::defaultVideoInput().isNull()) {
 				status->setText(u"No camera found. Open or paste a QR image instead."_q);
 				return;
 			}
 			const auto attempt = ++*cameraAttempt;
+			const auto cameraDenied = [=] {
+				canvasWrap->toggle(false, anim::type::instant);
+				status->setText(u"Camera access is off for Deltagram. Turn it on in System Settings → Privacy & Security → Camera, or open or paste a QR image instead."_q);
+			};
+			*preview = QImage();
+			field->setText(QString());
 			const auto begin = [=] {
-				*preview = QImage();
-				field->setText(QString());
+				// Pick the camera now: one may have been unplugged while
+				// macOS was asking for access.
+				const auto device = QMediaDevices::defaultVideoInput();
+				if (device.isNull()) {
+					status->setText(u"No camera found. Open or paste a QR image instead."_q);
+					return;
+				}
 				camera->setCameraDevice(device);
 				canvasWrap->toggle(true, anim::type::instant);
 				status->setText(u"Point the camera at an invite QR code."_q);
@@ -2625,7 +2635,10 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 					if (!weak || !*scanning || *cameraAttempt != attempt) {
 						return;
 					}
-					if (result == Status::Granted) {
+					if (!field->getLastText().trimmed().isEmpty()) {
+						// An invite was typed while macOS was asking.
+						status->setText(u"Click Join to use this invite."_q);
+					} else if (result == Status::Granted) {
 						begin();
 					} else {
 						cameraDenied();
@@ -2633,6 +2646,7 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 				});
 				break;
 			}
+#endif // !DELTA_HAS_ZXING
 		};
 #else // DELTA_HAS_QT_MULTIMEDIA
 		const auto startCamera = [=] {
