@@ -1,6 +1,18 @@
 # Changelog
 
-<!-- release-commit: e6a55921c02ff3e53da854f295f3a765493cbf44 -->
+<!-- release-commit: 59ccef4727219af704fe4a52ee4e38bdea543b34 -->
+
+## 0.14.7 (2026-12-21)
+
+### Bug Fixes
+- **media**: keep the photo or file when its caption is edited ([e7abf4f](https://github.com/omidz4t/deltagram/commit/e7abf4f4f87da49bdcb6ccf779ba2a6e4e459c48))
+- **media**: after review, add a link from an edit to the shared links ([d0616bd](https://github.com/omidz4t/deltagram/commit/d0616bdbb8214d9505f2c06c463cab728a210fe9))
+- **media**: don't offer to replace media while editing in core profiles ([fea391b](https://github.com/omidz4t/deltagram/commit/fea391b90c8576a7aef9a73b401b45e098c5ad37))
+- **media**: after review, close the attach menu and rich paste during core edits ([56fc02e](https://github.com/omidz4t/deltagram/commit/56fc02e7f0db2358d359ca2415b1a2aea4117fb6))
+- **media**: keep captions that end in brackets ([122cc8d](https://github.com/omidz4t/deltagram/commit/122cc8d0b1855eeb15d9d16e24995a40395fc37d))
+- **edit**: don't show text from before an edit in core profiles ([968d40e](https://github.com/omidz4t/deltagram/commit/968d40ee1b4f92946e7b3e7073d82e5f279f456a))
+- **edit**: give core edits a request id ([0d791ee](https://github.com/omidz4t/deltagram/commit/0d791ee9495fe0368ff293546abadc1175241707))
+- **edit**: after review, skip outdated answers and keep unsent edits ([59ccef4](https://github.com/omidz4t/deltagram/commit/59ccef4727219af704fe4a52ee4e38bdea543b34))
 
 ## 0.14.6 (2026-12-20)
 

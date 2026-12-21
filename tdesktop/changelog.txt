@@ -1,3 +1,14 @@
+0.14.7 (21.12.26)
+
+- media: keep the photo or file when its caption is edited
+- media: after review, add a link from an edit to the shared links
+- media: don't offer to replace media while editing in core profiles
+- media: after review, close the attach menu and rich paste during core edits
+- media: keep captions that end in brackets
+- edit: don't show text from before an edit in core profiles
+- edit: give core edits a request id
+- edit: after review, skip outdated answers and keep unsent edits
+
 0.14.6 (20.12.26)
 
 - webxdc: show and check exactly where a mini-app message goes
