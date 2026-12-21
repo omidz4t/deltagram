@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       platform:
-        description: Platform to build (workflow_dispatch only)
+        description: Platform to build (a release always builds all)
         type: choice
         default: all
         options:
@@ -96,7 +96,8 @@ jobs:
           fi
           exit 1
 
-      - name: Create GitHub Release
+      # Stays a draft until every platform has uploaded its files
+      - name: Create draft GitHub Release
         if: steps.release.outputs.released == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -106,6 +107,7 @@ jobs:
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" \
+              --draft \
               --target "$SHA" \
               --title "Deltagram $TAG" \
               --notes-file data/release-plan/notes.md
@@ -120,7 +122,7 @@ jobs:
   linux:
     name: Linux x86_64
     needs: release
-    if: needs.release.outputs.compile_required == 'true' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'linux')
+    if: needs.release.outputs.compile_required == 'true' && (needs.release.outputs.released == 'true' || github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'linux')
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -275,7 +277,7 @@ jobs:
   macos:
     name: macOS arm64
     needs: release
-    if: needs.release.outputs.compile_required == 'true' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos')
+    if: needs.release.outputs.compile_required == 'true' && (needs.release.outputs.released == 'true' || github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos')
     runs-on: macos-15
     timeout-minutes: 240
     env:
@@ -458,7 +460,7 @@ jobs:
   windows:
     name: Windows x64
     needs: release
-    if: needs.release.outputs.compile_required == 'true' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows')
+    if: needs.release.outputs.compile_required == 'true' && (needs.release.outputs.released == 'true' || github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows')
     runs-on: windows-2022
     timeout-minutes: 360
     env:
@@ -669,3 +671,23 @@ jobs:
         run: |
           $files = Get-ChildItem -Path dist -Include "Deltagram-*.zip","Deltagram-*.zip.sha256" -Recurse | ForEach-Object { $_.FullName }
           gh release upload "$env:TAG" @files --clobber
+
+  # Skipped when a platform fails, which leaves the release a draft
+  publish:
+    name: Publish release
+    needs: [release, linux, macos, windows]
+    if: needs.release.outputs.released == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.release.outputs.sha }}
+          persist-credentials: false
+
+      - name: Publish the draft once every file is there
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: bash scripts/publish-release.sh "$TAG"
