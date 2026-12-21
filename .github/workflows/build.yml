@@ -272,7 +272,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.release.outputs.tag }}
-        run: gh release upload "$TAG" data/release-upload/* --clobber
+        run: |
+          # --clobber must never replace files people already download
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]; then
+            echo "$TAG is not a draft; its files stay as they are." >&2
+            exit 1
+          fi
+          gh release upload "$TAG" data/release-upload/* --clobber
 
   macos:
     name: macOS arm64
@@ -455,7 +461,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.release.outputs.tag }}
-        run: gh release upload "$TAG" dist/Deltagram-*.dmg dist/Deltagram-*.dmg.sha256 --clobber
+        run: |
+          # --clobber must never replace files people already download
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]; then
+            echo "$TAG is not a draft; its files stay as they are." >&2
+            exit 1
+          fi
+          gh release upload "$TAG" dist/Deltagram-*.dmg dist/Deltagram-*.dmg.sha256 --clobber
 
   windows:
     name: Windows x64
@@ -669,6 +681,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.release.outputs.tag }}
         run: |
+          # --clobber must never replace files people already download
+          if ((gh release view "$env:TAG" --json isDraft --jq .isDraft) -ne "true") {
+            throw "$env:TAG is not a draft; its files stay as they are."
+          }
           $files = Get-ChildItem -Path dist -Include "Deltagram-*.zip","Deltagram-*.zip.sha256" -Recurse | ForEach-Object { $_.FullName }
           gh release upload "$env:TAG" @files --clobber
 
