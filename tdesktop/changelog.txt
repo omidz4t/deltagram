@@ -1,3 +1,9 @@
+0.14.8 (21.12.26)
+
+- macos: ask for camera access before scanning a qr code
+- qr: pick the camera after access is given and keep typed invites
+- qr: attach the camera only after access is given
+
 0.14.7 (21.12.26)
 
 - media: keep the photo or file when its caption is edited

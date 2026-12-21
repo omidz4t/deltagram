@@ -1,6 +1,13 @@
 # Changelog
 
-<!-- release-commit: 59ccef4727219af704fe4a52ee4e38bdea543b34 -->
+<!-- release-commit: 62ff13461aa797aa5a602d24e66e0de6c6273a5c -->
+
+## 0.14.8 (2026-12-21)
+
+### Bug Fixes
+- **macos**: ask for camera access before scanning a qr code ([cc7e41e](https://github.com/omidz4t/deltagram/commit/cc7e41edf43a9e13eab09f4febfb4544a3c19596))
+- **qr**: pick the camera after access is given and keep typed invites ([a859feb](https://github.com/omidz4t/deltagram/commit/a859feb30876b66f9f8cfc917fb7af07ffc592ce))
+- **qr**: attach the camera only after access is given ([c888da5](https://github.com/omidz4t/deltagram/commit/c888da5dfe82b9cb3656cde8f726b5a6a0d3ea68))
 
 ## 0.14.7 (2026-12-21)
 
