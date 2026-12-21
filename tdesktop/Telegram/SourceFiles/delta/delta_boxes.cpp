@@ -2505,7 +2505,9 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 		const auto capture = new QMediaCaptureSession(box);
 		const auto camera = new QCamera(capture);
 		const auto sink = new QVideoSink(capture);
-		capture->setCamera(camera);
+		// The camera joins the session only once access is given: Qt
+		// remembers a camera set without access and never attaches it,
+		// so it would stay dark until the app was restarted.
 		capture->setVideoSink(sink);
 		const auto cameraTimeout = new QTimer(capture);
 		cameraTimeout->setSingleShot(true);
@@ -2613,6 +2615,9 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 					return;
 				}
 				camera->setCameraDevice(device);
+				if (!camera->captureSession()) {
+					capture->setCamera(camera);
+				}
 				canvasWrap->toggle(true, anim::type::instant);
 				status->setText(u"Point the camera at an invite QR code."_q);
 				cameraTimeout->start();
