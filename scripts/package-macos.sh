@@ -159,6 +159,17 @@ ln -s /Applications "$DMG_STAGE/Applications"
 DMG_NAME="Deltagram-${VERSION}-macos-arm64.dmg"
 DMG_PATH="$DIST_DIR/$DMG_NAME"
 rm -f "$DMG_PATH"
-hdiutil create -volname "Deltagram $VERSION" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
+# hdiutil sometimes answers "Resource busy" on CI machines, so try again
+for attempt in 1 2 3 4 5; do
+  if hdiutil create -volname "Deltagram $VERSION" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"; then
+    break
+  fi
+  if (( attempt == 5 )); then
+    echo "hdiutil create failed $attempt times" >&2
+    exit 1
+  fi
+  echo "hdiutil create failed, trying again in $((attempt * 5)) seconds..." >&2
+  sleep $((attempt * 5))
+done
 (cd "$DIST_DIR" && shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256")
 ls -lh "$DMG_PATH" "${DMG_PATH}.sha256"
