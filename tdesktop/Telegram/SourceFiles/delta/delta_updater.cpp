@@ -8,25 +8,31 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "core/file_utilities.h"
 #include "core/version.h"
 
+#include <QtCore/QByteArrayView>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QMetaObject>
 #include <QtCore/QProcess>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSaveFile>
 #include <QtCore/QStandardPaths>
+#include <QtCore/QThread>
 #include <QtCore/QUrl>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
 
 #include <array>
+#include <atomic>
 #include <cstdio>
+#include <functional>
 #ifndef Q_OS_WIN
 #include <sys/stat.h>
 #endif // !Q_OS_WIN
@@ -36,6 +42,9 @@ namespace {
 
 constexpr auto kReleasesApiUrl
 	= "https://api.github.com/repos/omidz4t/deltagram/releases?per_page=10";
+constexpr qint64 kDownloadReadBufferSize = 512 * 1024;
+constexpr qint64 kDownloadChunkSize = 128 * 1024;
+constexpr qint64 kProgressThrottleMs = 200;
 
 struct SemVer {
 	int major = 0;
@@ -131,286 +140,89 @@ struct SemVer {
 	return m.hasMatch() ? m.captured(1).toLower() : QString();
 }
 
-} // namespace
+class UpdateWorker final : public QObject {
+public:
+	using PublishFn = std::function<void(uint64_t, UpdateStatus)>;
 
-struct Updater::Impl {
-	QNetworkAccessManager nam;
-	rpl::variable<UpdateStatus> status;
-	bool autoUpdate = true;
-	bool includePrereleases = true;
-	bool autoChecksStarted = false;
-	std::unique_ptr<base::Timer> startupTimer;
-	std::unique_ptr<base::Timer> periodicTimer;
-
-	QNetworkReply *activeReply = nullptr;
-	std::unique_ptr<QFile> partFile;
-	std::unique_ptr<QCryptographicHash> hasher;
-	QString expectedSha256;
-	QString pendingVersion;
-	QString pendingReleaseUrl;
-	QString pendingBinaryUrl;
-	QString pendingPartPath;
-	QString pendingFinalPath;
-
-	Impl() {
-		loadSettings();
-		UpdateStatus init;
-		init.state = UpdateState::Idle;
-		init.currentVersion = CurrentVersionString();
-		status = init;
+	UpdateWorker(
+		std::shared_ptr<std::atomic<uint64_t>> generation,
+		PublishFn publish)
+	: _generation(std::move(generation))
+	, _publish(std::move(publish))
+	, _readBuf(kDownloadChunkSize, Qt::Uninitialized) {
 	}
 
-	~Impl() {
+	~UpdateWorker() override {
 		abortActive();
-	}
-
-	void loadSettings() {
-		QFile f(UpdaterConfigPath());
-		if (!f.open(QIODevice::ReadOnly)) {
-			return;
-		}
-		const auto doc = QJsonDocument::fromJson(f.readAll());
-		if (!doc.isObject()) {
-			return;
-		}
-		const auto obj = doc.object();
-		if (obj.contains(u"auto_update"_q)) {
-			autoUpdate = obj.value(u"auto_update"_q).toBool(true);
-		}
-		if (obj.contains(u"include_prereleases"_q)) {
-			includePrereleases = obj.value(u"include_prereleases"_q).toBool(true);
-		}
-	}
-
-	void saveSettings() const {
-		const auto path = UpdaterConfigPath();
-		QDir().mkpath(QFileInfo(path).absolutePath());
-		QJsonObject obj;
-		obj.insert(u"auto_update"_q, autoUpdate);
-		obj.insert(u"include_prereleases"_q, includePrereleases);
-		QSaveFile f(path);
-		if (f.open(QIODevice::WriteOnly)) {
-			f.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
-			f.commit();
-		}
 	}
 
 	void abortActive() {
-		if (activeReply) {
-			activeReply->disconnect();
-			activeReply->abort();
-			activeReply->deleteLater();
-			activeReply = nullptr;
+		if (_activeReply) {
+			_activeReply->disconnect();
+			_activeReply->abort();
+			_activeReply->deleteLater();
+			_activeReply = nullptr;
 		}
-		if (partFile) {
-			partFile->close();
-			partFile.reset();
+		if (_partFile) {
+			_partFile->close();
+			_partFile.reset();
 		}
-		if (!pendingPartPath.isEmpty()) {
-			QFile::remove(pendingPartPath);
-			pendingPartPath.clear();
+		if (!_pendingPartPath.isEmpty()) {
+			QFile::remove(_pendingPartPath);
+			_pendingPartPath.clear();
 		}
-		hasher.reset();
+		_hasher.reset();
 	}
 
-	void setFailed(const QString &msg) {
+	void startCheck(
+			uint64_t gen,
+			bool downloadIfAvailable,
+			bool includePrereleases,
+			const QString &currentVersion) {
 		abortActive();
-		auto s = status.current();
-		s.state = UpdateState::Failed;
-		s.error = msg;
-		status = s;
-	}
-
-	void startBinaryDownload() {
-		const QUrl url(pendingBinaryUrl);
-		if (!IsAllowedGitHubHost(url)) {
-			setFailed(u"Untrusted release download URL."_q);
+		if (isStale(gen)) {
 			return;
 		}
-		const auto dir = UpdatesCacheDir();
-		QDir().mkpath(dir);
-		const auto cleanTag = pendingVersion.startsWith('v')
-			? pendingVersion
-			: (u"v"_q + pendingVersion);
-		pendingFinalPath = dir + u"/deltagram-"_q + cleanTag
-#ifdef Q_OS_MAC
-			+ u".dmg"_q
-#endif // Q_OS_MAC
-			;
-		pendingPartPath = pendingFinalPath + u".part"_q;
-
-		// Reuse already-verified cached download if present!
-		if (QFileInfo::exists(pendingFinalPath)) {
-			QFile existing(pendingFinalPath);
-			if (existing.open(QIODevice::ReadOnly)) {
-				QCryptographicHash h(QCryptographicHash::Sha256);
-				if (h.addData(&existing)
-					&& QString::fromLatin1(h.result().toHex()).toLower() == expectedSha256) {
-#ifndef Q_OS_WIN
-					::chmod(QFile::encodeName(pendingFinalPath).constData(), 0755);
-#endif // !Q_OS_WIN
-					UpdateStatus ready;
-					ready.state = UpdateState::Ready;
-					ready.currentVersion = CurrentVersionString();
-					ready.latestVersion = pendingVersion;
-					ready.releaseUrl = pendingReleaseUrl;
-					ready.readyFilePath = pendingFinalPath;
-					ready.percent = 100;
-					status = ready;
-					return;
-				}
-			}
-			QFile::remove(pendingFinalPath);
+		if (!_nam) {
+			_nam = new QNetworkAccessManager(this);
 		}
-
-		QFile::remove(pendingPartPath);
-		partFile = std::make_unique<QFile>(pendingPartPath);
-		if (!partFile->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-			setFailed(u"Could not create update download file."_q);
-			return;
-		}
-		hasher = std::make_unique<QCryptographicHash>(QCryptographicHash::Sha256);
-
-		UpdateStatus dl;
-		dl.state = UpdateState::Downloading;
-		dl.currentVersion = CurrentVersionString();
-		dl.latestVersion = pendingVersion;
-		dl.releaseUrl = pendingReleaseUrl;
-		dl.percent = 0;
-		status = dl;
-
-		auto *reply = nam.get(MakeGitHubRequest(url, CurrentVersionString(), false));
-		activeReply = reply;
-
-		QObject::connect(reply, &QNetworkReply::readyRead, [this, reply] {
-			if (activeReply != reply || !partFile || !hasher) {
-				return;
-			}
-			const auto chunk = reply->readAll();
-			if (!chunk.isEmpty()) {
-				if (partFile->write(chunk) != chunk.size()) {
-					setFailed(u"Disk write error while downloading update."_q);
-					return;
-				}
-				hasher->addData(chunk);
-			}
-		});
-
-		QObject::connect(reply, &QNetworkReply::downloadProgress, [this, reply](
-				qint64 received,
-				qint64 total) {
-			if (activeReply != reply) {
-				return;
-			}
-			auto s = status.current();
-			s.state = UpdateState::Downloading;
-			s.downloadedBytes = received;
-			s.totalBytes = total;
-			s.percent = (total > 0)
-				? int(std::clamp((received * 100) / total, qint64(0), qint64(100)))
-				: 0;
-			status = s;
-		});
-
-		QObject::connect(reply, &QNetworkReply::finished, [this, reply] {
-			if (activeReply != reply) {
-				reply->deleteLater();
-				return;
-			}
-			activeReply = nullptr;
-			const auto netErr = reply->error();
-			const auto errStr = reply->errorString();
-			const auto finalUrl = reply->url();
-			if (partFile && hasher) {
-				const auto tail = reply->readAll();
-				if (!tail.isEmpty()) {
-					partFile->write(tail);
-					hasher->addData(tail);
-				}
-			}
-			reply->deleteLater();
-
-			if (netErr != QNetworkReply::NoError) {
-				setFailed(u"Download failed: "_q + errStr);
-				return;
-			}
-			if (!IsAllowedGitHubHost(finalUrl)) {
-				setFailed(u"Redirected to untrusted host."_q);
-				return;
-			}
-			if (!partFile || !hasher) {
-				setFailed(u"Download state lost."_q);
-				return;
-			}
-			partFile->flush();
-			partFile->close();
-			const auto actualSha = QString::fromLatin1(hasher->result().toHex()).toLower();
-			partFile.reset();
-			hasher.reset();
-
-			if (actualSha != expectedSha256) {
-				QFile::remove(pendingPartPath);
-				pendingPartPath.clear();
-				setFailed(u"SHA-256 checksum mismatch."_q);
-				return;
-			}
-
-#ifndef Q_OS_WIN
-			::chmod(QFile::encodeName(pendingPartPath).constData(), 0755);
-#endif // !Q_OS_WIN
-			QFile::remove(pendingFinalPath);
-			if (!QFile::rename(pendingPartPath, pendingFinalPath)) {
-				QFile::remove(pendingPartPath);
-				pendingPartPath.clear();
-				setFailed(u"Could not finalize update file."_q);
-				return;
-			}
-			pendingPartPath.clear();
-
-			UpdateStatus ready;
-			ready.state = UpdateState::Ready;
-			ready.currentVersion = CurrentVersionString();
-			ready.latestVersion = pendingVersion;
-			ready.releaseUrl = pendingReleaseUrl;
-			ready.readyFilePath = pendingFinalPath;
-			ready.percent = 100;
-			status = ready;
-		});
-	}
-
-	void checkNow(bool downloadIfAvailable) {
-		abortActive();
-		UpdateStatus checking;
-		checking.state = UpdateState::Checking;
-		checking.currentVersion = CurrentVersionString();
-		status = checking;
+		_currentVersion = currentVersion;
 
 		const QUrl apiUrl(QString::fromLatin1(kReleasesApiUrl));
-		auto *reply = nam.get(MakeGitHubRequest(apiUrl, CurrentVersionString(), true));
-		activeReply = reply;
+		auto *reply = _nam->get(MakeGitHubRequest(apiUrl, _currentVersion, true));
+		_activeReply = reply;
 
-		QObject::connect(reply, &QNetworkReply::finished, [this, reply, downloadIfAvailable] {
-			if (activeReply != reply) {
+		QObject::connect(reply, &QNetworkReply::finished, this, [
+			this,
+			reply,
+			gen,
+			downloadIfAvailable,
+			includePrereleases
+		] {
+			if (_activeReply != reply) {
 				reply->deleteLater();
 				return;
 			}
-			activeReply = nullptr;
+			_activeReply = nullptr;
 			const auto netErr = reply->error();
 			const auto errStr = reply->errorString();
 			const auto body = reply->readAll();
 			reply->deleteLater();
 
+			if (isStale(gen)) {
+				return;
+			}
 			if (netErr != QNetworkReply::NoError) {
-				setFailed(u"Could not check GitHub Releases: "_q + errStr);
+				setFailed(gen, u"Could not check GitHub Releases: "_q + errStr);
 				return;
 			}
 			const auto doc = QJsonDocument::fromJson(body);
 			if (!doc.isArray()) {
-				setFailed(u"Unexpected response from GitHub Releases."_q);
+				setFailed(gen, u"Unexpected response from GitHub Releases."_q);
 				return;
 			}
 
-			const auto currentVer = ParseSemVer(CurrentVersionString());
+			const auto currentVer = ParseSemVer(_currentVersion);
 			SemVer bestVer;
 			QString bestTag;
 			QString bestHtmlUrl;
@@ -471,55 +283,465 @@ struct Updater::Impl {
 			if (!bestVer.valid || !(bestVer > currentVer)) {
 				UpdateStatus latest;
 				latest.state = UpdateState::UpToDate;
-				latest.currentVersion = CurrentVersionString();
-				latest.latestVersion = bestTag.isEmpty() ? CurrentVersionString() : bestTag;
-				status = latest;
+				latest.currentVersion = _currentVersion;
+				latest.latestVersion = bestTag.isEmpty() ? _currentVersion : bestTag;
+				emitStatus(gen, std::move(latest));
 				return;
 			}
 
-			pendingVersion = bestTag;
-			pendingReleaseUrl = bestHtmlUrl;
-			pendingBinaryUrl = bestBinUrl;
+			_pendingVersion = bestTag;
+			_pendingReleaseUrl = bestHtmlUrl;
+			_pendingBinaryUrl = bestBinUrl;
 
 			if (!downloadIfAvailable) {
 				UpdateStatus avail;
 				avail.state = UpdateState::Ready;
-				avail.currentVersion = CurrentVersionString();
+				avail.currentVersion = _currentVersion;
 				avail.latestVersion = bestTag;
 				avail.releaseUrl = bestHtmlUrl;
-				status = avail;
+				emitStatus(gen, std::move(avail));
 				return;
 			}
 
 			const QUrl shaQurl(bestShaUrl);
 			if (!IsAllowedGitHubHost(shaQurl)) {
-				setFailed(u"Untrusted checksum URL."_q);
+				setFailed(gen, u"Untrusted checksum URL."_q);
 				return;
 			}
-			auto *shaReply = nam.get(MakeGitHubRequest(shaQurl, CurrentVersionString(), false));
-			activeReply = shaReply;
-			QObject::connect(shaReply, &QNetworkReply::finished, [this, shaReply] {
-				if (activeReply != shaReply) {
+			auto *shaReply = _nam->get(MakeGitHubRequest(shaQurl, _currentVersion, false));
+			_activeReply = shaReply;
+			QObject::connect(shaReply, &QNetworkReply::finished, this, [this, shaReply, gen] {
+				if (_activeReply != shaReply) {
 					shaReply->deleteLater();
 					return;
 				}
-				activeReply = nullptr;
+				_activeReply = nullptr;
 				const auto err = shaReply->error();
 				const auto errMsg = shaReply->errorString();
 				const auto shaBody = QString::fromUtf8(shaReply->readAll());
 				shaReply->deleteLater();
+				if (isStale(gen)) {
+					return;
+				}
 				if (err != QNetworkReply::NoError) {
-					setFailed(u"Could not fetch SHA-256 checksum: "_q + errMsg);
+					setFailed(gen, u"Could not fetch SHA-256 checksum: "_q + errMsg);
 					return;
 				}
-				expectedSha256 = ParseSha256Text(shaBody);
-				if (expectedSha256.size() != 64) {
-					setFailed(u"Invalid SHA-256 checksum format in release."_q);
+				_expectedSha256 = ParseSha256Text(shaBody);
+				if (_expectedSha256.size() != 64) {
+					setFailed(gen, u"Invalid SHA-256 checksum format in release."_q);
 					return;
 				}
-				startBinaryDownload();
+				startBinaryDownload(gen);
 			});
 		});
+	}
+
+private:
+	[[nodiscard]] bool isStale(uint64_t gen) const {
+		return (_generation->load(std::memory_order_acquire) != gen)
+			|| QThread::currentThread()->isInterruptionRequested();
+	}
+
+	void emitStatus(uint64_t gen, UpdateStatus s) {
+		if (!isStale(gen) && _publish) {
+			_publish(gen, std::move(s));
+		}
+	}
+
+	void setFailed(uint64_t gen, const QString &msg) {
+		abortActive();
+		UpdateStatus failed;
+		failed.state = UpdateState::Failed;
+		failed.currentVersion = _currentVersion;
+		failed.latestVersion = _pendingVersion;
+		failed.releaseUrl = _pendingReleaseUrl;
+		failed.error = msg;
+		emitStatus(gen, std::move(failed));
+	}
+
+	[[nodiscard]] bool drainReply(QNetworkReply *reply, uint64_t gen) {
+		while (reply->bytesAvailable() > 0) {
+			if (isStale(gen)) {
+				abortActive();
+				return false;
+			}
+			const auto n = reply->read(_readBuf.data(), _readBuf.size());
+			if (n <= 0) {
+				break;
+			}
+			if (_partFile->write(_readBuf.constData(), n) != n) {
+				setFailed(gen, u"Disk write error while downloading update."_q);
+				return false;
+			}
+			_hasher->addData(QByteArrayView(_readBuf.constData(), n));
+		}
+		return true;
+	}
+
+	void startBinaryDownload(uint64_t gen) {
+		const QUrl url(_pendingBinaryUrl);
+		if (!IsAllowedGitHubHost(url)) {
+			setFailed(gen, u"Untrusted release download URL."_q);
+			return;
+		}
+		const auto dir = UpdatesCacheDir();
+		QDir().mkpath(dir);
+		const auto cleanTag = _pendingVersion.startsWith('v')
+			? _pendingVersion
+			: (u"v"_q + _pendingVersion);
+		_pendingFinalPath = dir + u"/deltagram-"_q + cleanTag
+#ifdef Q_OS_MAC
+			+ u".dmg"_q
+#endif // Q_OS_MAC
+			;
+		_pendingPartPath = _pendingFinalPath + u".part"_q;
+
+		if (QFileInfo::exists(_pendingFinalPath)) {
+			QFile existing(_pendingFinalPath);
+			auto matched = false;
+			if (existing.open(QIODevice::ReadOnly)) {
+				QCryptographicHash h(QCryptographicHash::Sha256);
+				auto readOk = true;
+				while (!existing.atEnd()) {
+					if (isStale(gen)) {
+						return;
+					}
+					const auto n = existing.read(_readBuf.data(), _readBuf.size());
+					if (n < 0) {
+						readOk = false;
+						break;
+					}
+					if (n > 0) {
+						h.addData(QByteArrayView(_readBuf.constData(), n));
+					}
+				}
+				matched = readOk
+					&& (QString::fromLatin1(h.result().toHex()).toLower()
+						== _expectedSha256);
+			}
+			if (matched) {
+#ifndef Q_OS_WIN
+				::chmod(QFile::encodeName(_pendingFinalPath).constData(), 0755);
+#endif // !Q_OS_WIN
+				UpdateStatus ready;
+				ready.state = UpdateState::Ready;
+				ready.currentVersion = _currentVersion;
+				ready.latestVersion = _pendingVersion;
+				ready.releaseUrl = _pendingReleaseUrl;
+				ready.readyFilePath = _pendingFinalPath;
+				ready.percent = 100;
+				emitStatus(gen, std::move(ready));
+				return;
+			}
+			QFile::remove(_pendingFinalPath);
+		}
+
+		QFile::remove(_pendingPartPath);
+		_partFile = std::make_unique<QFile>(_pendingPartPath);
+		if (!_partFile->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+			setFailed(gen, u"Could not create update download file."_q);
+			return;
+		}
+		_hasher = std::make_unique<QCryptographicHash>(QCryptographicHash::Sha256);
+		_progressTimer.start();
+		_lastReportedPercent = -1;
+
+		UpdateStatus dl;
+		dl.state = UpdateState::Downloading;
+		dl.currentVersion = _currentVersion;
+		dl.latestVersion = _pendingVersion;
+		dl.releaseUrl = _pendingReleaseUrl;
+		dl.percent = 0;
+		emitStatus(gen, std::move(dl));
+
+		auto *reply = _nam->get(MakeGitHubRequest(url, _currentVersion, false));
+		reply->setReadBufferSize(kDownloadReadBufferSize);
+		_activeReply = reply;
+
+		QObject::connect(reply, &QNetworkReply::readyRead, this, [this, reply, gen] {
+			if (_activeReply != reply || !_partFile || !_hasher) {
+				return;
+			}
+			if (!drainReply(reply, gen)) {
+				return;
+			}
+		});
+
+		QObject::connect(reply, &QNetworkReply::downloadProgress, this, [this, reply, gen](
+				qint64 received,
+				qint64 total) {
+			if (_activeReply != reply || isStale(gen)) {
+				return;
+			}
+			const auto percent = (total > 0)
+				? int(std::clamp((received * 100) / total, qint64(0), qint64(100)))
+				: 0;
+			const auto milestone = (_lastReportedPercent < 0)
+				|| (percent / 10 != _lastReportedPercent / 10)
+				|| (percent == 100 && _lastReportedPercent != 100);
+			if (!milestone && _progressTimer.elapsed() < kProgressThrottleMs) {
+				return;
+			}
+			_progressTimer.restart();
+			_lastReportedPercent = percent;
+
+			UpdateStatus s;
+			s.state = UpdateState::Downloading;
+			s.currentVersion = _currentVersion;
+			s.latestVersion = _pendingVersion;
+			s.releaseUrl = _pendingReleaseUrl;
+			s.downloadedBytes = received;
+			s.totalBytes = total;
+			s.percent = percent;
+			emitStatus(gen, std::move(s));
+		});
+
+		QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, gen] {
+			if (_activeReply != reply) {
+				reply->deleteLater();
+				return;
+			}
+			_activeReply = nullptr;
+			const auto netErr = reply->error();
+			const auto errStr = reply->errorString();
+			const auto finalUrl = reply->url();
+			if (_partFile && _hasher) {
+				if (!drainReply(reply, gen)) {
+					reply->deleteLater();
+					return;
+				}
+			}
+			reply->deleteLater();
+
+			if (isStale(gen)) {
+				abortActive();
+				return;
+			}
+			if (netErr != QNetworkReply::NoError) {
+				setFailed(gen, u"Download failed: "_q + errStr);
+				return;
+			}
+			if (!IsAllowedGitHubHost(finalUrl)) {
+				setFailed(gen, u"Redirected to untrusted host."_q);
+				return;
+			}
+			if (!_partFile || !_hasher) {
+				setFailed(gen, u"Download state lost."_q);
+				return;
+			}
+			if (!_partFile->flush()) {
+				setFailed(gen, u"Disk flush error while downloading update."_q);
+				return;
+			}
+			_partFile->close();
+			const auto actualSha = QString::fromLatin1(_hasher->result().toHex()).toLower();
+			_partFile.reset();
+			_hasher.reset();
+
+			if (actualSha != _expectedSha256) {
+				QFile::remove(_pendingPartPath);
+				_pendingPartPath.clear();
+				setFailed(gen, u"SHA-256 checksum mismatch."_q);
+				return;
+			}
+
+#ifndef Q_OS_WIN
+			::chmod(QFile::encodeName(_pendingPartPath).constData(), 0755);
+#endif // !Q_OS_WIN
+			QFile::remove(_pendingFinalPath);
+			if (!QFile::rename(_pendingPartPath, _pendingFinalPath)) {
+				QFile::remove(_pendingPartPath);
+				_pendingPartPath.clear();
+				setFailed(gen, u"Could not finalize update file."_q);
+				return;
+			}
+			_pendingPartPath.clear();
+
+			UpdateStatus ready;
+			ready.state = UpdateState::Ready;
+			ready.currentVersion = _currentVersion;
+			ready.latestVersion = _pendingVersion;
+			ready.releaseUrl = _pendingReleaseUrl;
+			ready.readyFilePath = _pendingFinalPath;
+			ready.percent = 100;
+			emitStatus(gen, std::move(ready));
+		});
+	}
+
+	std::shared_ptr<std::atomic<uint64_t>> _generation;
+	PublishFn _publish;
+	QNetworkAccessManager *_nam = nullptr;
+	QNetworkReply *_activeReply = nullptr;
+	std::unique_ptr<QFile> _partFile;
+	std::unique_ptr<QCryptographicHash> _hasher;
+	QByteArray _readBuf;
+	QElapsedTimer _progressTimer;
+	int _lastReportedPercent = -1;
+	QString _currentVersion;
+	QString _expectedSha256;
+	QString _pendingVersion;
+	QString _pendingReleaseUrl;
+	QString _pendingBinaryUrl;
+	QString _pendingPartPath;
+	QString _pendingFinalPath;
+};
+
+} // namespace
+
+struct Updater::Impl {
+	QObject mainProxy;
+	std::shared_ptr<std::atomic<uint64_t>> generation
+		= std::make_shared<std::atomic<uint64_t>>(0);
+	QThread workerThread;
+	UpdateWorker *worker = nullptr;
+	rpl::variable<UpdateStatus> status;
+	bool autoUpdate = true;
+	bool includePrereleases = true;
+	bool autoChecksStarted = false;
+	bool shuttingDown = false;
+	std::unique_ptr<base::Timer> startupTimer;
+	std::unique_ptr<base::Timer> periodicTimer;
+
+	Impl() {
+		loadSettings();
+		UpdateStatus init;
+		init.state = UpdateState::Idle;
+		init.currentVersion = CurrentVersionString();
+		status = init;
+		if (const auto app = QCoreApplication::instance()) {
+			QObject::connect(app, &QCoreApplication::aboutToQuit, &mainProxy, [this] {
+				if (startupTimer) {
+					startupTimer->cancel();
+				}
+				if (periodicTimer) {
+					periodicTimer->cancel();
+				}
+				shutdownWorker();
+			});
+		}
+	}
+
+	~Impl() {
+		shutdownWorker();
+	}
+
+	void ensureWorker() {
+		if (shuttingDown || worker) {
+			return;
+		}
+		auto *w = new UpdateWorker(
+			generation,
+			[this](uint64_t gen, UpdateStatus next) {
+				QMetaObject::invokeMethod(
+					&mainProxy,
+					[this, gen, s = std::move(next)]() mutable {
+						if (!shuttingDown
+							&& generation->load(std::memory_order_acquire) == gen) {
+							status = std::move(s);
+						}
+					},
+					Qt::QueuedConnection);
+			});
+		w->moveToThread(&workerThread);
+		QObject::connect(
+			&workerThread,
+			&QThread::finished,
+			w,
+			[w] { delete w; },
+			Qt::DirectConnection);
+		worker = w;
+		workerThread.setObjectName(u"DeltaUpdater"_q);
+		workerThread.start(QThread::LowPriority);
+	}
+
+	void shutdownWorker() {
+		shuttingDown = true;
+		generation->fetch_add(1, std::memory_order_acq_rel);
+		if (!workerThread.isRunning()) {
+			if (const auto w = std::exchange(worker, nullptr)) {
+				delete w;
+			}
+			return;
+		}
+		workerThread.requestInterruption();
+		if (const auto w = std::exchange(worker, nullptr)) {
+			QMetaObject::invokeMethod(
+				w,
+				[w] {
+					w->abortActive();
+					QThread::currentThread()->quit();
+				},
+				Qt::QueuedConnection);
+		} else {
+			workerThread.quit();
+		}
+		workerThread.wait(5000);
+	}
+
+	void loadSettings() {
+		QFile f(UpdaterConfigPath());
+		if (!f.open(QIODevice::ReadOnly)) {
+			return;
+		}
+		const auto doc = QJsonDocument::fromJson(f.readAll());
+		if (!doc.isObject()) {
+			return;
+		}
+		const auto obj = doc.object();
+		if (obj.contains(u"auto_update"_q)) {
+			autoUpdate = obj.value(u"auto_update"_q).toBool(true);
+		}
+		if (obj.contains(u"include_prereleases"_q)) {
+			includePrereleases = obj.value(u"include_prereleases"_q).toBool(true);
+		}
+	}
+
+	void saveSettings() const {
+		const auto path = UpdaterConfigPath();
+		QDir().mkpath(QFileInfo(path).absolutePath());
+		QJsonObject obj;
+		obj.insert(u"auto_update"_q, autoUpdate);
+		obj.insert(u"include_prereleases"_q, includePrereleases);
+		QSaveFile f(path);
+		if (f.open(QIODevice::WriteOnly)) {
+			f.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+			f.commit();
+		}
+	}
+
+	void abortActive() {
+		generation->fetch_add(1, std::memory_order_acq_rel);
+		if (worker && workerThread.isRunning()) {
+			QMetaObject::invokeMethod(
+				worker,
+				[w = worker] { w->abortActive(); },
+				Qt::QueuedConnection);
+		}
+	}
+
+	void checkNow(bool downloadIfAvailable) {
+		if (shuttingDown) {
+			return;
+		}
+		const auto gen = generation->fetch_add(1, std::memory_order_acq_rel) + 1;
+		const auto currentVer = CurrentVersionString();
+		const auto includePre = includePrereleases;
+
+		UpdateStatus checking;
+		checking.state = UpdateState::Checking;
+		checking.currentVersion = currentVer;
+		status = checking;
+
+		ensureWorker();
+		if (worker) {
+			QMetaObject::invokeMethod(
+				worker,
+				[w = worker, gen, downloadIfAvailable, includePre, currentVer] {
+					w->startCheck(gen, downloadIfAvailable, includePre, currentVer);
+				},
+				Qt::QueuedConnection);
+		}
 	}
 };
 
@@ -581,17 +803,6 @@ void Updater::startAutomaticChecks() {
 		return;
 	}
 	_impl->autoChecksStarted = true;
-	if (const auto app = QCoreApplication::instance()) {
-		QObject::connect(app, &QCoreApplication::aboutToQuit, [this] {
-			if (_impl->startupTimer) {
-				_impl->startupTimer->cancel();
-			}
-			if (_impl->periodicTimer) {
-				_impl->periodicTimer->cancel();
-			}
-			_impl->abortActive();
-		});
-	}
 	_impl->startupTimer = std::make_unique<base::Timer>([this] {
 		if (!_impl->autoUpdate) {
 			return;
