@@ -552,6 +552,7 @@ private:
 	void fullscreenChanged(bool fullscreen);
 	[[nodiscard]] bool customWindowFrame() const;
 	[[nodiscard]] bool transparentWindowBackground() const;
+	void applyWebviewBackground(QColor opaqueBg);
 	void announceCustomWindowFrame();
 	[[nodiscard]] QMargins windowFrameExtents() const;
 	void setupToplevelFrameExtents();
@@ -1294,8 +1295,7 @@ bool Instance::create(Config config) {
 			+ (_windowSupportsAlpha ? "true" : "false")
 			+ ";");
 	}
-	const GdkRGBA rgba{ 0.f, 0.f, 0.f, 0.f, };
-	webkit_web_view_set_background_color(_webview, &rgba);
+	applyWebviewBackground(config.opaqueBg);
 	const auto settings = webkit_web_view_get_settings(_webview);
 	if (qEnvironmentVariable("GSK_RENDERER") == u"cairo"_q) {
 		// GTK4 removed ON_DEMAND from the policy enum: NEVER is 1,
@@ -1303,6 +1303,7 @@ bool Instance::create(Config config) {
 		g_object_set(settings,
 			"hardware-acceleration-policy", gtk_window_set_child ? 1 : 2,
 			nullptr);
+		webkit_settings_set_enable_webgl(settings, false);
 	}
 	if (_debug) {
 		webkit_settings_set_enable_developer_extras(settings, true);
@@ -1314,9 +1315,10 @@ bool Instance::create(Config config) {
 		webkit_web_view_set_is_muted(_webview, true);
 	}
 	if (gtk_window_set_child) {
-		// Keep software frames in the normal GTK repaint path. Offloading
-		// introduces a separate surface although Cairo cannot accelerate it.
+		// Keep software and external frames in the normal GTK repaint path.
+		// Offloading introduces a separate surface that breaks resize sync.
 		if (gtk_graphics_offload_new
+			&& _mode != WindowMode::External
 			&& qEnvironmentVariable("GSK_RENDERER") != u"cairo"_q) {
 			gtk_window_set_child(
 				GTK_WINDOW(_window),
@@ -2599,6 +2601,26 @@ void Instance::setOpaqueBg(QColor opaqueBg) {
 			-1,
 			nullptr);
 	}
+	applyWebviewBackground(opaqueBg);
+}
+
+void Instance::applyWebviewBackground(QColor opaqueBg) {
+	if (!_webview) {
+		return;
+	}
+	const auto transparent = transparentWindowBackground();
+	const auto resolved = transparent
+		? QColor(0, 0, 0, 0)
+		: customWindowFrame()
+		? QColor(QString::fromLatin1(kExternalShellFallbackBackground))
+		: (opaqueBg.isValid() ? opaqueBg : QColor(Qt::white));
+	const GdkRGBA rgba{
+		float(resolved.redF()),
+		float(resolved.greenF()),
+		float(resolved.blueF()),
+		transparent ? 0.f : 1.f,
+	};
+	webkit_web_view_set_background_color(_webview, &rgba);
 }
 
 void Instance::resize(int w, int h) {
