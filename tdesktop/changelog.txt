@@ -1,3 +1,7 @@
+0.14.10 (26.12.26)
+
+- updater: move update downloads and SHA-256 verification off UI thread
+
 0.14.9 (26.12.26)
 
 - webxdc: eliminate Linux webview flicker and software WebGL crash

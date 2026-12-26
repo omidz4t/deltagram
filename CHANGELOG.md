@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: e5c6de7f51b48b24a8beb7a782b7343f74c32b1f -->
+<!-- release-commit: b10282d4ea904b6f05bc81b8b85873d05f3eaea2 -->
+
+## 0.14.10 (2026-12-26)
+
+### Performance
+- **updater**: move update downloads and SHA-256 verification off UI thread ([b10282d](https://github.com/omidz4t/deltagram/commit/b10282d4ea904b6f05bc81b8b85873d05f3eaea2))
 
 ## 0.14.9 (2026-12-26)
 
