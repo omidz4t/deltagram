@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: 62ff13461aa797aa5a602d24e66e0de6c6273a5c -->
+<!-- release-commit: e5c6de7f51b48b24a8beb7a782b7343f74c32b1f -->
+
+## 0.14.9 (2026-12-26)
+
+### Bug Fixes
+- **webxdc**: eliminate Linux webview flicker and software WebGL crash ([e5c6de7](https://github.com/omidz4t/deltagram/commit/e5c6de7f51b48b24a8beb7a782b7343f74c32b1f))
 
 ## 0.14.8 (2026-12-21)
 

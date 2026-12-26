@@ -1,3 +1,7 @@
+0.14.9 (26.12.26)
+
+- webxdc: eliminate Linux webview flicker and software WebGL crash
+
 0.14.8 (21.12.26)
 
 - macos: ask for camera access before scanning a qr code
