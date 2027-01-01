@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: b10282d4ea904b6f05bc81b8b85873d05f3eaea2 -->
+<!-- release-commit: dfcf7a83d65b9693ff94d790512dfd4546da4dda -->
+
+## 0.14.11 (2027-01-01)
+
+### Bug Fixes
+- **landing**: reserve theme screenshot space during tab changes ([dfcf7a8](https://github.com/omidz4t/deltagram/commit/dfcf7a83d65b9693ff94d790512dfd4546da4dda))
 
 ## 0.14.10 (2026-12-26)
 

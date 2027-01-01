@@ -1,7 +1,7 @@
-AppVersion         14010
+AppVersion         14011
 AppVersionStrMajor 0.14
-AppVersionStrSmall 0.14.10
-AppVersionStr      0.14.10
+AppVersionStrSmall 0.14.11
+AppVersionStr      0.14.11
 BetaChannel        1
 AlphaVersion       0
-AppVersionOriginal 0.14.10.beta
+AppVersionOriginal 0.14.11.beta
