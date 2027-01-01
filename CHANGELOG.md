@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- release-commit: dfcf7a83d65b9693ff94d790512dfd4546da4dda -->
+<!-- release-commit: 20a0a46af19b744ca9f4bf3af58c26678456edeb -->
+
+## 0.15.0 (2027-01-01)
+
+### Features
+- **android**: add the Deltagram port and signed ARM64 APK workflow ([57ca252](https://github.com/omidz4t/deltagram/commit/57ca252e4dd28860954f6ac2f519f2303a98900c))
 
 ## 0.14.11 (2027-01-01)
 
