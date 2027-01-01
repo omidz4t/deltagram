@@ -983,7 +983,7 @@ button {
 /* Downloads */
 .tg-download-grid {
 	display: grid;
-	grid-template-columns: repeat(3, 1fr);
+	grid-template-columns: repeat(4, minmax(0, 1fr));
 	gap: 20px;
 	margin-bottom: 28px;
 }
@@ -993,7 +993,7 @@ button {
 	flex-direction: column;
 	align-items: center;
 	text-align: center;
-	padding: 28px 24px;
+	padding: 28px 16px;
 	border-radius: var(--radius-lg);
 	background: var(--surface);
 	border: 1px solid var(--border);
@@ -2190,8 +2190,7 @@ button {
 		gap: 20px;
 	}
 
-	.tg-compare-grid,
-	.tg-download-grid {
+	.tg-compare-grid {
 		grid-template-columns: 1fr;
 	}
 
@@ -2200,7 +2199,17 @@ button {
 	}
 }
 
+@media (max-width: 1020px) {
+	.tg-download-grid {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
 @media (max-width: 680px) {
+	.tg-download-grid {
+		grid-template-columns: 1fr;
+	}
+
 	.tg-nav {
 		display: none;
 	}

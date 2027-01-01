@@ -23,7 +23,7 @@ const FALLBACK_RELEASES = [
 ];
 
 export const releases = Array.isArray(snapshot) && snapshot.length > 0 ? snapshot : FALLBACK_RELEASES;
-export const latestRelease = releases[0];
+export const latestRelease = releases.find((r) => !r.tag_name.startsWith('android-v')) ?? releases[0];
 
 export function formatDate(iso) {
 	if (!iso) return '';
@@ -90,7 +90,7 @@ function findLatestAssetAcrossReleases(predicate, startRelease = null) {
 
 /**
  * Returns structured platform download entries for Linux (Portable + .deb + Arch + .rpm),
- * macOS (.dmg), and Windows (.zip / .exe / .msi).
+ * macOS (.dmg), Android (.apk), and Windows (.zip / .exe / .msi).
  * If macOS or Windows isn't attached to `release`, falls back to the newest available build
  * across all releases (or a clean GitHub Releases entry if not published yet).
  */
@@ -155,6 +155,7 @@ export function getPlatformDownloads(release = latestRelease) {
 					fromLatest: false,
 					releaseUrl: `${REPO_URL}/releases`
 				},
+		android: findLatestAssetAcrossReleases((n) => n.startsWith('deltagram-') && n.endsWith('-arm64-v8a.apk')),
 		windows: winMatch
 			? {
 					available: true,

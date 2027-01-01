@@ -110,6 +110,7 @@
 	let activePreviewId = $state('classic');
 	let activeGalleryId = $state('media');
 	let galleryDir = $state(1);
+	let isAndroid = $state(false);
 	let osLabel = $state('Get Deltagram for Linux');
 	let copied = $state(false);
 	let lightbox = $state(null);
@@ -188,7 +189,10 @@
 		if (!browser) return;
 		const ua = (navigator.userAgent || '').toLowerCase();
 		const platform = (navigator.platform || '').toLowerCase();
-		if (ua.includes('mac') || platform.includes('mac')) {
+		isAndroid = ua.includes('android');
+		if (isAndroid) {
+			osLabel = downloads.android ? 'Get Deltagram for Android' : 'Android build status';
+		} else if (ua.includes('mac') || platform.includes('mac')) {
 			osLabel = 'Get Deltagram for macOS';
 		} else if (ua.includes('win') || platform.includes('win')) {
 			osLabel = 'Get Deltagram for Windows';
@@ -240,7 +244,7 @@
 		</p>
 
 		<div class="tg-hero-actions">
-			<a href="{base}/releases" class="tg-btn-primary">
+			<a href={isAndroid ? '#android' : base + '/releases'} class="tg-btn-primary">
 				<span class="tg-btn-icon" aria-hidden="true">
 					<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
 						<path d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" />
@@ -672,6 +676,26 @@
 						<span>Windows CI Builds</span>
 					</a>
 					<span class="tg-card-footnote">Win64 portable ZIP via GitHub Actions</span>
+				{/if}
+			</div>
+
+			<div class="tg-download-card" id="android">
+				<div class="tg-os-icon" aria-hidden="true">
+					<svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor">
+						<path fill-rule="evenodd" d="M1 18a11 11 0 0 1 22 0H1Zm6-4a1 1 0 1 0 2 0 1 1 0 0 0-2 0Zm8 0a1 1 0 1 0 2 0 1 1 0 0 0-2 0Z" />
+						<path d="m5 4 3 5m11-5-3 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+					</svg>
+				</div>
+				<h3>Android</h3>
+				<p>Install Deltagram on ARM64 phones and tablets using a signed APK.</p>
+				{#if downloads.android}
+					<a class="tg-btn-card" href={downloads.android.asset.browser_download_url}>
+						Download APK ({downloads.android.tag.replace(/^android-/, '')})
+					</a>
+					<span class="tg-card-footnote">{formatBytes(downloads.android.asset.size)} · Android ARM64</span>
+				{:else}
+					<a class="tg-btn-card" href="https://github.com/omidz4t/deltagram/actions/workflows/release.yml">View Android builds</a>
+					<span class="tg-card-footnote">No APK published yet</span>
 				{/if}
 			</div>
 		</div>

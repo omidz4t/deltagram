@@ -184,6 +184,7 @@
 				<li><a href="https://github.com/omidz4t/deltagram/releases/latest" target="_blank" rel="noopener noreferrer">Linux x86_64</a></li>
 				<li><a href="https://github.com/omidz4t/deltagram/releases/latest" target="_blank" rel="noopener noreferrer">macOS</a></li>
 				<li><a href="https://github.com/omidz4t/deltagram/releases/latest" target="_blank" rel="noopener noreferrer">Windows</a></li>
+				<li><a href="{base}/#android">Android</a></li>
 			</ul>
 		</div>
 
