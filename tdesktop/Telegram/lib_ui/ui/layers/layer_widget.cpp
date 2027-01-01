@@ -1226,6 +1226,13 @@ void LayerStackWidget::initChildLayer(LayerWidget *layer) {
 	layer->setParent(this);
 	layer->setClosedCallback([=] { closeLayer(layer); });
 	layer->setResizedCallback([=] { updateLayerBoxes(); });
+#ifdef Q_OS_ANDROID
+	layer->events() | rpl::filter([this, layer](not_null<QEvent*> event) {
+		return event->type() == QEvent::Move && layer == currentLayer();
+	}) | rpl::on_next([this] {
+		updateLayerBoxes();
+	}, layer->lifetime());
+#endif // Q_OS_ANDROID
 	Ui::SendPendingMoveResizeEvents(layer);
 	layer->parentResized();
 }

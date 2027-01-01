@@ -9,6 +9,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class QTimer;
@@ -28,6 +29,11 @@ public:
 
 	[[nodiscard]] bool running() const;
 	[[nodiscard]] bool embedded() const;
+#ifdef Q_OS_ANDROID
+	using WebxdcBlobReader
+		= std::function<std::optional<QByteArray>(const QString &)>;
+	[[nodiscard]] WebxdcBlobReader webxdcBlobReader(int accountId, int msgId) const;
+#endif // Q_OS_ANDROID
 	[[nodiscard]] QString accountsPath() const {
 		return _accountsPath;
 	}

@@ -219,7 +219,7 @@ private:
 	bool _recordingLoopback = false;
 	int _recordingChannels = 1;
 
-#ifdef WEBRTC_LINUX
+#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
 	rtc::scoped_refptr<webrtc::AudioProcessing> _loopbackAudioProcessing;
 	std::unique_ptr<webrtc::AudioFrame> _loopbackCapturedFrame;
 	std::unique_ptr<webrtc::AudioFrame> _loopbackRenderedFrame;

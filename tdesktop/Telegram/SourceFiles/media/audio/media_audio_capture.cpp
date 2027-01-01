@@ -411,6 +411,14 @@ bool Instance::Inner::initializeFFmpeg() {
 	d->channels = d->codecContext->ch_layout.nb_channels;
 	d->codecContext->sample_rate = kCaptureFrequency;
 
+#ifdef Q_OS_ANDROID
+	// The Android FFmpeg build provides native Opus without libopus.
+	if (d->codec->id == AV_CODEC_ID_OPUS
+		&& (d->codec->capabilities & AV_CODEC_CAP_EXPERIMENTAL)) {
+		d->codecContext->strict_std_compliance = FF_COMPLIANCE_EXPERIMENTAL;
+	}
+#endif // Q_OS_ANDROID
+
 	if (d->fmtContext->oformat->flags & AVFMT_GLOBALHEADER) {
 		d->codecContext->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
 	}

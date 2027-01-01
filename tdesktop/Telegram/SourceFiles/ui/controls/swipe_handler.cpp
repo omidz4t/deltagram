@@ -286,7 +286,29 @@ void SetupSwipeHandler(SwipeHandlerArgs &&args) {
 				state->direction = std::nullopt;
 			}
 			state->delta = QPointF();
-		} else if (!state->direction) {
+			return;
+		}
+#ifdef Q_OS_ANDROID
+		if (args.touch && !args.handoff && !state->orientation) {
+			const auto dx = std::abs(args.delta.x());
+			const auto dy = std::abs(args.delta.y());
+			if (std::max(dx, dy) < QApplication::startDragDistance()
+				|| std::abs(dx - dy) <= 1.) {
+				return;
+			}
+			if (dy > dx) {
+				setOrientation(Qt::Vertical);
+				return;
+			} else if (state->dontStart) {
+				return;
+			}
+			fillFinishByTop();
+			if (!state->orientation) {
+				setOrientation(Qt::Horizontal);
+			}
+		}
+#endif // Q_OS_ANDROID
+		if (!state->direction) {
 			fillFinishByTop();
 		} else if (!state->orientation) {
 			state->delta = args.delta;
@@ -368,6 +390,12 @@ void SetupSwipeHandler(SwipeHandlerArgs &&args) {
 		const auto type = e->type();
 		switch (type) {
 		case QEvent::Leave: {
+#ifdef Q_OS_ANDROID
+			// A touch sequence can also generate mouse enter/leave events.
+			if (state->touch) {
+				break;
+			}
+#endif // Q_OS_ANDROID
 			if (state->orientation == Qt::Horizontal) {
 				interrupt();
 			}
@@ -375,6 +403,12 @@ void SetupSwipeHandler(SwipeHandlerArgs &&args) {
 		case QEvent::MouseMove: {
 			if (state->orientation == Qt::Horizontal) {
 				const auto m = static_cast<QMouseEvent*>(e.get());
+#ifdef Q_OS_ANDROID
+				if (state->touch
+					&& m->source() != Qt::MouseEventNotSynthesized) {
+					break;
+				}
+#endif // Q_OS_ANDROID
 				if (std::abs(m->pos().y() - state->cursorPosition.y())
 					> QApplication::startDragDistance()) {
 					interrupt();
@@ -394,10 +428,16 @@ void SetupSwipeHandler(SwipeHandlerArgs &&args) {
 				// Reset state in case we lost some TouchEnd.
 				if (handedOff()) {
 					handoff.lost();
-					processEnd(std::nullopt, false);
-				} else {
-					processEnd();
 				}
+				processEnd(std::nullopt, false);
+#ifdef Q_OS_ANDROID
+				state->animationReach.stop();
+				state->animationEnd.stop();
+				state->data.reachRatio = 0.;
+				if (state->data.ratio) {
+					updateRatio(0.);
+				}
+#endif // Q_OS_ANDROID
 			}
 			const auto &touches = t->touchPoints();
 			const auto released = [&](int index) {
@@ -415,7 +455,8 @@ void SetupSwipeHandler(SwipeHandlerArgs &&args) {
 			} else if (cancel) {
 				processEnd(touches.empty()
 					? std::optional<QPointF>()
-					: (state->startAt - touches[0].pos()));
+					: (state->startAt - touches[0].pos()),
+					type == QEvent::TouchEnd && touches.size() <= 1);
 			} else {
 				const auto args = UpdateArgs{
 					.globalCursor = (touchscreen

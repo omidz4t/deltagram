@@ -11,7 +11,7 @@ init_target(lib_spellcheck)
 get_filename_component(src_loc . REALPATH)
 
 set(system_spellchecker 0)
-if (NOT DESKTOP_APP_USE_HUNSPELL_ONLY)
+if (NOT ANDROID AND NOT DESKTOP_APP_USE_HUNSPELL_ONLY)
     set(system_spellchecker 1)
 endif()
 
@@ -32,6 +32,7 @@ nice_target_sources(lib_spellcheck ${src_loc}
 PRIVATE
     highlighting/highlighting.qrc
 
+    spellcheck/platform/android/language_android.cpp
     spellcheck/platform/linux/language_linux.cpp
     spellcheck/platform/linux/language_linux.h
     spellcheck/platform/linux/linux_enchant.cpp

@@ -44,6 +44,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QWindow>
 #include <QtGui/QScreen>
 
+#ifdef Q_OS_ANDROID
+namespace Platform {
+void OpenChatActivity(not_null<Window::MainWindow*> window);
+void ActivateChatActivity(not_null<Window::MainWindow*> window);
+} // namespace Platform
+#endif // Q_OS_ANDROID
+
 namespace Window {
 namespace {
 
@@ -353,6 +360,9 @@ void Controller::showTermsDelete() {
 
 void Controller::firstShow() {
 	_widget.firstShow();
+#ifdef Q_OS_ANDROID
+	Platform::OpenChatActivity(&_widget);
+#endif // Q_OS_ANDROID
 }
 
 void Controller::finishFirstShow() {
@@ -504,6 +514,9 @@ void Controller::sideBarChanged() {
 
 void Controller::activate() {
 	_widget.activate();
+#ifdef Q_OS_ANDROID
+	Platform::ActivateChatActivity(&_widget);
+#endif // Q_OS_ANDROID
 	Core::App().registerWindowActivation(&_widget);
 }
 

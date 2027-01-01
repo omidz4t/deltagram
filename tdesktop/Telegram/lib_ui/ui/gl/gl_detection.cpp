@@ -13,7 +13,7 @@
 #include "base/options.h"
 #include "base/platform/base_platform_info.h"
 
-#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN) && !defined(Q_OS_ANDROID)
 #include "base/platform/linux/base_linux_library.h"
 #endif // !Q_OS_MACOS && !Q_OS_WIN
 
@@ -45,7 +45,7 @@
 #endif // !Q_OS_MACOS && !Q_OS_WIN
 #endif // Qt >= 6.7 && !DESKTOP_APP_DISABLE_PRIVATE_QT_API
 
-#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN) && !defined(Q_OS_ANDROID)
 extern "C" {
 void _libOpenGL_so_tramp_resolve_all(void) __attribute__((weak));
 void _libEGL_so_tramp_resolve_all(void) __attribute__((weak));
@@ -151,7 +151,7 @@ void CrashCheckStart(CrashCheckStage stage) {
 }
 
 [[nodiscard]] bool OpenGLLibraryAvailable() {
-#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN) && !defined(Q_OS_ANDROID)
 	static const auto available = [] {
 		const auto check = [](void (*tramp)(), const char *name) {
 			return !tramp
@@ -306,8 +306,12 @@ constexpr auto kNvidiaNativeWaylandWsiSince = 545;
 	// the richer format first to detect compute, then fall back so a
 	// render-only GPU still counts as supported.
 	auto format = QSurfaceFormat::defaultFormat();
+#ifdef Q_OS_ANDROID
+	format.setVersion(3, 1);
+#else
 	format.setVersion(4, 3);
 	format.setProfile(QSurfaceFormat::CoreProfile);
+#endif
 	tryCreate(format);
 	if (!rhi) {
 		tryCreate(QSurfaceFormat::defaultFormat());

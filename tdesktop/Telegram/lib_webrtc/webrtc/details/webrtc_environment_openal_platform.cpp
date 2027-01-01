@@ -4,9 +4,14 @@
 // For license and copyright information please follow this link:
 // https://github.com/desktop-app/legal/blob/master/LEGAL
 //
-#include "webrtc/platform/linux/webrtc_environment_linux.h"
+#include "webrtc/details/webrtc_environment_openal_platform.h"
 
 #include "base/debug_log.h"
+
+#ifdef WEBRTC_ANDROID
+#include <rtc_base/logging.h>
+#include <rtc_base/system/warn_current_thread_is_deadlocked.h>
+#endif
 
 #ifdef WEBRTC_USE_PIPEWIRE
 #include <modules/desktop_capture/linux/wayland/base_capturer_pipewire.h>
@@ -15,7 +20,7 @@
 
 namespace Webrtc::Platform {
 
-EnvironmentLinux::EnvironmentLinux(not_null<EnvironmentDelegate*> delegate)
+EnvironmentOpenALPlatform::EnvironmentOpenALPlatform(not_null<EnvironmentDelegate*> delegate)
 : _audioFallback(delegate)
 , _cameraFallback(delegate) {
 #ifdef WEBRTC_USE_PIPEWIRE
@@ -25,38 +30,42 @@ EnvironmentLinux::EnvironmentLinux(not_null<EnvironmentDelegate*> delegate)
 #endif // WEBRTC_USE_PIPEWIRE
 }
 
-EnvironmentLinux::~EnvironmentLinux() {
+EnvironmentOpenALPlatform::~EnvironmentOpenALPlatform() {
 }
 
-QString EnvironmentLinux::defaultId(DeviceType type) {
+QString EnvironmentOpenALPlatform::defaultId(DeviceType type) {
 	return (type == DeviceType::Camera)
 		? _cameraFallback.defaultId(type)
 		: _audioFallback.defaultId(type);
 }
 
-DeviceInfo EnvironmentLinux::device(DeviceType type, const QString &id) {
+DeviceInfo EnvironmentOpenALPlatform::device(DeviceType type, const QString &id) {
 	return (type == DeviceType::Camera)
 		? _cameraFallback.device(type, id)
 		: _audioFallback.device(type, id);
 }
 
-std::vector<DeviceInfo> EnvironmentLinux::devices(DeviceType type) {
+std::vector<DeviceInfo> EnvironmentOpenALPlatform::devices(DeviceType type) {
 	return (type == DeviceType::Camera)
 		? _cameraFallback.devices(type)
 		: _audioFallback.devices(type);
 }
 
-bool EnvironmentLinux::refreshFullListOnChange(DeviceType type) {
+bool EnvironmentOpenALPlatform::refreshFullListOnChange(DeviceType type) {
 	return (type == DeviceType::Camera)
 		? _cameraFallback.refreshFullListOnChange(type)
 		: _audioFallback.refreshFullListOnChange(type);
 }
 
-bool EnvironmentLinux::desktopCaptureAllowed() const {
+bool EnvironmentOpenALPlatform::desktopCaptureAllowed() const {
+#ifdef WEBRTC_ANDROID
+	return false;
+#else
 	return true;
+#endif
 }
 
-std::optional<QString> EnvironmentLinux::uniqueDesktopCaptureSource() const {
+std::optional<QString> EnvironmentOpenALPlatform::uniqueDesktopCaptureSource() const {
 #ifdef WEBRTC_USE_PIPEWIRE
 	if (webrtc::DesktopCapturer::IsRunningUnderWayland()) {
 		return u"desktop_capturer_pipewire"_q;
@@ -65,7 +74,7 @@ std::optional<QString> EnvironmentLinux::uniqueDesktopCaptureSource() const {
 	return std::nullopt;
 }
 
-void EnvironmentLinux::defaultIdRequested(DeviceType type) {
+void EnvironmentOpenALPlatform::defaultIdRequested(DeviceType type) {
 	if (type == DeviceType::Camera) {
 		_cameraFallback.defaultIdRequested(type);
 	} else {
@@ -73,7 +82,7 @@ void EnvironmentLinux::defaultIdRequested(DeviceType type) {
 	}
 }
 
-void EnvironmentLinux::devicesRequested(DeviceType type) {
+void EnvironmentOpenALPlatform::devicesRequested(DeviceType type) {
 	if (type == DeviceType::Camera) {
 		_cameraFallback.devicesRequested(type);
 	} else {
@@ -81,7 +90,7 @@ void EnvironmentLinux::devicesRequested(DeviceType type) {
 	}
 }
 
-DeviceResolvedId EnvironmentLinux::threadSafeResolveId(
+DeviceResolvedId EnvironmentOpenALPlatform::threadSafeResolveId(
 		const DeviceResolvedId &lastResolvedId,
 		const QString &savedId) {
 	return (lastResolvedId.type == DeviceType::Camera)
@@ -91,7 +100,18 @@ DeviceResolvedId EnvironmentLinux::threadSafeResolveId(
 
 std::unique_ptr<Environment> CreateEnvironment(
 		not_null<EnvironmentDelegate*> delegate) {
-	return std::make_unique<EnvironmentLinux>(delegate);
+	return std::make_unique<EnvironmentOpenALPlatform>(delegate);
 }
 
 } // namespace Webrtc::Platform
+
+#ifdef WEBRTC_ANDROID
+namespace webrtc {
+
+// Android's Java WebRTC SDK is not part of this native build.
+void WarnThatTheCurrentThreadIsProbablyDeadlocked() {
+	RTC_LOG(LS_WARNING) << "The current WebRTC thread may be deadlocked.";
+}
+
+} // namespace webrtc
+#endif

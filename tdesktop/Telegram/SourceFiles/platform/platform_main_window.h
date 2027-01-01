@@ -21,6 +21,8 @@ class MainWindow;
 #include "platform/win/main_window_win.h"
 #elif defined Q_OS_MACOS // Q_OS_WIN
 #include "platform/mac/main_window_mac.h"
+#elif defined Q_OS_ANDROID
+#include "platform/android/main_window_android.h"
 #else // Q_OS_WIN || Q_OS_MACOS
 #include "platform/linux/main_window_linux.h"
 #endif // else Q_OS_WIN || Q_OS_MACOS

@@ -9,17 +9,22 @@
 #include "webrtc/webrtc_environment.h"
 
 #include <api/task_queue/default_task_queue_factory.h>
+#if defined(WEBRTC_ANDROID)
+#include <QtMultimedia/QCameraDevice>
+#include <QtMultimedia/QMediaDevices>
+#else
 #include <modules/video_capture/video_capture_factory.h>
+#endif
 #include <modules/audio_device/include/audio_device_factory.h>
 
-#ifdef WEBRTC_LINUX // Breaks compilation on MSVC because of ERROR define.
+#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID) // Breaks compilation on MSVC because of ERROR define.
 #include <modules/video_capture/video_capture_options.h>
 #endif // WEBRTC_LINUX
 
 namespace Webrtc::details {
 namespace {
 
-#ifdef WEBRTC_LINUX
+#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
 [[nodiscard]] webrtc::VideoCaptureOptions GetVideoCaptureOptions() {
 	auto result = webrtc::VideoCaptureOptions();
 	result.set_allow_v4l2(true);
@@ -33,7 +38,18 @@ namespace {
 #endif
 
 [[nodiscard]] std::vector<DeviceInfo> GetDevices() {
-#ifdef WEBRTC_LINUX
+#if defined(WEBRTC_ANDROID)
+	auto result = std::vector<DeviceInfo>();
+	for (const auto &camera : QMediaDevices::videoInputs()) {
+		result.push_back({
+			.id = QString::fromUtf8(camera.id()),
+			.name = camera.description(),
+			.type = DeviceType::Camera,
+		});
+	}
+	return result;
+#else
+#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
 	auto options = GetVideoCaptureOptions();
 	const auto info = std::unique_ptr<
 		webrtc::VideoCaptureModule::DeviceInfo
@@ -68,6 +84,7 @@ namespace {
 		});
 	}
 	return result;
+#endif // WEBRTC_ANDROID
 }
 
 } // namespace
@@ -126,8 +143,12 @@ void EnvironmentVideoCapture::devicesRequested(DeviceType type) {
 }
 
 QString EnvironmentVideoCapture::DefaultId() {
+	#if defined(WEBRTC_ANDROID)
+	return QString::fromUtf8(QMediaDevices::defaultVideoInput().id());
+#else
 	const auto devices = GetDevices();
 	return devices.empty() ? QString() : devices.front().id;
+#endif
 }
 
 } // namespace Webrtc::details

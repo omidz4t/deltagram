@@ -1768,7 +1768,8 @@ void MainWidget::showHistory(
 	}
 
 	auto animatedShow = [&] {
-		if (_showAnimation
+		if (!Window::UseNavigationSlide()
+			|| _showAnimation
 			|| Core::App().passcodeLocked()
 			|| (params.animated == anim::type::instant)) {
 			return false;
@@ -1953,7 +1954,8 @@ void MainWidget::showFirstSection(
 	if (!_dialogs || _controller->window().locked()) {
 		return;
 	}
-	const auto animate = (animated == anim::type::normal)
+	const auto animate = Window::UseNavigationSlide()
+		&& (animated == anim::type::normal)
 		&& !_showAnimation;
 	auto params = Window::SectionSlideParams();
 	if (isOneColumn() && isMainSectionShown()) {
@@ -2015,6 +2017,7 @@ void MainWidget::closeFirstSection(anim::type animated) {
 	const auto focused = Ui::InFocusChain(_firstSection.data());
 	auto params = Window::SectionSlideParams();
 	if (shown
+		&& Window::UseNavigationSlide()
 		&& (animated == anim::type::normal)
 		&& !_showAnimation
 		&& !_controller->window().locked()) {
@@ -2376,7 +2379,8 @@ void MainWidget::showNewSection(
 bool MainWidget::animatesNewSection(
 		const SectionShow &params,
 		bool third) const {
-	if (_showAnimation
+	if (!Window::UseNavigationSlide()
+		|| _showAnimation
 		|| Core::App().passcodeLocked()
 		|| (params.animated == anim::type::instant)) {
 		return false;
@@ -2612,6 +2616,12 @@ bool MainWidget::showBackFromStack(const SectionShow &params) {
 		if (_dialogs) {
 			_controller->clearSectionStack(params);
 		}
+#ifdef Q_OS_ANDROID
+		else if (_controller->windowId().type == Window::SeparateType::Chat) {
+			_controller->window().close();
+			return true;
+		}
+#endif // Q_OS_ANDROID
 		crl::on_main(this, [=] {
 			_controller->widget()->setInnerFocus();
 		});

@@ -2661,13 +2661,15 @@ void ShowInviteQr(not_null<Window::SessionController*> controller) {
 		openImage->setClickedCallback([=] {
 			stopCamera();
 			canvasWrap->toggle(false, anim::type::instant);
-			const auto path = QFileDialog::getOpenFileName(box,
-				u"Open QR image"_q, QString(),
-				u"Images (*.png *.jpg *.jpeg *.webp *.bmp *.svg)"_q);
-			if (!weak || path.isEmpty()) return;
-			auto reader = QImageReader(path);
-			reader.setAutoTransform(true);
-			decode(reader.read());
+			FileDialog::GetOpenPath(box.get(),
+				u"Open QR image"_q,
+				u"Images (*.png *.jpg *.jpeg *.webp *.bmp *.svg)"_q,
+				[=](FileDialog::OpenResult &&result) {
+					if (!weak || result.paths.isEmpty()) return;
+					auto reader = QImageReader(result.paths.front());
+					reader.setAutoTransform(true);
+					decode(reader.read());
+				});
 		});
 		pasteImage->setClickedCallback([=] {
 			stopCamera();

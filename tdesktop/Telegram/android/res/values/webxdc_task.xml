@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="webxdc_task_label">Webxdc</string>
+    <string name="webxdc_task_with_name">Webxdc · %1$s</string>
+</resources>

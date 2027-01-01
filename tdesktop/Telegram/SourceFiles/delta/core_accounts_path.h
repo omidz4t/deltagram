@@ -10,8 +10,20 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 
 namespace Delta {
 
+namespace details {
+
+#ifdef Q_OS_ANDROID
+inline constexpr auto kCoreDataLocation = QStandardPaths::AppDataLocation;
+inline constexpr auto kCoreConfigLocation = QStandardPaths::AppConfigLocation;
+#else
+inline constexpr auto kCoreDataLocation = QStandardPaths::GenericDataLocation;
+inline constexpr auto kCoreConfigLocation = QStandardPaths::GenericConfigLocation;
+#endif
+
+} // namespace details
+
 [[nodiscard]] inline QString CoreAccountsPathFile() {
-	return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
+	return QStandardPaths::writableLocation(details::kCoreConfigLocation)
 		+ QStringLiteral("/deltagram/accounts_path");
 }
 
@@ -35,7 +47,7 @@ namespace Delta {
 			return saved;
 		}
 	}
-	const auto dataRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+	const auto dataRoot = QStandardPaths::writableLocation(details::kCoreDataLocation);
 	const auto defaultPath = (dataRoot.isEmpty()
 		? (QDir::homePath() + QStringLiteral("/.local/share"))
 		: dataRoot)

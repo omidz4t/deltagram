@@ -188,6 +188,10 @@ bool Window::createWebView(QWidget *parent, const WindowConfig &config) {
 		.restrictedOrigin = config.restrictedOrigin.toStdString(),
 		.restrictedContentSecurityPolicy
 			= restrictedContent.policy.toStdString(),
+#ifdef Q_OS_ANDROID
+		.localResourceHandler = config.localResourceHandler,
+		.externalTitle = config.externalTitle,
+#endif // Q_OS_ANDROID
 	});
 	if (_webview && restricted) {
 		_webview->initAllFrames(restrictedContent.script.toStdString());

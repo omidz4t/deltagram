@@ -11,6 +11,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Window {
 
+[[nodiscard]] inline constexpr bool UseNavigationSlide() {
+#ifdef Q_OS_ANDROID
+	// Capturing both pages blocks the UI thread on large Android displays.
+	return false;
+#else // Q_OS_ANDROID
+	return true;
+#endif // Q_OS_ANDROID
+}
+
 enum class SlideDirection {
 	FromRight,
 	FromLeft,

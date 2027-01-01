@@ -16,6 +16,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QFile>
 #include <QGuiApplication>
 #include <QOpenGLContext>
+#ifdef Q_OS_ANDROID
+#include <QOffscreenSurface>
+#endif
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QSurfaceFormat>
@@ -30,6 +33,21 @@ extern "C" {
 // Defined here so settings can ask without a new header. A failed probe
 // aborts only this child. The running app stays on the raster backend.
 bool DeltaTelGlProbeAllowsEnable() {
+#ifdef Q_OS_ANDROID
+	auto surface = QOffscreenSurface();
+	surface.setFormat(QSurfaceFormat::defaultFormat());
+	surface.create();
+	auto context = QOpenGLContext();
+	context.setFormat(surface.format());
+	const auto supported = surface.isValid()
+		&& context.create()
+		&& context.format().majorVersion() >= 3
+		&& context.makeCurrent(&surface);
+	if (supported) {
+		context.doneCurrent();
+	}
+	return supported;
+#else
 	const auto previous = qgetenv("DELTA_TEL_GL_PROBE");
 	if (previous == "1") {
 		return false;
@@ -68,6 +86,7 @@ bool DeltaTelGlProbeAllowsEnable() {
 	}
 	return process.exitStatus() == QProcess::NormalExit
 		&& process.exitCode() == 0;
+#endif
 }
 
 static void deltaTelGlProbeOrContinue() {
@@ -136,7 +155,14 @@ int main(int argc, char *argv[]) {
 		updater.checkNow(download);
 		return app.exec();
 	}
+#ifdef Q_OS_ANDROID
+	auto format = QSurfaceFormat::defaultFormat();
+	format.setRenderableType(QSurfaceFormat::OpenGLES);
+	format.setVersion(3, 0);
+	QSurfaceFormat::setDefaultFormat(format);
+#else
 	deltaTelGlProbeOrContinue();
+#endif
 
 	const auto launcher = Core::Launcher::Create(argc, argv);
 	return launcher ? launcher->exec() : 1;

@@ -6,7 +6,7 @@
 //
 #include "webrtc/webrtc_system_audio_capture.h"
 
-#ifdef WEBRTC_LINUX
+#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
 #include "webrtc/platform/linux/webrtc_system_audio_capture_linux.h"
 #elif defined WEBRTC_MAC // WEBRTC_LINUX
 #include "webrtc/platform/mac/webrtc_system_audio_capture_mac.h"
@@ -17,7 +17,7 @@
 namespace Webrtc {
 
 bool SystemAudioCaptureSupported() {
-#ifdef WEBRTC_LINUX
+#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
 	return details::SystemAudioCaptureLinux::IsSupported();
 #elif defined WEBRTC_MAC // WEBRTC_LINUX
 	return details::SystemAudioCaptureMac::IsSupported();
@@ -28,7 +28,7 @@ bool SystemAudioCaptureSupported() {
 
 std::unique_ptr<SystemAudioCapture> CreateSystemAudioCapture(
 		SystemAudioSamplesCallback callback) {
-#ifdef WEBRTC_LINUX
+#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
 	if (!details::SystemAudioCaptureLinux::IsSupported()) {
 		return nullptr;
 	}

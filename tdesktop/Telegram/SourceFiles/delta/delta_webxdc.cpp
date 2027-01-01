@@ -4,6 +4,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "delta/delta_webxdc.h"
 
 #include "delta/core_accounts_path.h"
+#include "delta/account_backend.h"
 #include "delta/delta_bridge.h"
 #include "delta/delta_rpc.h"
 #include "delta/webxdc_send_decision.h"
@@ -16,6 +17,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include "core/file_utilities.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
+#include "main/main_domain.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/layers/generic_box.h"
 #include "ui/text/format_values.h"
@@ -166,6 +168,9 @@ void FillSendBox(
 		path = path.left(query);
 	}
 	path = QUrl::fromPercentEncoding(path.toUtf8());
+	if (path.contains(QChar::Null)) {
+		return {};
+	}
 	while (path.startsWith('/')) {
 		path.remove(0, 1);
 	}
@@ -207,6 +212,19 @@ void FillSendBox(
 	if (ext == u"txt"_q || ext == u"md"_q) return "text/plain; charset=utf-8";
 	// Never return application/pdf (prevents PDF viewer sandbox bypass).
 	return "application/octet-stream";
+}
+
+[[nodiscard]] Webview::DataResponse WebxdcAsset(
+		QByteArray bytes,
+		std::string mime) {
+	const auto size = bytes.size();
+	return {
+		.stream = std::make_unique<Webview::DataStreamFromMemory>(
+			std::move(bytes),
+			std::move(mime)),
+		.streamOffset = 0,
+		.totalSize = size,
+	};
 }
 
 [[nodiscard]] QByteArray BuildWebRtcBlockerJs() {
@@ -568,6 +586,26 @@ public:
 		config.dataProtocolOverride = u"webxdc"_q;
 		config.mode = Webview::WindowMode::External;
 		config.initialSize = QSize(480, 680);
+#ifdef Q_OS_ANDROID
+		config.externalTitle = _appName;
+		if (auto reader = _rpc->webxdcBlobReader(_accountId, _msgId)) {
+			config.localResourceHandler = [
+				reader = std::move(reader),
+				script = _webxdcJs
+			](std::string id) -> Webview::DataResponse {
+				const auto path = CleanArchivePath(id);
+				if (path.isEmpty()) {
+					return {};
+				} else if (path == u"webxdc.js"_q) {
+					return WebxdcAsset(script, MimeForPath(path));
+				}
+				auto bytes = reader(path);
+				return bytes
+					? WebxdcAsset(std::move(*bytes), MimeForPath(path))
+					: Webview::DataResponse();
+			};
+		}
+#endif // Q_OS_ANDROID
 
 		_window = std::make_unique<Webview::Window>(nullptr, std::move(config));
 		if (!_window || !_window->valid()) {
@@ -623,14 +661,36 @@ public:
 			if ((scheme == u"http"_q || scheme == u"https"_q) && strong->_controller) {
 				const auto ctrl = strong->_controller.get();
 				const auto safeUrl = url;
-				ctrl->show(Ui::MakeConfirmBox({
+#ifdef Q_OS_ANDROID
+				const auto opening = std::make_shared<bool>(false);
+				strong->hide();
+				ctrl->window().activate();
+#endif // Q_OS_ANDROID
+				const auto box = ctrl->show(Ui::MakeConfirmBox({
 					.text = u"Open external link in your browser?\n\n%1"_q.arg(safeUrl),
 					.confirmed = [=](Fn<void()> close) {
+#ifdef Q_OS_ANDROID
+						*opening = true;
+						if (const auto strong = weak.get()) {
+							strong->_window->setVisible(true);
+						}
+#endif // Q_OS_ANDROID
 						close();
 						UrlClickHandler::Open(safeUrl);
 					},
 					.confirmText = u"Open"_q,
 				}));
+#ifdef Q_OS_ANDROID
+				if (box) {
+					box->boxClosing() | rpl::on_next([=] {
+						if (const auto strong = weak.get(); strong && !*opening) {
+							strong->showAgain();
+						}
+					}, box->lifetime());
+				}
+#else // Q_OS_ANDROID
+				(void)box;
+#endif // Q_OS_ANDROID
 			}
 			return false;
 		});
@@ -779,15 +839,7 @@ private:
 			return Webview::DataResult::Done;
 		}
 		if (path == u"webxdc.js"_q) {
-			auto stream = std::make_unique<Webview::DataStreamFromMemory>(
-				_webxdcJs,
-				"application/javascript; charset=utf-8");
-			const auto size = stream->size();
-			request.done({
-				.stream = std::move(stream),
-				.streamOffset = 0,
-				.totalSize = size,
-			});
+			request.done(WebxdcAsset(_webxdcJs, MimeForPath(path)));
 			return Webview::DataResult::Done;
 		}
 		if (!_rpc || !_rpc->running()) {
@@ -804,17 +856,10 @@ private:
 					done({});
 					return;
 				}
-				const auto raw = QByteArray::fromBase64(
-					reply.value(u"result"_q).toString().toLatin1());
-				auto stream = std::make_unique<Webview::DataStreamFromMemory>(
-					raw,
-					MimeForPath(path));
-				const auto size = stream->size();
-				done({
-					.stream = std::move(stream),
-					.streamOffset = 0,
-					.totalSize = size,
-				});
+				done(WebxdcAsset(
+					QByteArray::fromBase64(
+						reply.value(u"result"_q).toString().toLatin1()),
+					MimeForPath(path)));
 			});
 		return Webview::DataResult::Pending;
 	}
@@ -1105,6 +1150,14 @@ private:
 			return;
 		}
 		if (type == u"importFiles"_q) {
+#ifdef Q_OS_ANDROID
+			if (_importingFiles) {
+				resolveJs(callId, true, QJsonArray());
+				return;
+			}
+			_importingFiles = true;
+			hide();
+#endif // Q_OS_ANDROID
 			const auto extensions = msg.value(u"extensions"_q).toArray();
 			const auto multiple = msg.value(u"multiple"_q).toBool(false);
 			QStringList patterns;
@@ -1122,7 +1175,12 @@ private:
 				const auto strong = weak.get();
 				if (!strong) {
 					return;
-				} else if (strong->_pageIndex != page) {
+				}
+#ifdef Q_OS_ANDROID
+				strong->_importingFiles = false;
+				strong->showAgain();
+#endif // Q_OS_ANDROID
+				if (strong->_pageIndex != page) {
 					// The files were chosen for a page that is gone.
 					strong->resolveJs(callId, true, QJsonArray());
 					return;
@@ -1144,6 +1202,10 @@ private:
 			};
 			const auto cancelled = [weak, callId] {
 				if (const auto strong = weak.get()) {
+#ifdef Q_OS_ANDROID
+					strong->_importingFiles = false;
+					strong->showAgain();
+#endif // Q_OS_ANDROID
 					strong->resolveJs(callId, true, QJsonArray());
 				}
 			};
@@ -1211,6 +1273,9 @@ private:
 	QByteArray _webxdcJs;
 	bool _realtimeJoined = false;
 	bool _detached = false;
+#ifdef Q_OS_ANDROID
+	bool _importingFiles = false;
+#endif // Q_OS_ANDROID
 	std::unique_ptr<Webview::Window> _window;
 	Fn<void()> _onClosed;
 };
@@ -1228,7 +1293,7 @@ int PendingOpenGeneration = 0;
 int InsideWebviewCall = 0;
 
 void RemoveStorages() {
-#ifdef Q_OS_MAC
+#if defined(Q_OS_MAC) || defined(Q_OS_ANDROID)
 	for (const auto &removal : base::take(StorageRemovals)) {
 		const auto allowed = [=] {
 			const auto key = InstanceKey{
@@ -1251,7 +1316,7 @@ void RemoveStorages() {
 				}
 			});
 	}
-#endif // Q_OS_MAC
+#endif // Q_OS_MAC || Q_OS_ANDROID
 }
 
 void DestroyClosingInstances() {
@@ -1432,6 +1497,14 @@ void OpenWebxdc(
 							QByteArray());
 					}
 					ready = !storageId.isEmpty();
+#elif defined(Q_OS_ANDROID)
+					if (ready && Webview::SeparateStorageIdSupported()) {
+						if (IsOwnWebxdcFolder(root, name)) {
+							storageId = ResolveWebxdcStorageId(dir).value_or(
+								QByteArray());
+						}
+						ready = !storageId.isEmpty();
+					}
 #endif // Q_OS_MAC
 					if (!ready) {
 						finishPending();
@@ -1466,6 +1539,63 @@ void OpenWebxdc(
 		});
 }
 
+#ifdef Q_OS_ANDROID
+void OpenWebxdcShortcut(int accountId, int msgId) {
+	if (accountId <= 0 || msgId <= 0 || Core::App().passcodeLocked()) {
+		return;
+	}
+	auto &domain = Core::App().domain();
+	if (!UsesCoreBackend(&domain.active())) {
+		for (const auto &[index, account] : domain.accounts()) {
+			if (UsesCoreBackend(account.get())) {
+				domain.activate(account.get());
+				break;
+			}
+		}
+	}
+	const auto controller = [] {
+		const auto window = Core::App().activePrimaryWindow();
+		return window ? window->sessionController() : nullptr;
+	};
+	const auto load = [=](QString error) {
+		const auto ctrl = controller();
+		if (!ctrl || Core::App().passcodeLocked()) {
+			return;
+		} else if (!error.isEmpty()) {
+			ctrl->showToast(error);
+			return;
+		} else if (ActiveAccountId() != accountId || !OwnsSession(&ctrl->session())) {
+			return;
+		}
+		const auto rpc = SharedRpc();
+		if (!rpc || !rpc->running()) {
+			return;
+		}
+		const auto current = CaptureAccountGuard();
+		const auto weak = base::make_weak(ctrl);
+		CallOwnedDeltaRpc(rpc, u"get_message"_q, { accountId, msgId }, [=](QJsonObject reply) {
+			const auto strong = weak.get();
+			if (!strong || !current || !current() || Core::App().passcodeLocked()) {
+				return;
+			}
+			const auto message = reply.value(u"result"_q).toObject();
+			const auto chatId = message.value(u"chatId"_q).toInt();
+			if (HasError(reply) || chatId <= 0
+				|| message.value(u"viewType"_q).toString() != u"Webxdc"_q) {
+				strong->showToast(u"This mini-app is no longer available."_q);
+				return;
+			}
+			OpenWebxdc(strong, accountId, chatId, msgId);
+		});
+	};
+	if (ActiveAccountId() == accountId) {
+		load({});
+	} else {
+		SwitchProfile(accountId, load);
+	}
+}
+#endif // Q_OS_ANDROID
+
 void NotifyWebxdcStatusUpdate(int accountId, int msgId, int statusUpdateSerial) {
 	(void)statusUpdateSerial;
 	const auto it = OpenInstances.find(InstanceKey{ accountId, msgId });
@@ -1488,7 +1618,7 @@ void NotifyWebxdcInstanceDeleted(int accountId, int msgId) {
 	CloseInstances([=](InstanceKey key, int) {
 		return (key.accountId == accountId) && (key.msgId == msgId);
 	});
-#ifdef Q_OS_MAC
+#if defined(Q_OS_MAC) || defined(Q_OS_ANDROID)
 	if (const auto rpc = SharedRpc()) {
 		const auto found = FindWebxdcRemoval(
 			WebxdcStorageRoot(rpc),
@@ -1498,7 +1628,7 @@ void NotifyWebxdcInstanceDeleted(int accountId, int msgId) {
 		}
 		DestroyClosingInstances();
 	}
-#endif // Q_OS_MAC
+#endif // Q_OS_MAC || Q_OS_ANDROID
 }
 
 void NotifyWebxdcChatDeleted(int accountId, int chatId) {
@@ -1522,7 +1652,7 @@ void CloseAllWebxdc() {
 }
 
 void CleanupWebxdcStorage(std::shared_ptr<DeltaRpc> rpc) {
-#ifdef Q_OS_MAC
+#if defined(Q_OS_MAC) || defined(Q_OS_ANDROID)
 	if (!rpc || !rpc->running()) {
 		return;
 	}
@@ -1543,7 +1673,7 @@ void CleanupWebxdcStorage(std::shared_ptr<DeltaRpc> rpc) {
 		}
 		DestroyClosingInstances();
 	});
-#endif // Q_OS_MAC
+#endif // Q_OS_MAC || Q_OS_ANDROID
 }
 
 } // namespace Delta

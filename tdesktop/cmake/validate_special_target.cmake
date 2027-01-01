@@ -57,23 +57,27 @@ if (NOT DEFINED MSVC)
     set(MSVC 0)
 endif()
 
-if (WIN32)
-    if (NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "uwp"
-        AND NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "uwp64"
-        AND NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "win"
-        AND NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "win64"
-        AND NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "winarm"
-        AND NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "uwparm")
+function(desktop_app_validate_special_target)
+    if (ANDROID)
         report_bad_special_target()
+    elseif (WIN32)
+        if (NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "uwp"
+            AND NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "uwp64"
+            AND NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "win"
+            AND NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "win64"
+            AND NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "winarm"
+            AND NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "uwparm")
+            report_bad_special_target()
+        endif()
+    elseif (APPLE)
+        if (NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "macstore"
+            AND NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "mac")
+            report_bad_special_target()
+        endif()
+    else()
+        set(LINUX 1 PARENT_SCOPE)
+        if (NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "linux")
+            report_bad_special_target()
+        endif()
     endif()
-elseif (APPLE)
-    if (NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "macstore"
-        AND NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "mac")
-        report_bad_special_target()
-    endif()
-else()
-    set(LINUX 1)
-    if (NOT DESKTOP_APP_SPECIAL_TARGET STREQUAL "linux")
-        report_bad_special_target()
-    endif()
-endif()
+endfunction()

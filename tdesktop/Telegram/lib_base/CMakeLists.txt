@@ -17,6 +17,11 @@ get_filename_component(src_loc . REALPATH)
 target_precompile_headers(lib_base PRIVATE $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:${src_loc}/base/base_pch.h>)
 nice_target_sources(lib_base ${src_loc}
 PRIVATE
+    base/platform/android/base_info_android.cpp
+    base/platform/android/base_info_android.h
+    base/platform/android/base_services_android.cpp
+    base/platform/android/base_system_media_controls_android.cpp
+    base/platform/android/base_system_unlock_android.cpp
     base/platform/linux/base_battery_saving_linux.cpp
     base/platform/linux/base_battery_saving_linux.h
     base/platform/linux/base_file_utilities_linux.cpp

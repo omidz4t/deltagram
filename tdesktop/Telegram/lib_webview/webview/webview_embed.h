@@ -51,6 +51,10 @@ struct WindowConfig {
 	QSize initialSize;
 	QString shellMessageToken;
 	QString restrictedOrigin;
+#ifdef Q_OS_ANDROID
+	LocalResourceHandler localResourceHandler;
+	QString externalTitle;
+#endif // Q_OS_ANDROID
 };
 
 class Window final {

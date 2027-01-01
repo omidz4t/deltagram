@@ -80,6 +80,8 @@ void Finish();
 #include "base/platform/win/base_info_win.h"
 #elif defined Q_OS_MACOS // Q_OS_WIN
 #include "base/platform/mac/base_info_mac.h"
-#else // Q_OS_WIN || Q_OS_MACOS
+#elif defined Q_OS_ANDROID
+#include "base/platform/android/base_info_android.h"
+#else
 #include "base/platform/linux/base_info_linux.h"
-#endif // else for Q_OS_WIN || Q_OS_MACOS
+#endif

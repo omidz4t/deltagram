@@ -35,6 +35,10 @@ void OpenWebxdc(
 	const QString &href = {},
 	int request = 0);
 
+#ifdef Q_OS_ANDROID
+void OpenWebxdcShortcut(int accountId, int msgId);
+#endif // Q_OS_ANDROID
+
 void NotifyWebxdcStatusUpdate(int accountId, int msgId, int statusUpdateSerial);
 void NotifyWebxdcRealtimeData(int accountId, int msgId, const QJsonArray &data);
 void NotifyWebxdcInstanceDeleted(int accountId, int msgId);

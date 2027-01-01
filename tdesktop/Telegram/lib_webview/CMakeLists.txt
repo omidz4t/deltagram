@@ -26,6 +26,7 @@ PRIVATE
     webview/platform/mac/webview_mac.mm
 
     webview/platform/linux/webview_linux.h
+    webview/platform/android/webview_android.cpp
     webview/platform/linux/webview_linux.cpp
     webview/platform/linux/webview_linux_compositor.cpp
     webview/platform/linux/webview_linux_compositor.h

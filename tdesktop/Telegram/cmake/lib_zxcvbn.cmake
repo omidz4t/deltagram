@@ -45,21 +45,26 @@ set(zxcvbn_words
 )
 list(TRANSFORM zxcvbn_words PREPEND ${zxcvbn_loc}/)
 
-add_executable(zxcvbn_dictgen ${zxcvbn_loc}/dict-generate.cpp)
-init_target(zxcvbn_dictgen "(codegen)")
-target_compile_features(zxcvbn_dictgen PRIVATE cxx_std_11)
-if (MSVC)
-    target_link_libraries(zxcvbn_dictgen PRIVATE lib_zxcvbn_warnings_off)
+if (ANDROID)
+    import_host_generator(zxcvbn_dictgen Telegram)
+    import_host_generator(zxcvbn_translit Telegram)
 else()
-    target_compile_options(zxcvbn_dictgen PRIVATE -w)
-endif()
+    add_executable(zxcvbn_dictgen ${zxcvbn_loc}/dict-generate.cpp)
+    init_target(zxcvbn_dictgen "(codegen)")
+    target_compile_features(zxcvbn_dictgen PRIVATE cxx_std_11)
+    if (MSVC)
+        target_link_libraries(zxcvbn_dictgen PRIVATE lib_zxcvbn_warnings_off)
+    else()
+        target_compile_options(zxcvbn_dictgen PRIVATE -w)
+    endif()
 
-add_executable(zxcvbn_translit
-    ${src_loc}/_other/zxcvbn_translit.cpp
-    ${src_loc}/ui/passcode_strength_translit.cpp
-)
-init_target(zxcvbn_translit "(codegen)")
-target_include_directories(zxcvbn_translit PRIVATE ${src_loc})
+    add_executable(zxcvbn_translit
+        ${src_loc}/_other/zxcvbn_translit.cpp
+        ${src_loc}/ui/passcode_strength_translit.cpp
+    )
+    init_target(zxcvbn_translit "(codegen)")
+    target_include_directories(zxcvbn_translit PRIVATE ${src_loc})
+endif()
 
 # The generator drops every word with a byte above 0x7F, so the Cyrillic lists
 # are transliterated first, by the table the estimator itself applies.
@@ -125,7 +130,7 @@ PRIVATE
 # and must read this one number, never carry a copy of it.
 target_compile_definitions(lib_zxcvbn PUBLIC ZXCVBN_DETAIL_LEN=100)
 
-if (LINUX)
+if (LINUX OR ANDROID)
     target_link_libraries(lib_zxcvbn PUBLIC m)
 endif()
 

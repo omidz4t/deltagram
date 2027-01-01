@@ -35,7 +35,7 @@ PRIVATE
     crl/dispatch/crl_dispatch_semaphore.cpp
     crl/dispatch/crl_dispatch_semaphore.h
     crl/mac/crl_mac_time.cpp
-    crl/linux/crl_linux_time.cpp
+    crl/posix/crl_posix_time.cpp
     crl/qt/crl_qt_async.h
     crl/qt/crl_qt_guards.h
     crl/tmc/crl_tmc_async.h
@@ -73,7 +73,7 @@ elseif ((APPLE OR TARGET desktop-app::external_dispatch) AND NOT CRL_FORCE_QT)
     if (build_macstore OR TARGET desktop-app::external_dispatch)
         target_compile_definitions(lib_crl PUBLIC CRL_FORCE_COMMON_QUEUE)
     endif()
-elseif (TARGET desktop-app::external_tmc AND NOT CRL_FORCE_QT)
+elseif (TARGET desktop-app::external_tmc AND NOT CRL_FORCE_QT AND NOT ANDROID)
     target_link_libraries(lib_crl PUBLIC desktop-app::external_tmc)
     target_compile_definitions(lib_crl PUBLIC CRL_USE_TMC)
 elseif (TARGET desktop-app::external_qt)

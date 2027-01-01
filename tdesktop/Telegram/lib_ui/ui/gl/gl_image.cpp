@@ -9,6 +9,10 @@
 #include <QtGui/QOpenGLContext>
 #include <QtGui/QOpenGLFunctions>
 
+#ifdef Q_OS_ANDROID
+#include <GLES3/gl3.h>
+#endif
+
 namespace Ui::GL {
 namespace details {
 

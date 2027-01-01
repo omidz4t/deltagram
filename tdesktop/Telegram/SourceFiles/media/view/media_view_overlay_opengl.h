@@ -13,6 +13,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QOpenGLBuffer>
 
+#ifdef Q_OS_ANDROID
+#include <GLES3/gl3.h>
+#endif
+
 class QPainter;
 
 namespace Media::View {

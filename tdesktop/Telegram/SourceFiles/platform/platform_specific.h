@@ -98,6 +98,8 @@ void finish();
 #include "platform/win/specific_win.h"
 #elif defined Q_OS_MACOS // Q_OS_WIN
 #include "platform/mac/specific_mac.h"
+#elif defined Q_OS_ANDROID
+#include "platform/android/specific_android.h"
 #else // Q_OS_WIN || Q_OS_MACOS
 #include "platform/linux/specific_linux.h"
 #endif // else for Q_OS_WIN || Q_OS_MACOS

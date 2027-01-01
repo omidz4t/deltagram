@@ -7,6 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "calls/group/calls_group_viewport_opengl.h"
 
+#ifdef Q_OS_ANDROID
+#include <GLES3/gl3.h>
+#endif
+
 #include "calls/group/calls_group_members_row.h"
 #include "calls/group/calls_group_viewport_tile.h"
 #include "data/data_peer.h"

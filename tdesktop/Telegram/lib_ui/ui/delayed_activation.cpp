@@ -11,7 +11,7 @@
 #include "base/invoke_queued.h"
 #include "base/platform/base_platform_info.h"
 
-#if !defined Q_OS_WIN && !defined Q_OS_MACOS
+#if !defined Q_OS_WIN && !defined Q_OS_MACOS && !defined Q_OS_ANDROID
 #include "base/platform/linux/base_linux_xcb_utilities.h"
 #endif // !Q_OS_WIN && !Q_OS_MACOS
 
@@ -53,7 +53,7 @@ void ActivateWindowDelayed(not_null<QWidget*> widget) {
 	} else if (std::exchange(Window, widget.get())) {
 		return;
 	}
-#if !defined Q_OS_WIN && !defined Q_OS_MACOS
+#if !defined Q_OS_WIN && !defined Q_OS_MACOS && !defined Q_OS_ANDROID
 	const auto focusAncestor = [&] {
 		const auto focusWidget = QApplication::focusWidget();
 		if (!focusWidget || !widget->window()) {
@@ -73,7 +73,7 @@ void ActivateWindowDelayed(not_null<QWidget*> widget) {
 		}
 		window->raise();
 		window->activateWindow();
-#if !defined Q_OS_WIN && !defined Q_OS_MACOS
+#if !defined Q_OS_WIN && !defined Q_OS_MACOS && !defined Q_OS_ANDROID
 		if (::Platform::IsX11() && focusAncestor) {
 			using namespace base::Platform::XCB::Library;
 			static const auto xcb_set_input_focus_checked = LoadSymbol<

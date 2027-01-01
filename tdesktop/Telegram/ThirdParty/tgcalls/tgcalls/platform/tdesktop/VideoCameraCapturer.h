@@ -10,6 +10,10 @@
 #include "VideoCaptureInterface.h"
 
 #include <memory>
+
+#if defined(WEBRTC_ANDROID)
+#include <atomic>
+#endif
 #include <vector>
 #include <stddef.h>
 
@@ -33,21 +37,27 @@ public:
 
 private:
 	void create();
+#if defined(WEBRTC_ANDROID)
+	struct AndroidCapture;
+	std::shared_ptr<AndroidCapture> _camera;
+	std::atomic<float> _aspectRatio = 0.;
+#else
 	bool create(
 		webrtc::VideoCaptureModule::DeviceInfo *info,
 		const std::string &deviceId);
+	rtc::scoped_refptr<webrtc::VideoCaptureModule> _module;
+	webrtc::VideoCaptureCapability _capability;
+	float _aspectRatio = 0.;
+#endif
 	void destroy();
 	void failed();
 
 	std::shared_ptr<rtc::VideoSinkInterface<webrtc::VideoFrame>> _sink;
-	rtc::scoped_refptr<webrtc::VideoCaptureModule> _module;
-	webrtc::VideoCaptureCapability _capability;
 
 	VideoState _state = VideoState::Inactive;
 	std::string _requestedDeviceId;
 	std::pair<int, int> _dimensions;
 	std::function<void()> _error;
-	float _aspectRatio = 0.;
 	bool _failed = false;
 
 };

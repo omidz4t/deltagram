@@ -25,6 +25,8 @@ project(Telegram
     HOMEPAGE_URL "https://desktop.telegram.org"
 )
 
+desktop_app_validate_special_target()
+
 if (APPLE)
     enable_language(OBJC OBJCXX)
 endif()

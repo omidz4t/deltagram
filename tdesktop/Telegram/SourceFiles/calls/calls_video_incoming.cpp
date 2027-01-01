@@ -7,6 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "calls/calls_video_incoming.h"
 
+#ifdef Q_OS_ANDROID
+#include <GLES3/gl3.h>
+#endif
+
 #include "media/view/media_view_pip.h"
 #include "ui/gl/gl_image.h"
 #include "ui/gl/gl_primitives.h"

@@ -31,7 +31,7 @@ struct Launched {
 
 } // namespace Platform::WidgetHelper
 
-#if !defined Q_OS_MAC && !defined Q_OS_WIN && !defined Q_OS_LINUX
+#if !defined(Q_OS_MAC) && !defined(Q_OS_WIN) && !defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 
 namespace Platform::WidgetHelper {
 
@@ -49,4 +49,4 @@ inline Launched Launch(const QStringList &arguments) {
 
 } // namespace Platform::WidgetHelper
 
-#endif // !Q_OS_MAC && !Q_OS_WIN && !Q_OS_LINUX
+#endif
