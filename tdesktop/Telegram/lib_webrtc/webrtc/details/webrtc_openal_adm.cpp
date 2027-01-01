@@ -24,11 +24,11 @@
 
 #ifdef WEBRTC_WIN
 #include "webrtc/platform/win/webrtc_loopback_adm_win.h"
-#elif defined WEBRTC_LINUX
+#elif defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
 #include "webrtc/platform/linux/webrtc_loopback_adm_linux.h"
 #endif // WEBRTC_WIN || WEBRTC_LINUX
 
-#ifdef WEBRTC_LINUX
+#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
 #include <api/audio/audio_frame.h>
 #include <modules/audio_processing/include/audio_processing.h>
 #include <modules/audio_processing/include/audio_frame_proxies.h>
@@ -182,7 +182,7 @@ void SetStringToArray(const std::string &string, char *array, int size) {
 		|| (lower.find("what u hear") != std::string::npos);
 }
 
-#ifdef WEBRTC_LINUX
+#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
 [[nodiscard]] auto CreateLoopbackAudioProcessing()
 -> rtc::scoped_refptr<webrtc::AudioProcessing> {
 	auto result = webrtc::AudioProcessingBuilder().Create();
@@ -635,7 +635,7 @@ void AudioDeviceOpenAL::openRecordingDevice() {
 			<< "'";
 	}
 	_audioDeviceBuffer.SetRecordingChannels(_recordingChannels);
-#ifdef WEBRTC_LINUX
+#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
 	if (_recordingLoopback
 		&& _recordingChannels == kRecordingChannelsStereo) {
 		_loopbackAudioProcessing = CreateLoopbackAudioProcessing();
@@ -819,7 +819,7 @@ bool AudioDeviceOpenAL::processRecordedPart(bool firstInCycle) {
 		restartRecordingQueued();
 		return false;
 	}
-#ifdef WEBRTC_LINUX
+#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
 	if (_recordingLoopback
 		&& _recordingChannels == kRecordingChannelsStereo
 		&& _loopbackAudioProcessing
@@ -1021,7 +1021,7 @@ void AudioDeviceOpenAL::processPlayoutData() {
 				kPlayoutFrequency,
 				_playoutChannels);
 		}
-#elif defined WEBRTC_LINUX
+#elif defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
 		if (IsLoopbackCaptureActiveLinux() && _playoutChannels == 2) {
 			LoopbackCapturePushFarEndLinux(
 				now + _playoutLatency,
@@ -1101,7 +1101,7 @@ void AudioDeviceOpenAL::startCaptureOnThread() {
 			_recordingFailed = true;
 			return;
 		}
-#ifdef WEBRTC_LINUX
+#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
 		if (_recordingLoopback) {
 			SetLoopbackCaptureActiveLinux(true);
 		}
@@ -1123,7 +1123,7 @@ void AudioDeviceOpenAL::stopCaptureOnThread() {
 	}
 	sync([&] {
 		_data->recording = false;
-#ifdef WEBRTC_LINUX
+#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
 		if (_recordingLoopback) {
 			SetLoopbackCaptureActiveLinux(false);
 		}
@@ -1317,7 +1317,7 @@ void AudioDeviceOpenAL::closeRecordingDevice() {
 	//	alcDestroyContext(_context);
 	//	_context = nullptr;
 	//}
-#ifdef WEBRTC_LINUX
+#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
 	if (_recordingLoopback) {
 		SetLoopbackCaptureActiveLinux(false);
 	}

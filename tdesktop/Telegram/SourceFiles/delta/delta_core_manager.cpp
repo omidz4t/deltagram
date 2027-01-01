@@ -5,6 +5,7 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 
 #include "core/application.h"
 #include "core/version.h"
+#include "delta/core_accounts_path.h"
 #include "ui/style/style_core.h"
 
 #include <QtCore/QCoreApplication>
@@ -115,7 +116,7 @@ constexpr auto kBundledCoreVersion = "v2.69.0";
 
 [[nodiscard]] QString CoreConfigPath() {
 	const auto cfg = QStandardPaths::writableLocation(
-		QStandardPaths::GenericConfigLocation);
+		details::kCoreConfigLocation);
 	const auto root = cfg.isEmpty()
 		? (QDir::homePath() + u"/.config"_q)
 		: cfg;
@@ -124,7 +125,7 @@ constexpr auto kBundledCoreVersion = "v2.69.0";
 
 [[nodiscard]] QString CoresInstallDir() {
 	const auto data = QStandardPaths::writableLocation(
-		QStandardPaths::GenericDataLocation);
+		details::kCoreDataLocation);
 	const auto root = data.isEmpty()
 		? (QDir::homePath() + u"/.local/share"_q)
 		: data;

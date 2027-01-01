@@ -4,7 +4,7 @@
 #include "base/platform/mac/base_screen_reader_state_mac.h"
 #elif defined(Q_OS_WIN) // Q_OS_MACOS
 #include "base/platform/win/base_screen_reader_state_win.h"
-#else
+#elif !defined(Q_OS_ANDROID)
 #include "base/platform/linux/base_screen_reader_state_linux.h"
 #endif // Q_OS_MACOS || Q_OS_WIN
 
@@ -17,6 +17,8 @@ ScreenReaderState *ScreenReaderState::Instance() {
 	static auto instance = Platform::MacScreenReaderState();
 #elif defined(Q_OS_WIN) // Q_OS_MACOS
 	static auto instance = Platform::WinScreenReaderState();
+#elif defined(Q_OS_ANDROID)
+	static auto instance = GeneralScreenReaderState();
 #else // Q_OS_MACOS || Q_OS_WIN
 	static auto instance = Platform::LinuxScreenReaderState();
 #endif // Q_OS_MACOS || Q_OS_WIN

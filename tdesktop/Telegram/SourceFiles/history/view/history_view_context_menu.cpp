@@ -1470,6 +1470,17 @@ void AddMessageActions(
 			Delta::OpenWebxdcItem(controller, item);
 		}), &st::menuIconExpand);
 	}
+#ifdef Q_OS_ANDROID
+	if (request.selectedItems.empty()) {
+		Delta::AddWebxdcShortcutAction(menu, list->controller(), request.item);
+	} else if (request.overSelection && request.selectedItems.size() == 1) {
+		const auto controller = list->controller();
+		Delta::AddWebxdcShortcutAction(
+			menu,
+			controller,
+			controller->session().data().message(request.selectedItems.front().msgId));
+	}
+#endif // Q_OS_ANDROID
 	if (request.item
 		&& request.selectedItems.empty()
 		&& Delta::HasFullMessage(request.item)) {

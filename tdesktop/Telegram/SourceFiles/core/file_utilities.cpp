@@ -32,6 +32,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QFileDialog>
 
+#ifdef Q_OS_ANDROID
+#include <QtCore/QJniObject>
+#include <QtCore/QTemporaryDir>
+#endif
+
 #include <array>
 
 bool filedialogGetSaveFile(
@@ -247,11 +252,17 @@ QString DefaultDownloadPath(not_null<Main::Session*> session) {
 	if (!Core::App().canReadDefaultDownloadPath()) {
 		return session->local().tempDirectory();
 	}
-	return QStandardPaths::writableLocation(
-		QStandardPaths::DownloadLocation)
+#ifdef Q_OS_ANDROID
+	const auto path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+		+ u"/Downloads/"_q;
+	QDir().mkpath(path);
+	return path;
+#else
+	return QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)
 		+ '/'
 		+ DefaultDownloadPathFolder(session)
 		+ '/';
+#endif
 }
 
 namespace internal {
@@ -444,8 +455,48 @@ const QString &Tmp() {
 namespace internal {
 
 void InitLastPathDefault() {
+#ifdef Q_OS_ANDROID
+	cSetDialogLastPath(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+#else
 	cSetDialogLastPath(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation));
+#endif
 }
+
+#ifdef Q_OS_ANDROID
+namespace {
+
+QString CopyFromDocumentProvider(const QUrl &url) {
+	if (url.isLocalFile()) {
+		return url.toLocalFile();
+	} else if (url.scheme() != u"content"_q) {
+		return {};
+	}
+	const auto uri = url.toString(QUrl::FullyEncoded);
+	const QJniObject activity = QNativeInterface::QAndroidApplication::context();
+	const auto displayName = activity.callMethod<QString>("documentName", uri);
+	auto name = QFileInfo(displayName).fileName();
+	if (name.isEmpty() || name == "." || name == "..") {
+		name = u"attachment"_q;
+	}
+	const auto root = QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+		+ u"/imports"_q;
+	if (!QDir().mkpath(root)) {
+		return {};
+	}
+	auto directory = QTemporaryDir(root + u"/picked-XXXXXX"_q);
+	if (!directory.isValid()) {
+		return {};
+	}
+	const auto target = directory.filePath(name);
+	if (!QFile::copy(uri, target)) {
+		return {};
+	}
+	directory.setAutoRemove(false);
+	return target;
+}
+
+} // namespace
+#endif
 
 bool GetDefault(
 		QPointer<QWidget> parent,
@@ -472,6 +523,47 @@ bool GetDefault(
 	const auto guard = gsl::finally([] {
 		Core::App().notifyFileDialogShown(false);
 	});
+#ifdef Q_OS_ANDROID
+	const auto startUrl = QUrl::fromLocalFile(startFile);
+	files.clear();
+	if (type == Type::ReadFiles || type == Type::ReadFile) {
+		auto urls = (type == Type::ReadFiles)
+			? QFileDialog::getOpenFileUrls(resolvedParent, caption, startUrl, filter)
+			: QList<QUrl>{ QFileDialog::getOpenFileUrl(resolvedParent, caption, startUrl, filter) };
+		for (const auto &url : urls) {
+			if (url.isEmpty()) {
+				continue;
+			}
+			const auto path = CopyFromDocumentProvider(url);
+			if (path.isEmpty()) {
+				for (const auto &imported : files) {
+					const auto root = QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+						+ u"/imports/picked-"_q;
+					if (imported.startsWith(root)) {
+						QDir(QFileInfo(imported).absolutePath()).removeRecursively();
+					}
+				}
+				files.clear();
+				return false;
+			}
+			files.push_back(path);
+		}
+		return !files.isEmpty();
+	} else if (type == Type::WriteFile) {
+		const auto result = QFileDialog::getSaveFileUrl(resolvedParent, caption, startUrl, filter);
+		if (result.isLocalFile()) {
+			file = result.toLocalFile();
+		} else if (result.scheme() == u"content"_q) {
+			file = result.toString(QUrl::FullyEncoded);
+		}
+	} else {
+		file = QFileDialog::getExistingDirectory(resolvedParent, caption, startFile);
+	}
+	if (!file.isEmpty()) {
+		files.push_back(file);
+	}
+	return !files.isEmpty();
+#else
 	if (type == Type::ReadFiles) {
 		files = QFileDialog::getOpenFileNames(resolvedParent, caption, startFile, filter);
 		QString path = files.isEmpty() ? QString() : QFileInfo(files.back()).absoluteDir().absolutePath();
@@ -502,6 +594,7 @@ bool GetDefault(
 	}
 	files = QStringList(file);
 	return true;
+#endif
 }
 
 } // namespace internal

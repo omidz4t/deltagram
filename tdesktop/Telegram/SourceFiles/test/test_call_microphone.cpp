@@ -20,6 +20,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Test {
 namespace {
 
+#ifdef Q_OS_ANDROID
+using ToneBuffer = rtc::BufferT<int16_t>;
+using rtc::make_ref_counted;
+#else
+using ToneBuffer = webrtc::BufferT<int16_t>;
+using webrtc::make_ref_counted;
+#endif
+
 constexpr auto kSampleRate = 48000;
 constexpr auto kPartSamples = kSampleRate / 100;
 constexpr auto kBurstSamples = kSampleRate * 300 / 1000;
@@ -35,7 +43,7 @@ public:
 
 	int SamplingFrequency() const override;
 	int NumChannels() const override;
-	bool Capture(webrtc::BufferT<int16_t> *buffer) override;
+	bool Capture(ToneBuffer *buffer) override;
 
 private:
 	const int _frequency = 0;
@@ -86,7 +94,11 @@ private:
 		return nullptr;
 	}
 	auto recording = webrtc::TestAudioDeviceModule::Create(
+#ifdef Q_OS_ANDROID
+		factory,
+#else
 		webrtc::CreateEnvironment(factory),
+#endif
 		std::make_unique<ToneCapturer>(frequency),
 		nullptr);
 	if (!recording || recording->Init() != 0) {
@@ -94,7 +106,7 @@ private:
 			"the capture device is kept."));
 		return device;
 	}
-	return webrtc::make_ref_counted<ToneMicrophone>(
+	return make_ref_counted<ToneMicrophone>(
 		std::move(device),
 		std::move(recording));
 }
@@ -111,8 +123,8 @@ int ToneCapturer::NumChannels() const {
 	return 1;
 }
 
-bool ToneCapturer::Capture(webrtc::BufferT<int16_t> *buffer) {
-	buffer->SetData(kPartSamples, [&](std::span<int16_t> samples) {
+bool ToneCapturer::Capture(ToneBuffer *buffer) {
+	buffer->SetData(kPartSamples, [&](auto samples) {
 		for (auto &sample : samples) {
 			sample = ToneSample(_frequency, _position);
 			_position = (_position + 1) % kPeriodSamples;

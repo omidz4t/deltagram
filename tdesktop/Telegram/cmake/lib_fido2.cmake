@@ -9,7 +9,7 @@
 # On Windows it serves only systems without webauthn.dll (Win7/8/8.1,
 # Win10 < 1903); winhello.c is left out.
 
-if (DESKTOP_APP_USE_PACKAGED)
+if (DESKTOP_APP_USE_PACKAGED AND NOT ANDROID)
     find_package(PkgConfig)
     if (PkgConfig_FOUND)
         pkg_check_modules(TDESKTOP_FIDO2 IMPORTED_TARGET libfido2)
@@ -115,6 +115,9 @@ if (WIN32)
 elseif (APPLE)
     list(APPEND fido2_sources
         ${fido2_src}/hid_osx.c)
+elseif (ANDROID)
+    list(APPEND fido2_sources
+        ${src_loc}/platform/android/fido_hid_android.cpp)
 else()
     list(APPEND fido2_sources
         ${fido2_src}/hid_linux.c
@@ -239,6 +242,8 @@ elseif (APPLE)
     PRIVATE
         CoreFoundation
         IOKit)
+elseif (ANDROID)
+    target_link_libraries(lib_fido2 PRIVATE Qt6::Core)
 else()
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(TDESKTOP_UDEV REQUIRED IMPORTED_TARGET libudev)

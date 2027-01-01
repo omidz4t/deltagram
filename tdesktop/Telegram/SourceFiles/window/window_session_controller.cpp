@@ -3106,8 +3106,12 @@ void SessionController::closeThirdSection() {
 	auto layout = computeColumnLayout();
 	if (layout.windowLayout == Adaptive::WindowLayout::ThreeColumn) {
 		const auto nochat = !mainSectionShown();
-		auto noResize = widget()->isFullScreen()
+#ifdef Q_OS_ANDROID
+		const auto noResize = true;
+#else // Q_OS_ANDROID
+		const auto noResize = widget()->isFullScreen()
 			|| widget()->isMaximized();
+#endif // Q_OS_ANDROID
 		auto savedValue = columns().thirdSectionExtendedBy();
 		auto extendedBy = (savedValue == -1)
 			? layout.thirdWidth
@@ -3672,11 +3676,21 @@ int SessionController::filtersWidth() const {
 }
 
 bool SessionController::enoughSpaceForFilters() const {
+#ifdef Q_OS_ANDROID
+	return widget()->bodyWidget()->width()
+		>= st::columnMinimalWidthMain + st::windowFiltersWidth;
+#else // Q_OS_ANDROID
 	return widget()->width() >= widget()->minimumWidth() + st::windowFiltersWidth;
+#endif // Q_OS_ANDROID
 }
 
 rpl::producer<bool> SessionController::enoughSpaceForFiltersValue() const {
-	return widget()->widthValue() | rpl::map([=] {
+#ifdef Q_OS_ANDROID
+	auto width = widget()->bodyWidget()->widthValue();
+#else // Q_OS_ANDROID
+	auto width = widget()->widthValue();
+#endif // Q_OS_ANDROID
+	return std::move(width) | rpl::map([=] {
 		return enoughSpaceForFilters();
 	}) | rpl::distinct_until_changed();
 }

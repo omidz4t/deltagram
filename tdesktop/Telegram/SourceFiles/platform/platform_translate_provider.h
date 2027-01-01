@@ -20,6 +20,6 @@ namespace Platform {
 #include "platform/win/translate_provider_win.h"
 #elif defined Q_OS_MACOS
 #include "platform/mac/translate_provider_mac.h"
-#else
+#elif !defined(Q_OS_ANDROID)
 #include "platform/linux/translate_provider_linux.h"
 #endif

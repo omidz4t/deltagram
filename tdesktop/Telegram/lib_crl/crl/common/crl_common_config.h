@@ -11,7 +11,7 @@
 #elif defined __APPLE__ // _MSC_VER
 #define CRL_USE_MAC_TIME
 #else // __APPLE__
-#define CRL_USE_LINUX_TIME
+#define CRL_USE_POSIX_TIME
 #endif // !_MSC_VER && !__APPLE__
 
 #if defined _MSC_VER

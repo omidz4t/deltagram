@@ -4,8 +4,80 @@
 # For license and copyright information please follow this link:
 # https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
-add_executable(Telegram WIN32 MACOSX_BUNDLE)
+if (ANDROID)
+    if (QT_VERSION VERSION_GREATER_EQUAL 6.6)
+        qt_policy(SET QTP0002 NEW)
+    endif()
+    qt_add_executable(Telegram)
+    # Keep these static libraries private to the Android application module.
+    # FFmpeg's x86 assembly uses local references to its codec constants.
+    set(android_exports "${CMAKE_CURRENT_SOURCE_DIR}/cmake/android_exports.map")
+    set_property(TARGET Telegram APPEND PROPERTY LINK_DEPENDS "${android_exports}")
+    target_link_options(Telegram PRIVATE
+        "LINKER:--version-script=${android_exports}"
+        "LINKER:--gc-sections"
+        "LINKER:--icf=safe"
+        "LINKER:--pack-dyn-relocs=android"
+        "LINKER:--strip-debug"
+        "LINKER:--exclude-libs=libavcodec.a:libavdevice.a:libavfilter.a:libavformat.a:libavutil.a:libswresample.a:libswscale.a:libcrypto.a:libssl.a")
+    set_target_properties(Telegram PROPERTIES
+        QT_ANDROID_PACKAGE_NAME org.deltagram.android
+        QT_ANDROID_APP_NAME Deltagram
+        QT_ANDROID_APP_ICON "@drawable/deltagram_icon"
+        QT_ANDROID_VERSION_CODE "${desktop_app_version_int}"
+        QT_ANDROID_VERSION_NAME "${desktop_app_version_cmake}"
+        QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android"
+        QT_QML_MODULE_NO_IMPORT_SCAN TRUE
+    )
+    set(TDESKTOP_ANDROID_OPENSSL_LIBRARY_DIR "" CACHE PATH
+        "Directory containing the Android libcrypto_3.so and libssl_3.so for Qt TLS")
+    if (TDESKTOP_ANDROID_OPENSSL_LIBRARY_DIR)
+        foreach (name IN ITEMS libcrypto_3.so libssl_3.so)
+            set(library "${TDESKTOP_ANDROID_OPENSSL_LIBRARY_DIR}/${name}")
+            if (NOT EXISTS "${library}" OR IS_DIRECTORY "${library}")
+                message(FATAL_ERROR "The Android Qt TLS library '${library}' is missing.")
+            endif()
+            set_property(TARGET Telegram APPEND PROPERTY QT_ANDROID_EXTRA_LIBS "${library}")
+        endforeach()
+    endif()
+
+    set(TDESKTOP_ANDROID_CORE_LIBRARY "" CACHE FILEPATH "Android libdeltachat.so for the target ABI")
+    if (TDESKTOP_ANDROID_CORE_LIBRARY)
+        if (NOT EXISTS "${TDESKTOP_ANDROID_CORE_LIBRARY}"
+            OR IS_DIRECTORY "${TDESKTOP_ANDROID_CORE_LIBRARY}"
+            OR NOT TDESKTOP_ANDROID_CORE_LIBRARY MATCHES "/libdeltachat\\.so$")
+            message(FATAL_ERROR "TDESKTOP_ANDROID_CORE_LIBRARY must point to an existing libdeltachat.so.")
+        endif()
+        set_property(TARGET Telegram APPEND PROPERTY QT_ANDROID_EXTRA_LIBS
+            "${TDESKTOP_ANDROID_CORE_LIBRARY}")
+    endif()
+else()
+    add_executable(Telegram WIN32 MACOSX_BUNDLE)
+endif()
 init_non_host_target(Telegram)
+
+if (ANDROID)
+    set(TDESKTOP_HOST_BUILD_DIR "" CACHE PATH "Native Deltagram CMake build containing the code generators")
+    if (NOT TDESKTOP_HOST_BUILD_DIR)
+        message(FATAL_ERROR "Set TDESKTOP_HOST_BUILD_DIR to a native build containing the Deltagram code generators.")
+    endif()
+    function(import_host_generator tool output_dir)
+        find_program(host_generator NAMES ${tool}
+            PATHS "${TDESKTOP_HOST_BUILD_DIR}/${output_dir}"
+            NO_DEFAULT_PATH
+            NO_CMAKE_FIND_ROOT_PATH
+            NO_CACHE
+        )
+        if (NOT host_generator)
+            message(FATAL_ERROR "Build '${tool}' in the native build at '${TDESKTOP_HOST_BUILD_DIR}' first.")
+        endif()
+        add_executable(${tool} IMPORTED GLOBAL)
+        set_property(TARGET ${tool} PROPERTY IMPORTED_LOCATION "${host_generator}")
+    endfunction()
+    foreach (tool IN ITEMS emoji lang style)
+        import_host_generator(codegen_${tool} "Telegram/codegen/codegen/${tool}")
+    endforeach()
+endif()
 
 add_subdirectory(lib_rpl)
 add_subdirectory(lib_crl)
@@ -18,9 +90,18 @@ add_subdirectory(lib_storage)
 add_subdirectory(lib_lottie)
 add_subdirectory(lib_qr)
 add_subdirectory(lib_translate)
+if (ANDROID)
+    find_package(Qt6 REQUIRED COMPONENTS Multimedia)
+    if (NOT TARGET Qt6::QWebpPlugin)
+        message(FATAL_ERROR "Install the Qt Image Formats module for Android to decode the bundled WebP emoji.")
+    endif()
+    qt_import_plugins(Telegram INCLUDE Qt6::QWebpPlugin)
+endif()
 add_subdirectory(lib_webrtc)
 add_subdirectory(lib_webview)
-add_subdirectory(codegen)
+if (NOT ANDROID)
+    add_subdirectory(codegen)
+endif()
 
 get_filename_component(src_loc SourceFiles REALPATH)
 get_filename_component(res_loc Resources REALPATH)
@@ -2116,6 +2197,14 @@ PRIVATE
     payments/payments_non_panel_process.h
     payments/payments_reaction_process.cpp
     payments/payments_reaction_process.h
+    platform/android/launcher_android.h
+    platform/android/main_window_android.cpp
+    platform/android/main_window_android.h
+    platform/android/notifications_manager_android.cpp
+    platform/android/specific_android.cpp
+    platform/android/specific_android.h
+    platform/android/widget_helper_android.cpp
+    platform/android/tray_android.h
     platform/linux/file_utilities_linux.cpp
     platform/linux/file_utilities_linux.h
     platform/linux/launcher_linux.cpp
@@ -3285,11 +3374,13 @@ else()
         qrc/telegram/bot_webview_shell.qrc
     )
 
-    include(${cmake_helpers_loc}/external/glib/generate_dbus.cmake)
-    generate_dbus(Telegram org.freedesktop.portal. XdpBackground ${third_party_loc}/xdg-desktop-portal/data/org.freedesktop.portal.Background.xml)
-    generate_dbus(Telegram org.freedesktop.portal. FlatpakPortal ${src_loc}/platform/linux/org.freedesktop.portal.Flatpak.xml)
-    generate_dbus(Telegram org.freedesktop. XdgNotifications ${src_loc}/platform/linux/org.freedesktop.Notifications.xml)
-    generate_dbus(Telegram org.freedesktop.login1. Logind ${src_loc}/platform/linux/org.freedesktop.login1.Manager.xml)
+    if (NOT ANDROID)
+        include(${cmake_helpers_loc}/external/glib/generate_dbus.cmake)
+        generate_dbus(Telegram org.freedesktop.portal. XdpBackground ${third_party_loc}/xdg-desktop-portal/data/org.freedesktop.portal.Background.xml)
+        generate_dbus(Telegram org.freedesktop.portal. FlatpakPortal ${src_loc}/platform/linux/org.freedesktop.portal.Flatpak.xml)
+        generate_dbus(Telegram org.freedesktop. XdgNotifications ${src_loc}/platform/linux/org.freedesktop.Notifications.xml)
+        generate_dbus(Telegram org.freedesktop.login1. Logind ${src_loc}/platform/linux/org.freedesktop.login1.Manager.xml)
+    endif()
 endif()
 
 if (build_macstore)
@@ -3483,9 +3574,9 @@ endif()
 
 target_prepare_qrc(Telegram)
 
-if (APPLE
-    OR WIN32
-    OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if (ANDROID)
+    include(cmake/telegram_widget_helper_android.cmake)
+elseif (APPLE OR WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     include(cmake/telegram_widget_helper.cmake)
 endif()
 

@@ -158,6 +158,10 @@ private:
 
 	[[nodiscard]] PeerData *currentPeer() const;
 	[[nodiscard]] bool startRefused();
+#ifdef Q_OS_ANDROID
+	[[nodiscard]] bool requestRecordingPermissions(bool round);
+	bool _recordingPermissionPending = false;
+#endif // Q_OS_ANDROID
 	[[nodiscard]] bool voiceSendRefused();
 
 	void stop(bool send);

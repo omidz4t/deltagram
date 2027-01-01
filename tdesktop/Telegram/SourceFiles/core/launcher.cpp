@@ -28,13 +28,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <cstdlib>
 #include <cstring>
 
-#if defined Q_OS_LINUX && defined TDESKTOP_DISABLE_CRASH_REPORTS
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(TDESKTOP_DISABLE_CRASH_REPORTS)
 #include <csignal>
 #include <cstring>
 #include <execinfo.h>
 #include <fcntl.h>
 #include <unistd.h>
-#endif // Q_OS_LINUX && TDESKTOP_DISABLE_CRASH_REPORTS
+#endif
 
 extern "C" {
 #include <libavutil/log.h>
@@ -43,7 +43,7 @@ extern "C" {
 namespace Core {
 namespace {
 
-#if defined Q_OS_LINUX && defined TDESKTOP_DISABLE_CRASH_REPORTS
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(TDESKTOP_DISABLE_CRASH_REPORTS)
 char LinuxCrashLogPath[4096] = {};
 
 void WriteCrashHeader(int fd, int signum) {
@@ -108,7 +108,7 @@ void InstallLinuxCrashSignalHandler() {
 		::sigaction(sig, &sa, nullptr);
 	}
 }
-#endif // Q_OS_LINUX && TDESKTOP_DISABLE_CRASH_REPORTS
+#endif
 
 uint64 InstallationTag = 0;
 
@@ -432,7 +432,7 @@ void Launcher::init() {
 	QApplication::setFallbackSessionManagementEnabled(false);
 #endif // Qt < 6.0.0
 
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 	// Nix's Xcursor defaults point into its build-time store. Resolve the
 	// desktop's themes also when launching the standalone GUI executable.
 	if (qEnvironmentVariableIsEmpty("XCURSOR_PATH")) {
@@ -444,7 +444,7 @@ void Launcher::init() {
 		paths.push_back(u"/usr/share/pixmaps"_q);
 		qputenv("XCURSOR_PATH", paths.join(':').toLocal8Bit());
 	}
-#endif // Q_OS_LINUX
+#endif
 	initHook();
 }
 
@@ -488,9 +488,9 @@ int Launcher::exec() {
 
 	// Must be started before Platform is started.
 	Logs::start();
-#if defined Q_OS_LINUX && defined TDESKTOP_DISABLE_CRASH_REPORTS
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(TDESKTOP_DISABLE_CRASH_REPORTS)
 	InstallLinuxCrashSignalHandler();
-#endif // Q_OS_LINUX && TDESKTOP_DISABLE_CRASH_REPORTS
+#endif
 	base::options::init(cWorkingDir() + "tdata/experimental_options.json");
 
 	// Must be called after options are inited.

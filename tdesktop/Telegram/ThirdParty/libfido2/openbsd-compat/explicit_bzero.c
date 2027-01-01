@@ -25,7 +25,18 @@ explicit_bzero(void *p, size_t n)
 	(void)memset_s(p, n, 0, n);
 }
 
-#else /* HAVE_MEMSET_S */
+#elif defined(__ANDROID__)
+
+#include <openssl/crypto.h>
+
+void
+explicit_bzero(void *p, size_t n)
+{
+	if (n != 0)
+		OPENSSL_cleanse(p, n);
+}
+
+#else /* HAVE_MEMSET_S || __ANDROID__ */
 
 /*
  * Indirect bzero through a volatile pointer to hopefully avoid

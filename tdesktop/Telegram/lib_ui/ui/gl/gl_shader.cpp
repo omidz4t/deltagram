@@ -11,6 +11,10 @@
 
 #include <QtGui/QOpenGLContext>
 
+#ifdef Q_OS_ANDROID
+#include <GLES3/gl3.h>
+#endif
+
 namespace Ui::GL {
 
 [[nodiscard]] bool IsOpenGLES() {

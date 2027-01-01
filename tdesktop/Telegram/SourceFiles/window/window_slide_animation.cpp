@@ -208,11 +208,18 @@ void SlideAnimation::start() {
 	const auto duration = fromBottom
 		? (st::slideDuration * 2)
 		: (_duration ? _duration : st::slideDuration);
+#ifdef Q_OS_ANDROID
+	const auto slideDuration = std::min(
+		duration,
+		crl::time(fromBottom ? 180 : 150));
+#else // Q_OS_ANDROID
+	const auto slideDuration = duration;
+#endif // Q_OS_ANDROID
 	_animation.start(
 		[this] { animationCallback(); },
 		fromLeft ? 1. : 0.,
 		fromLeft ? 0. : 1.,
-		duration,
+		slideDuration,
 		curve);
 	if (const auto onstack = _repaintCallback) {
 		onstack();

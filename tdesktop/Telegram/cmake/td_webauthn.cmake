@@ -47,6 +47,10 @@ elseif (APPLE)
         desktop-app::lib_base
         desktop-app::lib_crl
     )
+elseif (ANDROID)
+    find_package(Qt6 REQUIRED COMPONENTS Bluetooth)
+    target_sources(td_webauthn PRIVATE ${src_loc}/webauthn/cable_scanner_android.cpp)
+    target_link_libraries(td_webauthn PRIVATE Qt6::Bluetooth)
 else()
     nice_target_sources(td_webauthn ${src_loc}
     PRIVATE

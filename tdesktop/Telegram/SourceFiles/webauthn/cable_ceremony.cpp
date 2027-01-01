@@ -24,7 +24,9 @@ namespace Platform::WebAuthn::Cable {
 namespace {
 
 constexpr auto kCeremonyTimeoutMs = crl::time(180000);
+#ifndef Q_OS_ANDROID
 constexpr auto kBluetoothProbeMs = crl::time(1500);
+#endif
 constexpr auto kTunnelPort = 443;
 
 [[nodiscard]] QByteArray ToByteArray(const Bytes &bytes) {
@@ -442,12 +444,14 @@ void Start(std::shared_ptr<Ceremony> ceremony) {
 		ShowBox(std::move(ceremony), false);
 		return;
 	}
+#ifndef Q_OS_ANDROID
 	ceremony->bluetoothProbe.setCallback([weak] {
 		if (const auto strong = weak.lock()) {
 			ShowBox(strong, false);
 		}
 	});
 	ceremony->bluetoothProbe.callOnce(kBluetoothProbeMs);
+#endif
 }
 
 } // namespace

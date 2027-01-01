@@ -127,6 +127,7 @@ PRIVATE
     ui/paint/blobs.h
     ui/paint/blobs_linear.cpp
     ui/paint/blobs_linear.h
+    ui/platform/android/ui_window_android.cpp
     ui/platform/linux/ui_font_settings_linux.cpp
     ui/platform/linux/ui_font_settings_linux.h
     ui/platform/linux/ui_window_linux.cpp

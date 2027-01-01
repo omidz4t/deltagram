@@ -39,6 +39,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/streaming/media_streaming_round_preview.h"
 #include "media/media_video_encode.h"
 #include "media/media_video_frames.h"
+#ifdef Q_OS_ANDROID
+#include "platform/platform_specific.h"
+#endif // Q_OS_ANDROID
 #include "settings/sections/settings_dictation.h"
 #include "speech/speech_catalog.h"
 #include "speech/speech_recognizer.h"
@@ -2962,8 +2965,58 @@ bool VoiceRecordBar::startRefused() {
 				ChatRestriction::SendVoiceMessages).text
 			: QString();
 	}
+#ifdef Q_OS_ANDROID
+	return !requestRecordingPermissions(_send->type() == Ui::SendButton::Type::Round);
+#else // Q_OS_ANDROID
+	return false;
+#endif // Q_OS_ANDROID
+}
+
+#ifdef Q_OS_ANDROID
+bool VoiceRecordBar::requestRecordingPermissions(bool round) {
+	using Type = Platform::PermissionType;
+	using Status = Platform::PermissionStatus;
+	if (_recordingPermissionPending) {
+		return false;
+	}
+	const auto mic = Platform::GetPermissionStatus(Type::Microphone);
+	const auto permission = (mic == Status::Granted && round)
+		? Type::Camera
+		: Type::Microphone;
+	const auto status = (permission == Type::Microphone)
+		? mic
+		: Platform::GetPermissionStatus(permission);
+	if (status == Status::Granted) {
+		return true;
+	}
+	const auto showSettings = [=] {
+		_show->show(Ui::MakeConfirmBox({
+			.text = (permission == Type::Microphone)
+				? tr::lng_no_mic_permission()
+				: rpl::single(u"Allow camera access in Android Settings to record video messages."_q),
+			.confirmed = [=](Fn<void()> close) {
+				Platform::OpenSystemSettingsForPermission(permission);
+				close();
+			},
+			.confirmText = tr::lng_menu_settings(),
+		}));
+	};
+	_recordingPermissionPending = true;
+	Platform::RequestPermission(permission, crl::guard(this, [=](Status result) {
+		_recordingPermissionPending = false;
+		if (result == Status::Granted) {
+			if (round && permission == Type::Microphone
+				&& !requestRecordingPermissions(round)) {
+				return;
+			}
+			_show->showToast(u"Press and hold the record button to start recording."_q);
+		} else if (result == Status::Denied) {
+			showSettings();
+		}
+	}));
 	return false;
 }
+#endif // Q_OS_ANDROID
 
 bool VoiceRecordBar::voiceSendRefused() {
 	const auto peer = currentPeer();

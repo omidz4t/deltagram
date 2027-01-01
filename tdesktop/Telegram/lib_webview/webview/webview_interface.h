@@ -146,6 +146,10 @@ struct DataResponse {
 	std::int64_t totalSize = 0;
 };
 
+#ifdef Q_OS_ANDROID
+using LocalResourceHandler = std::function<DataResponse(std::string)>;
+#endif // Q_OS_ANDROID
+
 struct DataRequest {
 	std::string id;
 	std::int64_t offset = 0;
@@ -192,6 +196,10 @@ struct Config {
 	std::string shellMessageToken;
 	std::string restrictedOrigin;
 	std::string restrictedContentSecurityPolicy;
+#ifdef Q_OS_ANDROID
+	LocalResourceHandler localResourceHandler;
+	QString externalTitle;
+#endif // Q_OS_ANDROID
 };
 
 struct Available {
@@ -223,14 +231,14 @@ void ParseRangeHeaderFor(DataRequest &request, std::string_view header);
 
 [[nodiscard]] std::string GenerateStorageToken();
 void ClearStorageDataByToken(const std::string &token);
-#ifdef Q_OS_MAC
+#if defined(Q_OS_MAC) || defined(Q_OS_ANDROID)
 // Retries while WebKit still holds the store, then reports if it is gone.
 // Before each try `allowed` may stop it.
 void RemoveStorageDataByToken(
 	const std::string &token,
 	std::function<bool()> allowed,
 	std::function<void(bool)> done);
-#endif // Q_OS_MAC
+#endif // Q_OS_MAC || Q_OS_ANDROID
 [[nodiscard]] bool DeferTemporaryStorageRemoval(const QString &path);
 void ClearStaleTemporaryStorage();
 

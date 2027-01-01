@@ -63,7 +63,7 @@ public:
 private:
 	void readCache();
 	void generateCache();
-	void checkUniversalImages();
+	bool checkUniversalImages();
 	void pushSprite(QImage &&data);
 
 	int _id = 0;
@@ -838,10 +838,11 @@ bool Instance::generating() const {
 #endif // Q_OS_MACOS
 
 void Instance::draw(QPainter &p, EmojiPtr emoji, int x, int y) {
+	if (Universal && Universal->id() != _id) {
+		generateCache();
+	}
 	if (_unsupported) {
 		return;
-	} else if (Universal && Universal->id() != _id) {
-		generateCache();
 	}
 	const auto sprite = emoji->sprite();
 	if (sprite >= _sprites.size()) {
@@ -865,25 +866,27 @@ void Instance::readCache() {
 	}
 }
 
-void Instance::checkUniversalImages() {
+bool Instance::checkUniversalImages() {
 	Expects(Universal != nullptr);
 
+	auto loaded = Universal->ensureLoaded();
+	if (!loaded && Universal->id() != 0) {
+		ClearCurrentSetIdSync();
+		loaded = Universal->ensureLoaded();
+	}
 	if (_id != Universal->id()) {
 		_id = Universal->id();
 		_generating = nullptr;
 		_sprites.clear();
 	}
-	if (!Universal->ensureLoaded()) {
-		if (Universal->id() != 0) {
-			ClearCurrentSetIdSync();
-		} else {
-			_unsupported = true;
-		}
-	}
+	_unsupported = !loaded;
+	return loaded;
 }
 
 void Instance::generateCache() {
-	checkUniversalImages();
+	if (!checkUniversalImages()) {
+		return;
+	}
 
 	const auto cachePath = internal::CacheFileFolder();
 	if (cachePath.isEmpty()) {

@@ -23,8 +23,14 @@ namespace Ui {
 namespace Animations {
 namespace {
 
+#ifdef Q_OS_ANDROID
+// Android's raster surface needs time to paint and submit each frame.
+constexpr auto kAnimationTick = crl::time(16);
+constexpr auto kIgnoreUpdatesTimeout = kAnimationTick - 1;
+#else // Q_OS_ANDROID
 constexpr auto kAnimationTick = crl::time(1000) / st::universalDuration;
 constexpr auto kIgnoreUpdatesTimeout = crl::time(4);
+#endif // Q_OS_ANDROID
 
 Manager *ManagerInstance = nullptr;
 bool ScheduleWithInvokeQueued = false;

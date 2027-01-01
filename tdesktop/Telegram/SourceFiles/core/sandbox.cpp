@@ -43,6 +43,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QSessionManager>
 #include <QtGui/QScreen>
 
+#ifdef Q_OS_ANDROID
+#include "delta/delta_bridge.h"
+#include "delta/delta_webxdc.h"
+#include "main/main_domain.h"
+#include <QtCore/QJniArray>
+#include <QtCore/QJniObject>
+#include <QtGui/QFileOpenEvent>
+#endif
+
 namespace Core {
 namespace {
 
@@ -165,10 +174,10 @@ int Sandbox::start() {
 		}
 	}
 
-#if defined Q_OS_LINUX && QT_VERSION >= QT_VERSION_CHECK(6, 2, 0)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && QT_VERSION >= QT_VERSION_CHECK(6, 2, 0)
 	_localServer.setSocketOptions(QLocalServer::AbstractNamespaceOption);
 	_localSocket.setSocketOptions(QLocalSocket::AbstractNamespaceOption);
-#endif // Q_OS_LINUX && Qt >= 6.2.0
+#endif
 
 	connect(
 		&_localSocket,
@@ -216,6 +225,34 @@ int Sandbox::start() {
 		return 0;
 	}
 	_started = true;
+#ifdef Q_OS_ANDROID
+	auto pollLinks = QTimer();
+	connect(&pollLinks, &QTimer::timeout, this, [this] {
+		if (!Core::IsAppLaunched() || applicationState() != Qt::ApplicationActive) {
+			return;
+		}
+		for (auto i = 0; i != 16; ++i) {
+			const auto link = QJniObject::callStaticMethod<QString>(
+				"org/deltagram/android/DeltagramActivity", "nextLink");
+			if (link.isEmpty()) {
+				break;
+			}
+			QCoreApplication::postEvent(this, new QFileOpenEvent(QUrl(link)));
+		}
+		if (Core::App().domain().started()
+			&& !Core::App().passcodeLocked()
+			&& Delta::Active()) {
+			const auto target = QJniObject::callStaticMethod<QJniArray<jint>>(
+				"org/deltagram/android/DeltagramActivity",
+				"nextWebxdcShortcut");
+			if (target.size() == 2) {
+				const auto ids = target.toContainer();
+				Delta::OpenWebxdcShortcut(ids[0], ids[1]);
+			}
+		}
+	});
+	pollLinks.start(350);
+#endif
 	return exec();
 }
 
@@ -731,6 +768,10 @@ void Sandbox::refreshGlobalProxy() {
 }
 
 void Sandbox::checkForEmptyLoopNestingLevel() {
+	// Level zero is the outer loop, so there is no previous level to restore.
+	if (_loopNestingLevel == 0) {
+		return;
+	}
 	// _loopNestingLevel == _eventNestingLevel means that we had a
 	// native event in a nesting loop that didn't get a notify() call
 	// after. That means we already have exited the nesting loop and
@@ -748,6 +789,17 @@ void Sandbox::checkForEmptyLoopNestingLevel() {
 
 void Sandbox::postponeCall(FnMut<void()> &&callable) {
 	Expects(callable != nullptr);
+#ifdef Q_OS_ANDROID
+	// Android callbacks can arrive without a surrounding Qt notify().
+	// Queue them on Qt's main thread before touching the nesting state.
+	if (QThread::currentThreadId() != _mainThreadId
+		|| _eventNestingLevel == 0) {
+		InvokeQueued(this, [this, callable = std::move(callable)]() mutable {
+			postponeCall(std::move(callable));
+		});
+		return;
+	}
+#endif // Q_OS_ANDROID
 	Expects(_eventNestingLevel >= _loopNestingLevel);
 
 	checkForEmptyLoopNestingLevel();

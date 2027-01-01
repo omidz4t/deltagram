@@ -68,6 +68,12 @@ namespace {
 
 constexpr auto kSaveWindowPositionTimeout = crl::time(1000);
 
+#ifdef Q_OS_ANDROID
+constexpr auto kSystemManagesWindowBounds = true;
+#else // Q_OS_ANDROID
+constexpr auto kSystemManagesWindowBounds = false;
+#endif // Q_OS_ANDROID
+
 using Core::WindowPosition;
 
 [[nodiscard]] QRect ScreenAvailableGeometry(not_null<const QWidget*> widget) {
@@ -695,6 +701,10 @@ void MainWindow::updatePalette() {
 }
 
 int MainWindow::computeMinWidth() const {
+	if constexpr (kSystemManagesWindowBounds) {
+		// Android applies the Activity's freeform minimum in display units.
+		return 0;
+	}
 	auto result = st::windowMinWidth;
 	if (_rightColumn) {
 		result += _rightColumn->width();
@@ -703,6 +713,9 @@ int MainWindow::computeMinWidth() const {
 }
 
 int MainWindow::computeMinHeight() const {
+	if constexpr (kSystemManagesWindowBounds) {
+		return 0;
+	}
 	const auto outdated = [&] {
 		if (!_outdated) {
 			return 0;
@@ -860,7 +873,9 @@ void MainWindow::firstShow() {
 	updateMinimumSize();
 	const auto position = initialPosition();
 	_ownPosition.maximized = position.maximized ? 1 : 0;
-	if (initGeometryFromSystem()) {
+	const auto systemGeometry = kSystemManagesWindowBounds
+		|| initGeometryFromSystem();
+	if (systemGeometry) {
 		show();
 		const auto inner = body()->mapToGlobal(body()->rect());
 		rememberOwnGeometry(inner);
@@ -960,11 +975,12 @@ void MainWindow::updateControlsGeometry() {
 		_screenReaderBar->moveToLeft(inner.x(), bodyTop);
 		bodyTop += _screenReaderBar->height();
 	}
+	const auto bodyHeight = std::max(0, inner.height() - (bodyTop - inner.y()));
 	if (_rightColumn) {
-		bodyWidth -= _rightColumn->width();
-		_rightColumn->setGeometry(bodyWidth, bodyTop, inner.width() - bodyWidth, inner.height() - (bodyTop - inner.y()));
+		bodyWidth = std::max(0, bodyWidth - _rightColumn->width());
+		_rightColumn->setGeometry(bodyWidth, bodyTop, inner.width() - bodyWidth, bodyHeight);
 	}
-	_body->setGeometry(bodyLeft, bodyTop, bodyWidth, inner.height() - (bodyTop - inner.y()));
+	_body->setGeometry(bodyLeft, bodyTop, bodyWidth, bodyHeight);
 }
 
 void MainWindow::updateTitle() {
@@ -1199,6 +1215,9 @@ WindowPosition MainWindow::countPositionForSave() {
 }
 
 void MainWindow::applySavedPosition(const Core::WindowPosition &position) {
+	if constexpr (kSystemManagesWindowBounds) {
+		return;
+	}
 	const auto geometry = countInitialGeometry(
 		Core::AdjustToScale(position, u"Window"_q));
 	const auto handle = windowHandle();
@@ -1268,11 +1287,17 @@ void MainWindow::showRightColumn(object_ptr<Ui::RpWidget> widget) {
 }
 
 int MainWindow::maximalExtendBy() const {
+	if constexpr (kSystemManagesWindowBounds) {
+		return 0;
+	}
 	const auto desktop = ScreenAvailableGeometry(this);
 	return std::max(desktop.width() - body()->width(), 0);
 }
 
 bool MainWindow::canExtendNoMove(int extendBy) const {
+	if constexpr (kSystemManagesWindowBounds) {
+		return extendBy <= 0;
+	}
 	const auto desktop = ScreenAvailableGeometry(this);
 	if (desktop.isEmpty()) {
 		return false;
@@ -1284,6 +1309,10 @@ bool MainWindow::canExtendNoMove(int extendBy) const {
 }
 
 int MainWindow::tryToExtendWidthBy(int addToWidth) {
+	if constexpr (kSystemManagesWindowBounds) {
+		updateControlsGeometry();
+		return 0;
+	}
 	const auto desktop = ScreenAvailableGeometry(this);
 	if (desktop.isEmpty()) {
 		updateControlsGeometry();

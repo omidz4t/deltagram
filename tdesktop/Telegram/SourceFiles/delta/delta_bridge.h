@@ -29,6 +29,10 @@ class HistoryItem;
 class PeerData;
 class PhotoData;
 
+namespace Ui {
+class PopupMenu;
+} // namespace Ui
+
 namespace Main {
 class Account;
 class Session;
@@ -121,6 +125,12 @@ void DownloadMessage(int messageId);
 void OpenWebxdcItem(
 	not_null<Window::SessionController*> controller,
 	not_null<HistoryItem*> item);
+#ifdef Q_OS_ANDROID
+void AddWebxdcShortcutAction(
+	not_null<Ui::PopupMenu*> menu,
+	not_null<Window::SessionController*> controller,
+	HistoryItem *item);
+#endif // Q_OS_ANDROID
 [[nodiscard]] bool HasFullMessage(not_null<HistoryItem*> item);
 void LoadFullMessage(
 	not_null<Main::Session*> session,

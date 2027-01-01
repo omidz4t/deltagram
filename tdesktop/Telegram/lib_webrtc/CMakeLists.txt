@@ -36,8 +36,6 @@ PRIVATE
     webrtc/details/webrtc_openal_adm.cpp
     webrtc/details/webrtc_openal_adm.h
 
-    webrtc/platform/linux/webrtc_environment_linux.cpp
-    webrtc/platform/linux/webrtc_environment_linux.h
     webrtc/platform/linux/webrtc_loopback_adm_linux.cpp
     webrtc/platform/linux/webrtc_loopback_adm_linux.h
     webrtc/platform/linux/webrtc_loopback_capture_linux.cpp
@@ -97,4 +95,14 @@ if (APPLE)
         "-weak_framework ScreenCaptureKit"
         "-framework CoreMedia"
     )
+endif()
+
+if (ANDROID OR LINUX)
+    target_sources(lib_webrtc PRIVATE
+        webrtc/details/webrtc_environment_openal_platform.cpp
+        webrtc/details/webrtc_environment_openal_platform.h
+    )
+endif()
+if (ANDROID)
+    target_link_libraries(lib_webrtc PRIVATE Qt6::Multimedia)
 endif()

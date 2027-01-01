@@ -13,7 +13,7 @@
 
 #ifdef WEBRTC_WIN
 #include "webrtc/platform/win/webrtc_loopback_adm_win.h"
-#elif defined WEBRTC_LINUX // WEBRTC_WIN
+#elif defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID) // WEBRTC_WIN
 #include "webrtc/platform/linux/webrtc_loopback_adm_linux.h"
 #elif defined WEBRTC_MAC // WEBRTC_LINUX
 #include "webrtc/platform/mac/webrtc_loopback_adm_mac.h"
@@ -48,7 +48,7 @@ AudioDeviceModulePtr CreateLoopbackAudioDeviceModule(
 	if (result->Init() == 0) {
 		return result;
 	}
-#elif defined WEBRTC_LINUX // WEBRTC_WIN
+#elif defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID) // WEBRTC_WIN
 	auto result = rtc::make_ref_counted<details::AudioDeviceLoopbackLinux>(
 		factory);
 	if (result->Init() == 0) {
@@ -72,7 +72,7 @@ auto LoopbackAudioDeviceModuleCreator()
 bool LoopbackAudioCaptureSupported() {
 #ifdef WEBRTC_WIN
 	return true;
-#elif defined WEBRTC_LINUX // WEBRTC_WIN
+#elif defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID) // WEBRTC_WIN
 	return details::AudioDeviceLoopbackLinux::IsSupported();
 #elif defined WEBRTC_MAC // WEBRTC_LINUX
 	return details::AudioDeviceLoopbackMac::IsSupported();

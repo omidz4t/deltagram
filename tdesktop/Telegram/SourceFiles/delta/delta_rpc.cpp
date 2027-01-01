@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -53,6 +54,13 @@ struct EmbeddedApi {
 	JsonRpcBlockingCallFn jsonrpcBlockingCall = nullptr;
 	JsonRpcUnrefFn jsonrpcUnref = nullptr;
 	StrUnrefFn strUnref = nullptr;
+#ifdef Q_OS_ANDROID
+	void *(*getAccount)(const void *, uint32_t) = nullptr;
+	void (*contextUnref)(void *) = nullptr;
+	void *(*getMessage)(void *, uint32_t) = nullptr;
+	void (*messageUnref)(void *) = nullptr;
+	char *(*getWebxdcBlob)(const void *, const char *, size_t *) = nullptr;
+#endif // Q_OS_ANDROID
 
 	[[nodiscard]] bool valid() const {
 		return handle
@@ -171,6 +179,15 @@ struct EmbeddedApi {
 		|| !resolve("dc_str_unref", api.strUnref)) {
 		return false;
 	}
+#ifdef Q_OS_ANDROID
+	if (!resolve("dc_accounts_get_account", api.getAccount)
+		|| !resolve("dc_context_unref", api.contextUnref)
+		|| !resolve("dc_get_msg", api.getMessage)
+		|| !resolve("dc_msg_unref", api.messageUnref)
+		|| !resolve("dc_msg_get_webxdc_blob", api.getWebxdcBlob)) {
+		return false;
+	}
+#endif // Q_OS_ANDROID
 	cached = api;
 	out = api;
 	return true;
@@ -206,6 +223,53 @@ struct DeltaRpc::EmbeddedState final {
 	std::vector<QByteArray> queued;
 	std::thread worker;
 };
+
+#ifdef Q_OS_ANDROID
+DeltaRpc::WebxdcBlobReader DeltaRpc::webxdcBlobReader(
+		int accountId,
+		int msgId) const {
+	const auto state = _embedded;
+	if (!state || accountId <= 0 || msgId <= 0) {
+		return {};
+	}
+	const auto &api = state->api;
+	auto context = std::unique_ptr<void, decltype(api.contextUnref)>(
+		nullptr,
+		api.contextUnref);
+	{
+		std::lock_guard lock(state->mutex);
+		if (!state->ready || state->stopped.load(std::memory_order_acquire)) {
+			return {};
+		}
+		context.reset(api.getAccount(state->accounts, uint32_t(accountId)));
+	}
+	if (!context) {
+		return {};
+	}
+	const auto message = api.getMessage(context.get(), uint32_t(msgId));
+	if (!message) {
+		return {};
+	}
+	return [message = std::shared_ptr<void>(message, api.messageUnref),
+			read = api.getWebxdcBlob,
+			free = api.strUnref,
+			owner = std::weak_ptr(state)](const QString &path)
+			-> std::optional<QByteArray> {
+		const auto state = owner.lock();
+		if (!state || state->stopped.load(std::memory_order_acquire)) {
+			return std::nullopt;
+		}
+		auto size = size_t(0);
+		const auto data = std::unique_ptr<char, decltype(free)>(
+			read(message.get(), path.toUtf8().constData(), &size),
+			free);
+		if (!data || size > size_t(std::numeric_limits<qsizetype>::max())) {
+			return std::nullopt;
+		}
+		return QByteArray(data.get(), qsizetype(size));
+	};
+}
+#endif // Q_OS_ANDROID
 
 class DeltaRpc::DispatchGuard final {
 public:

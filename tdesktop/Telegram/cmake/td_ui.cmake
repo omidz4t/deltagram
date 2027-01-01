@@ -381,6 +381,7 @@ PRIVATE
     payments/ui/payments_reaction_box.cpp
     payments/ui/payments_reaction_box.h
 
+    platform/android/current_geo_location_android.cpp
     platform/linux/current_geo_location_linux.cpp
     platform/linux/current_geo_location_linux.h
     platform/linux/text_recognition_linux.h
@@ -864,3 +865,8 @@ PRIVATE
     desktop-app::external_minizip
     desktop-app::external_webrtc
 )
+
+if (ANDROID)
+    find_package(Qt6 REQUIRED COMPONENTS Positioning)
+    target_link_libraries(td_ui PRIVATE Qt6::Positioning)
+endif()

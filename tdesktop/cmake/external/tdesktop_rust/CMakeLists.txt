@@ -58,4 +58,12 @@ if (WIN32)
         userenv
         ws2_32
     )
+elseif (ANDROID)
+    target_link_libraries(external_tdesktop_rust
+    INTERFACE
+        ${CMAKE_DL_LIBS}
+        log
+        unwind
+        m
+    )
 endif()

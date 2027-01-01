@@ -13,10 +13,10 @@
 
 namespace Webrtc::Platform {
 
-class EnvironmentLinux final : public Environment {
+class EnvironmentOpenALPlatform final : public Environment {
 public:
-	explicit EnvironmentLinux(not_null<EnvironmentDelegate*> delegate);
-	~EnvironmentLinux();
+	explicit EnvironmentOpenALPlatform(not_null<EnvironmentDelegate*> delegate);
+	~EnvironmentOpenALPlatform();
 
 	QString defaultId(DeviceType type) override;
 	DeviceInfo device(DeviceType type, const QString &id) override;

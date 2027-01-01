@@ -306,3 +306,7 @@ PRIVATE
     ${tgcalls_loc}
     ${tgcalls_dir}/macos/Sources/BroadcastAudio
 )
+
+if (ANDROID)
+    target_link_libraries(lib_tgcalls PRIVATE Qt6::Multimedia)
+endif()

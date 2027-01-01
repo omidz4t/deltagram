@@ -90,6 +90,12 @@ This file is part of Delta Tel, a Telegram Desktop based Delta Chat client.
 #include <QStandardPaths>
 #include <QTimer>
 #include <QTemporaryFile>
+#ifdef Q_OS_ANDROID
+#include "ui/widgets/popup_menu.h"
+#include "styles/style_menu_icons.h"
+
+#include <QtCore/QJniObject>
+#endif // Q_OS_ANDROID
 
 #include <algorithm>
 #include <limits>
@@ -7238,6 +7244,73 @@ void OpenWebxdcItem(
 			}
 		});
 }
+
+#ifdef Q_OS_ANDROID
+static void PinWebxdcShortcut(
+		not_null<Window::SessionController*> controller,
+		not_null<HistoryItem*> item) {
+	if (!GlobalBridge || !HasWebxdc(item)
+		|| &controller->session() != &item->history()->session()
+		|| Core::App().passcodeLocked()) {
+		return;
+	}
+	const auto data = CoreMessages.value(int(item->id.bare));
+	const auto msgId = (data.value(u"viewType"_q).toString() == u"Webxdc"_q)
+		? int(item->id.bare)
+		: WebxdcInfoParent(data);
+	const auto account = ActiveAccountId();
+	const auto current = CaptureAccountGuard();
+	const auto weak = base::make_weak(controller.get());
+	GlobalBridge->call(u"get_webxdc_info"_q, { account, msgId }, [=](QJsonObject reply) {
+		const auto ctrl = weak.get();
+		if (!ctrl || !current || !current() || Core::App().passcodeLocked()) {
+			return;
+		}
+		if (HasError(reply)) {
+			ctrl->showToast(u"This mini-app is no longer available."_q);
+			return;
+		}
+		const auto name = reply.value(u"result"_q).toObject()
+			.value(u"name"_q).toString().trimmed().left(64);
+		const auto label = name.isEmpty() ? u"Webxdc App"_q : name;
+		const auto icon = WebxdcIcons.value(msgId);
+		const auto activity = QNativeInterface::QAndroidApplication::context();
+		QNativeInterface::QAndroidApplication::runOnAndroidMainThread([=] {
+			const auto accepted = activity.isValid() && activity.callMethod<jboolean>(
+				"pinWebxdcShortcut",
+				jint(account),
+				jint(msgId),
+				label,
+				icon);
+			if (!accepted) {
+				crl::on_main([=] {
+					if (const auto ctrl = weak.get()) {
+						ctrl->showToast(u"The launcher could not add this shortcut."_q);
+					}
+				});
+			}
+		});
+	});
+}
+
+void AddWebxdcShortcutAction(
+		not_null<Ui::PopupMenu*> menu,
+		not_null<Window::SessionController*> controller,
+		HistoryItem *item) {
+	if (!item || !HasWebxdc(item)) {
+		return;
+	}
+	const auto id = item->fullId();
+	const auto current = CaptureAccountGuard();
+	menu->addAction(u"Add to Home screen"_q, crl::guard(controller, [=] {
+		if (!current || !current()) {
+			return;
+		} else if (const auto item = controller->session().data().message(id)) {
+			PinWebxdcShortcut(controller, item);
+		}
+	}), &st::menuIconAdd);
+}
+#endif // Q_OS_ANDROID
 
 bool HasFullMessage(not_null<HistoryItem*> item) {
 	if (!OwnsSession(&item->history()->session())) {

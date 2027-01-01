@@ -4045,6 +4045,13 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 			Delta::OpenWebxdcItem(controller, item);
 		}), &st::menuIconExpand);
 	}
+#ifdef Q_OS_ANDROID
+	if (isUponSelected <= 0) {
+		Delta::AddWebxdcShortcutAction(_menu.get(), controller, infoItem);
+	} else if (isUponSelected == 2 && _selected.size() == 1) {
+		Delta::AddWebxdcShortcutAction(_menu.get(), controller, _selected.begin()->get());
+	}
+#endif // Q_OS_ANDROID
 	if (infoItem && isUponSelected <= 0 && Delta::HasFullMessage(infoItem)) {
 		const auto generation = Delta::AccountGeneration();
 		const auto current = Delta::CaptureAccountGuard();

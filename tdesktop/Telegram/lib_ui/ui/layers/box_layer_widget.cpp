@@ -17,6 +17,7 @@
 #include <QtGui/QWindow>
 
 #include <limits>
+#include <optional>
 
 namespace Ui {
 
@@ -53,6 +54,42 @@ BoxLayerWidget::BoxLayerWidget(
 
 	updateMaxRealHeight();
 	_content->setDelegate(this);
+
+#ifdef Q_OS_ANDROID
+	if (_layer->centerWithinOuter()) {
+		const auto dragOffset = lifetime().make_state<std::optional<QPoint>>();
+		events() | rpl::on_next([this, dragOffset](not_null<QEvent*> event) {
+			switch (event->type()) {
+			case QEvent::MouseButtonPress: {
+				const auto mouse = static_cast<QMouseEvent*>(event.get());
+				if (mouse->button() == Qt::LeftButton
+					&& hasTitle()
+					&& mouse->position().y() < titleHeight()) {
+					*dragOffset = mouse->position().toPoint();
+				}
+			} break;
+			case QEvent::MouseMove: {
+				const auto mouse = static_cast<QMouseEvent*>(event.get());
+				const auto outer = parentWidget();
+				if (*dragOffset && outer && (mouse->buttons() & Qt::LeftButton)) {
+					const auto target = outer->mapFromGlobal(
+						mouse->globalPosition().toPoint()) - **dragOffset;
+					const auto top = withMinimalTopSkip(0);
+					move(
+						std::clamp(target.x(), 0, std::max(0, outer->width() - width())),
+						std::clamp(target.y(), top, std::max(top, outer->height() - height())));
+				}
+			} break;
+			case QEvent::MouseButtonRelease:
+			case QEvent::UngrabMouse:
+			case QEvent::Hide:
+				dragOffset->reset();
+				break;
+			default: break;
+			}
+		}, lifetime());
+	}
+#endif // Q_OS_ANDROID
 }
 
 BoxLayerWidget::~BoxLayerWidget() = default;
@@ -235,7 +272,13 @@ void BoxLayerWidget::setTitle(
 		_title->show();
 		std::move(
 			title
-		) | rpl::on_next([=] {
+		) | rpl::on_next([this]([[maybe_unused]] const TextWithEntities &text) {
+#ifdef Q_OS_ANDROID
+			// Plain titles can act as drag handles without stealing link clicks.
+			_title->setAttribute(
+				Qt::WA_TransparentForMouseEvents,
+				_layer->centerWithinOuter() && text.entities.empty());
+#endif // Q_OS_ANDROID
 			updateTitlePosition();
 		}, _title->lifetime());
 	} else {

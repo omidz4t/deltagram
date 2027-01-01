@@ -2415,7 +2415,7 @@ void Widget::changeOpenedSubsection(
 		FnMut<void()> change,
 		bool fromRight,
 		anim::type animated) {
-	if (isHidden()) {
+	if (!Window::UseNavigationSlide() || isHidden()) {
 		animated = anim::type::instant;
 	}
 	_chatsFilterSlideCanvas = nullptr;
@@ -2696,7 +2696,8 @@ void Widget::showSearchInTopBar(anim::type animated) {
 void Widget::switchToChatsFilter(FilterId id) {
 	const auto was = _inner->filterId();
 	_chatsFilterForTopBarSuggestion = id;
-	const auto animated = (was != id)
+	const auto animated = Window::UseNavigationSlide()
+		&& (was != id)
 		&& !isHidden()
 		&& !_showAnimation
 		&& (_chatsFilterSwipeSwitch

@@ -6,7 +6,7 @@
 //
 #include <crl/crl_time.h>
 
-#ifdef CRL_USE_LINUX_TIME
+#ifdef CRL_USE_POSIX_TIME
 
 #include <time.h>
 
@@ -41,4 +41,4 @@ profile_time convert_profile(inner_profile_type value) {
 
 } // namespace crl::details
 
-#endif // CRL_USE_LINUX_TIME
+#endif // CRL_USE_POSIX_TIME
