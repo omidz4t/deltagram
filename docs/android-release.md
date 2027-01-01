@@ -1,5 +1,16 @@
 # Android release
 
+The **Build and release** workflow calls **Android ARM64** on main releases.
+It checks out the versioned commit and uploads the APK and checksum to the
+same draft as the desktop packages. Both files are checked before publication.
+With neither kit variable configured, a warning explains why the desktop
+release proceeds without Android. A partial configuration or build failure
+blocks publication. Pull requests never run the signing job.
+
+To test Android alone, run **Build and release** on main with **platform**
+set to **android** and **publish** unchecked. This run fails if the kit is
+missing. The standalone **Android release** workflow also remains available.
+
 The workflow builds an ARM64 APK on Ubuntu 24.04. A manual run saves an
 Actions artifact. Pushing an android-v* tag also saves the APK and SHA-256
 checksum in a draft GitHub release. Published assets are left untouched.

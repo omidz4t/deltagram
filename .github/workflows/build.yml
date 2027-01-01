@@ -23,12 +23,14 @@ on:
           - linux
           - macos
           - windows
+          - android
 
 permissions:
   contents: write
 
 concurrency:
-  group: build-release-${{ github.ref }}
+  # Android-only validation does not modify release tags or drafts.
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.platform == 'android' && !inputs.publish && 'android-validation' || 'build-release' }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -118,6 +120,21 @@ jobs:
         env:
           REQUIRED: ${{ steps.release.outputs.released == 'true' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (!inputs.publish || inputs.verify_packages)) }}
         run: echo "required=$REQUIRED" >> "$GITHUB_OUTPUT"
+
+  android:
+    name: Android ARM64
+    needs: release
+    if: >-
+      github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+      (needs.release.outputs.released == 'true' ||
+       (github.event_name == 'workflow_dispatch' && (inputs.platform == 'android' ||
+        (inputs.platform == 'all' && needs.release.outputs.compile_required == 'true'))))
+    uses: ./.github/workflows/release.yml
+    with:
+      source_sha: ${{ needs.release.outputs.sha }}
+      release_tag: ${{ needs.release.outputs.tag }}
+      require_kit: ${{ inputs.platform == 'android' }}
+    secrets: inherit
 
   linux:
     name: Linux x86_64
@@ -691,7 +708,7 @@ jobs:
   # Skipped when a platform fails, which leaves the release a draft
   publish:
     name: Publish release
-    needs: [release, linux, macos, windows]
+    needs: [release, linux, macos, windows, android]
     if: needs.release.outputs.released == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -706,4 +723,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.release.outputs.tag }}
+          REQUIRE_ANDROID: ${{ needs.android.outputs.built }}
         run: bash scripts/publish-release.sh "$TAG"

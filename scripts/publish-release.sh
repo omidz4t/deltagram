@@ -26,6 +26,10 @@ REQUIRED=(
   "Deltagram-${VERSION}-windows-x64.zip.sha256"
 )
 
+if [[ "${REQUIRE_ANDROID:-false}" == true ]]; then
+  REQUIRED+=("Deltagram-${VERSION}-arm64-v8a.apk" "Deltagram-${VERSION}-arm64-v8a.apk.sha256")
+fi
+
 ID="$(gh release view "$TAG" --json databaseId --jq .databaseId)"
 ASSETS="$(gh release view "$TAG" --json assets \
   --jq '.assets[] | select(.state == "uploaded") | .name')"

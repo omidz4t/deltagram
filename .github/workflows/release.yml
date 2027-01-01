@@ -1,5 +1,17 @@
 name: Android release
 on:
+  workflow_call:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+      release_tag:
+        type: string
+      require_kit:
+        type: boolean
+    outputs:
+      built:
+        value: ${{ jobs.build.outputs.built }}
   workflow_dispatch:
   push:
     tags: ['android-v*']
@@ -9,12 +21,36 @@ permissions:
 
 jobs:
   build:
+    name: Signed APK
+    outputs:
+      built: ${{ steps.apk.outputs.artifact-id != '' }}
     runs-on: ubuntu-24.04
     steps:
+      - name: Check Android dependencies
+        id: kit
+        env:
+          URL: ${{ vars.ANDROID_KIT_URL }}
+          SHA256: ${{ vars.ANDROID_KIT_SHA256 }}
+          REQUIRED: ${{ !inputs.source_sha || inputs.require_kit }}
+        run: |
+          if [[ -z "$URL" && -z "$SHA256" ]]; then
+            message="Android APK unavailable. Set ANDROID_KIT_URL and ANDROID_KIT_SHA256 per docs/android-release.md."
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$REQUIRED" == true ]]; then
+              echo "::error::$message"
+              exit 1
+            fi
+            echo "::warning::$message"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: steps.kit.outputs.ready == 'true'
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
       - name: Install Android build kit
+        if: steps.kit.outputs.ready == 'true'
         env:
           URL: ${{ vars.ANDROID_KIT_URL }}
           SHA256: ${{ vars.ANDROID_KIT_SHA256 }}
@@ -31,6 +67,7 @@ jobs:
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
       - name: Build and verify signed APK
+        if: steps.kit.outputs.ready == 'true'
         run: scripts/android-release.sh "$RUNNER_TEMP/kit"
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -40,12 +77,16 @@ jobs:
           TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
           TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
       - uses: actions/upload-artifact@v4
+        id: apk
+        if: steps.kit.outputs.ready == 'true'
         with:
           name: android-arm64
-          path: Deltagram-*.apk*
+          path: |
+            Deltagram-*.apk
+            Deltagram-*.apk.sha256
           if-no-files-found: error
   release:
-    if: startsWith(github.ref, 'refs/tags/android-v')
+    if: needs.build.outputs.built == 'true' && (inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/android-v'))
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -55,12 +96,14 @@ jobs:
         with:
           name: android-arm64
       - env:
+          TAG: ${{ inputs.release_tag || github.ref_name }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
+          tag="$TAG"
           if ! gh release view "$tag" >/dev/null 2>&1; then
+            [[ "$tag" == android-v* ]] || exit 1
             gh release create "$tag" --verify-tag --draft --title "Deltagram Android ${tag#android-v}" --notes "Android ARM64 release build."
           fi
           test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
