@@ -54,7 +54,7 @@ async function syncReleasesSnapshot() {
 		}
 		const raw = await response.json();
 		const releases = raw
-			.filter((release) => !release.draft)
+			.filter((release) => !release.draft && !release.tag_name.startsWith('android-kit-'))
 			.map((release) => ({
 				tag_name: release.tag_name,
 				name: release.name || release.tag_name,

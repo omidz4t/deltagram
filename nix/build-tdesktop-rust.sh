@@ -13,6 +13,11 @@ TMATH_REV="07d318749f99f6fb876d94191fb816595eb32eb3"
 TMARKDOWN_REV="dd7cf4866be733acc1e22becc257143f4720c198"
 
 STAMP_KEY="v2-${TLOTTIE_REV}-${WALLET_ENGINE_REV}-${TMATH_REV}-${TMARKDOWN_REV}"
+rust_args=()
+if [[ -n ${TDESKTOP_RUST_TARGET:-} ]]; then
+  rust_args=(--target "$TDESKTOP_RUST_TARGET")
+  STAMP_KEY+="-$TDESKTOP_RUST_TARGET"
+fi
 WORK_DIR="${TDESKTOP_RUST_DIR:-$DELTA_TEL_DATA/tdesktop-rust}"
 OUT_DIR="$WORK_DIR/out"
 STAMP_FILE="$OUT_DIR/.stamp"
@@ -81,7 +86,7 @@ grep -v -E '^(tinyasr|tinylid)\s*=' "$PATCHES_DIR/tdesktop_rust/Cargo.toml" > td
 cp "$PATCHES_DIR/tdesktop_rust/Cargo.lock" tdesktop_rust/Cargo.lock
 
 cd tdesktop_rust
-cargo rustc --lib --release \
+cargo rustc --lib --release "${rust_args[@]}" \
   --crate-type staticlib --crate-type cdylib \
   --config "profile.release.opt-level='z'" \
   --config "profile.release.lto='thin'" \
@@ -99,7 +104,7 @@ mkdir -p \
   "$OUT_DIR/include/tmarkdown" \
   "$OUT_DIR/include/wallet_engine"
 
-RUST_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+RUST_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}${TDESKTOP_RUST_TARGET:+/$TDESKTOP_RUST_TARGET}"
 
 cp "$RUST_TARGET_DIR/release/$STATIC_LIB" "$OUT_DIR/lib/$STATIC_LIB"
 cp ../tlottie/include/tlottie.h "$OUT_DIR/include/tlottie/tlottie.h"

@@ -15,19 +15,34 @@ The workflow builds an ARM64 APK on Ubuntu 24.04. A manual run saves an
 Actions artifact. Pushing an android-v* tag also saves the APK and SHA-256
 checksum in a draft GitHub release. Published assets are left untouched.
 
-Set repository variables ANDROID_KIT_URL (HTTPS) and ANDROID_KIT_SHA256
-to a trusted, relocatable tar.zst archive and its SHA-256 digest. The kit
-must be prepared separately for the source revision. Its root contains
+## Build, publish and select the kit
 
-- qt/ with Qt for Android ARM64, including Multimedia and WebP
-- host/ with matching Linux x86_64 Qt tools
-- generators/ with the native CMake build tree containing codegen_emoji,
-  codegen_lang and codegen_style under Telegram/codegen/codegen/<tool>/
-- arm64/ with cross-compiled dependencies, headers, pkg-config and CMake
-  metadata, including lib/libtdesktop_rust.a, lib/libdeltachat.so,
-  lib/libcrypto_3.so and lib/libssl_3.so
+Run `scripts/android-kit/publish.sh` from an up-to-date signed checkout of
+main on x86_64 Linux. Authenticate gh with permission to manage releases,
+Actions variables and workflow runs. The script builds the kit, configures
+the app against a fresh extraction, uploads a content-addressed GitHub
+prerelease, verifies the download, sets ANDROID_KIT_URL and ANDROID_KIT_SHA256
+and dispatches the Android-only build. The build kit is public. Keep signing
+files outside the build directory.
 
-Use NDK 27.2.12479018 and API 28 for native dependencies. Configure
+Use `scripts/android-kit/build.sh` for a local build without publication.
+Use `scripts/android-kit/publish.sh --built` to publish an existing build.
+The default working directory is data/android-ci. Set ANDROID_KIT_WORK to
+a fresh absolute directory when changing toolchains or dependency revisions.
+
+Install a C++20 compiler, CMake, Ninja, GNU make, Autotools, pkg-config,
+gperf, Python 3, Perl, NASM, Git, curl, rsync, zip, unzip, zstd, Rust via
+rustup and aqtinstall 3.3.0. Export ANDROID_NDK_ROOT for NDK 27.2.12479018
+and ANDROID_HOME and ANDROID_SDK_ROOT for SDK 36 with build-tools 36.0.0.
+Set JOBS to limit compiler concurrency. Allow at least 30 GB free space.
+
+The archive contains Qt 6.12.1 for ARM64 and Linux, five native generators,
+the Rust archive and bindings, Chatmail Core, OpenSSL, WebRTC and native
+dependencies. Rebuild when changing any of those inputs.
+
+## Signing and local builds
+
+Configure
 ANDROID_KEYSTORE_B64 (base64 of the release keystore), ANDROID_KEY_ALIAS,
 ANDROID_STORE_PASSWORD and ANDROID_KEY_PASSWORD as Actions secrets.
 Set TDESKTOP_API_ID and TDESKTOP_API_HASH for production Telegram access.

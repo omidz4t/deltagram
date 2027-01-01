@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 sdk=${1:?Pass the absolute path to the extracted Android build kit}
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
-for file in qt/bin/qt-cmake host/bin/moc arm64/lib/{libdeltachat.so,libssl_3.so,libcrypto_3.so,libtdesktop_rust.a} generators/Telegram/codegen/codegen/{emoji/codegen_emoji,lang/codegen_lang,style/codegen_style}; do
+for file in qt/bin/qt-cmake host/libexec/moc host/bin/qsb arm64/lib/{libtg_owt.a,libtde2e.a,libopenal.a,libdeltachat.so,libssl_3.so,libcrypto_3.so,libtdesktop_rust.a} generators/Telegram/{zxcvbn_dictgen,zxcvbn_translit} generators/Telegram/codegen/codegen/{emoji/codegen_emoji,lang/codegen_lang,style/codegen_style}; do
   [[ -s "$sdk/$file" ]] || { echo "Missing $sdk/$file" >&2; exit 1; }
 done
 export PATH="$sdk/host/bin:$PATH"
@@ -21,12 +21,16 @@ if [[ -n ${TDESKTOP_API_ID:-} && -n ${TDESKTOP_API_HASH:-} ]]; then
   api=(-DTDESKTOP_API_ID="$TDESKTOP_API_ID" -DTDESKTOP_API_HASH="$TDESKTOP_API_HASH")
 fi
 "$sdk/qt/bin/qt-cmake" -S tdesktop -B "$build" -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG -g0" -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG -g0" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
   -DQT_HOST_PATH="$sdk/host" -DCMAKE_PREFIX_PATH="$sdk/arm64" \
-  -DCMAKE_FIND_ROOT_PATH="$sdk/arm64;$sdk/qt" -DDESKTOP_APP_USE_PACKAGED=ON \
+  -DCMAKE_FIND_ROOT_PATH="$sdk/arm64;$sdk/qt" -DDESKTOP_APP_USE_PACKAGED=ON -DDESKTOP_APP_DISABLE_CRASH_REPORTS=ON -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON \
   -DTDESKTOP_HOST_BUILD_DIR="$sdk/generators" \
   -DTDESKTOP_ANDROID_CORE_LIBRARY="$sdk/arm64/lib/libdeltachat.so" \
   -DTDESKTOP_ANDROID_OPENSSL_LIBRARY_DIR="$sdk/arm64/lib" "${api[@]}"
+if [[ ${ANDROID_CONFIGURE_ONLY:-0} == 1 ]]; then
+  cmake --build "$build" --target lib_base --parallel "${JOBS:-$(nproc)}"
+  exit 0
+fi
 cmake --build "$build" --target apk --parallel "$(nproc)"
 mapfile -t apks < <(find "$build" -path '*/outputs/apk/release/*-unsigned.apk')
 [[ ${#apks[@]} == 1 ]] || { echo "Expected one unsigned release APK" >&2; exit 1; }

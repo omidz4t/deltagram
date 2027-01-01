@@ -1,0 +1,25 @@
+cmake_minimum_required(VERSION 3.22)
+project(DeltagramGenerators LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Svg Widgets)
+get_filename_component(telegram "../../tdesktop/Telegram" ABSOLUTE)
+set(src "${telegram}/codegen")
+file(GLOB common CONFIGURE_DEPENDS "${src}/codegen/common/*.cpp")
+add_library(common STATIC ${common} "${telegram}/lib_base/base/crc32hash.cpp")
+target_include_directories(common PUBLIC "${src}" "${telegram}/lib_base")
+target_link_libraries(common PUBLIC Qt6::Core Qt6::Gui Qt6::Svg Qt6::Widgets)
+foreach(tool emoji lang style)
+    file(GLOB sources CONFIGURE_DEPENDS "${src}/codegen/${tool}/*.cpp")
+    add_executable(codegen_${tool} ${sources})
+    target_link_libraries(codegen_${tool} PRIVATE common)
+    set_target_properties(codegen_${tool} PROPERTIES
+        INSTALL_RPATH "$ORIGIN/../../../../../host/lib")
+    install(TARGETS codegen_${tool} DESTINATION generators/Telegram/codegen/codegen/${tool})
+endforeach()
+
+add_executable(zxcvbn_dictgen "${telegram}/ThirdParty/zxcvbn/dict-generate.cpp")
+add_executable(zxcvbn_translit
+    "${telegram}/SourceFiles/_other/zxcvbn_translit.cpp"
+    "${telegram}/SourceFiles/ui/passcode_strength_translit.cpp")
+target_include_directories(zxcvbn_translit PRIVATE "${telegram}/SourceFiles")
+install(TARGETS zxcvbn_dictgen zxcvbn_translit DESTINATION generators/Telegram)
