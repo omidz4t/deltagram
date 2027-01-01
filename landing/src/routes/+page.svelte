@@ -306,6 +306,8 @@
 							<img
 								src="{base}{activePreview.src}"
 								alt={activePreview.alt}
+								width="1360"
+								height="840"
 								in:fade={{ duration: 240, easing: cubicOut }}
 								out:fade={{ duration: 180, easing: cubicOut }}
 							/>
